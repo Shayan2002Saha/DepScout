@@ -1,0 +1,13 @@
+[project]
+name = "depscout-mcp"
+version = "0.0.1"
+description = "DepScout MCP server: a thin FastMCP layer over depscout-core"
+requires-python = ">=3.12"
+dependencies = ["depscout-core"]
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"
