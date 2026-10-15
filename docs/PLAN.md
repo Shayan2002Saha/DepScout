@@ -146,7 +146,41 @@ Keycloak is the single source of truth: roles live in the identity provider, map
 
 The MCP servers sit at the centre: external clients and our own agent workers reach them through the same OAuth-protected interface, and nothing bypasses them to call tool code directly.
 
-&#91;embedded content: system architecture · 12 components\]
+**MCP servers are the product; our own agent is just another client.**
+
+```mermaid
+flowchart TB
+    web["<b>Web app</b><br/>React SPA, OIDC login"]
+    ext["<b>External MCP clients</b><br/>Claude Desktop, Cursor, CI"]
+    kc["<b>Keycloak</b><br/>OAuth 2.1, roles, scopes"]
+    api["<b>App API</b><br/>FastAPI: jobs, RBAC, keys"]
+    mcp["<b>MCP servers</b><br/>FastMCP: tools, scopes, limits"]
+    dm["<b>Decision model</b><br/>Guards and eval scores"]
+    agent["<b>Agent workers</b><br/>LangGraph pipeline + guards"]
+    llm["<b>LLM providers</b><br/>Ollama, vLLM or APIs"]
+    tw["<b>Tool workers</b><br/>Diff, scan, sandbox"]
+
+    subgraph state["Shared state"]
+        pg["<b>Postgres</b><br/>Jobs, reports, checkpoints"]
+        redis["<b>Redis</b><br/>Queues, tasks, rate limits"]
+        minio["<b>MinIO</b><br/>Packages, diffs, captures"]
+    end
+
+    web --> api
+    ext --> mcp
+    ext -.-> kc
+    mcp --> dm
+    api -- "jobs via Redis" --> agent
+    agent -- "MCP calls + OAuth" --> mcp
+    agent --> llm
+    mcp -- "tool tasks via Redis" --> tw
+    agent --> state
+    tw --> state
+
+    style mcp fill:#dbe8fb,stroke:#3b78d8,stroke-width:2px
+```
+
+*System architecture · 12 components*
 
 A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers via Redis-backed tasks and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
 
@@ -163,7 +197,40 @@ A query enters through the App API, which records the job in Postgres and enqueu
 
 The agent is an explicit LangGraph graph, not a prebuilt agent loop, because the guards are fixed checkpoints that must run in a known order.
 
-&#91;embedded content: assessment pipeline · LangGraph nodes and guards\]
+**Every step passes a guard; the loop ends only on a grounded report.**
+
+```mermaid
+flowchart LR
+    ig["<b>Input guard</b><br/>In scope? injection?"]
+    rej["<b>Rejected</b><br/>Reason returned"]
+    plan["<b>Plan next step</b><br/>LLM picks a tool"]
+    tg["<b>Tool-call guard</b><br/>Relevant? allowed?"]
+    exec["<b>Execute via MCP</b><br/>Task or job ID"]
+    san["<b>Sanitize result</b><br/>Wrap untrusted text"]
+    more{"More steps?"}
+    syn["<b>Synthesize report</b><br/>LLM writes claims"]
+    og["<b>Output guard</b><br/>Claims grounded?"]
+    nr["<b>Needs review</b><br/>Flagged for a human"]
+    persist["<b>Persist report</b><br/>Verdict + evidence"]
+
+    ig --> plan
+    ig -- reject --> rej
+    plan --> tg
+    tg -- "denied: reason fed back to the model" --> plan
+    tg --> exec
+    exec --> san
+    san --> more
+    more -- yes --> plan
+    more -- no --> syn
+    syn --> og
+    og -- grounded --> persist
+    og -- "ungrounded twice" --> nr
+
+    classDef guard fill:#dbe8fb,stroke:#3b78d8
+    class ig,tg,san,og guard
+```
+
+*Assessment pipeline · LangGraph nodes and guards. Shaded: decision-model guard.*
 
 The loop is plan, guard, execute, sanitize, until the model decides it has enough evidence; then it writes the report, which must pass the grounding check before it is stored.
 
@@ -540,7 +607,30 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 
 Six phases, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project.
 
-&#91;embedded content: roadmap · 6 phases, each with a gate (diamond)\]
+**Build the MCP server first; every phase ends on a testable gate.**
+
+```mermaid
+flowchart LR
+    p1["<b>1. Tools + local MCP</b><br/>All lookups, diff, static scan<br/>FastMCP server over stdio<br/>In-process long-running tasks<br/>◆ <i>Claude Desktop runs a full assessment with our tools</i>"]
+    p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
+    p3["<b>3. Agent and app</b><br/>LangGraph pipeline, BYO LLM<br/>FastAPI, job queue, React UI<br/>Postgres checkpointing<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
+    p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>CI gate on false negatives<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
+    p5["<b>5. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
+    p6["<b>6. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, evals reproduce</i>"]
+
+    p1 --> p2 --> p3 --> p4 --> p5 --> p6
+```
+
+*Roadmap · 6 phases, each with a gate (◆)*
+
+| Phase | Scope | Gate |
+| --- | --- | --- |
+| 1. Tools + local MCP | All lookups, diff, static scan; FastMCP server over stdio; in-process long-running tasks | Claude Desktop runs a full assessment with our tools |
+| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; tasks move to Redis backend | OAuth client sees only the tools its scopes allow |
+| 3. Agent and app | LangGraph pipeline, BYO LLM; FastAPI, job queue, React UI; Postgres checkpointing | Killed worker resumes job with no duplicate tool runs |
+| 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives | litellm 1.82.8 flagged using day-one data only |
+| 5. Scale and harden | Sandbox, hardened + opt-in; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
+| 6. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, evals reproduce |
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
