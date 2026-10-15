@@ -32,11 +32,91 @@ _(not started)_
 
 ## 2. Repository layout
 
-_(not started)_
+*Built in DS-7.* This step adds no DepScout features. It builds the empty structure, and the
+quality checks, that every later piece of work plugs into.
+
+### One repository, several packages (a uv workspace)
+
+DepScout is meant to ship as separate pieces that people can install on their own (see
+"Standalone components" in PLAN.md), so the code is split into packages from day one:
+
+- **`depscout-core`** (`packages/core`) is where all the package-checking logic will live. It is
+  a plain Python library: no MCP, no web server, no AI. That keeps it usable on its own, for
+  example inside a script or a CI job, and keeps the security-critical logic simple to test.
+- **`depscout-mcp`** (`packages/mcp-server`) is a thin layer that will expose the core functions
+  as MCP tools for Claude Desktop and other clients. It depends on core; core never depends
+  on it.
+
+A **workspace** means one command (`uv sync`) installs both packages together into a single
+`.venv`, with one shared lock file. If you edit core, the server sees the change immediately,
+with no reinstalling.
+
+| Path | Package | What it is |
+| --- | --- | --- |
+| `packages/core/` | `depscout-core` | All package-checking logic. Must not import MCP, web-server or LLM frameworks (a test enforces this). |
+| `packages/mcp-server/` | `depscout-mcp` | Thin FastMCP layer exposing core functions as MCP tools. Depends on core, never the reverse. |
+| `pyproject.toml` (root) | (not published) | Ties the workspace together and holds the shared Ruff, mypy and pytest settings. |
+| `uv.lock` | | Exact version and SHA-256 hash of every dependency. |
+| `.python-version` | | Pins Python 3.12. |
+| `.gitignore` | | Keeps `.venv`, tool caches and `.env` secrets out of Git. |
+
+### The `src/` layout
+
+Each package keeps its code in a `src/` folder (`packages/core/src/depscout_core/`) instead of
+directly under `packages/core/` as the tree in PLAN.md shows. This is the standard layout for
+publishable Python packages: tests run against the *installed* package rather than loose files
+next to them, so packaging mistakes (a missing file, a wrong import path) show up early. The
+planned `registry/`, `vuln/` and `analysis/` modules will live inside `depscout_core/`.
+
+Each package also contains an empty `py.typed` file. It tells other tools, such as mypy in a
+project that installs DepScout, that our packages ship type hints they can rely on.
+
+### The guard test: keeping core clean
+
+`packages/core/tests/test_core_package.py` reads every Python file in core and fails if any of
+them imports MCP, FastAPI, LangChain, OpenAI, Anthropic or LiteLLM. The rule "core has no MCP,
+HTTP-server or LLM imports" is therefore checked automatically on every test run instead of
+relying on memory. When it was added, it was proven to work by planting `import fastmcp` in
+core: the test failed and named the file, and the plant was removed.
 
 ## 3. Development setup
 
-_(not started)_
+Requirements: [uv](https://docs.astral.sh/uv/). It installs Python 3.12 by itself if needed.
+
+    uv sync                     # create .venv and install both packages + dev tools
+    uv run ruff check .         # lint (style, likely bugs, security rules)
+    uv run ruff format --check .
+    uv run mypy                 # strict type checking of code and tests
+    uv run pytest               # tests
+
+### The three quality checks
+
+- **Ruff** checks style and catches likely bugs. Its security rules (from the "bandit" project)
+  flag risky patterns such as `eval()` or unsafe subprocess calls, which matters for a tool that
+  handles untrusted packages.
+- **mypy (strict mode)** checks that types line up everywhere, in both the code and the tests.
+  Strict mode means every function must declare its argument and return types.
+- **pytest** runs the tests.
+
+All three must pass before anything is committed. Locked versions at setup: Ruff 0.16.9,
+mypy 2.3.1, pytest 9.1.1. They sit in a `dev` dependency group, so they are used only while
+developing and are never shipped with DepScout.
+
+### Supply-chain rules built into the setup
+
+DepScout exists because trusted packages get swapped for malicious versions (see the LiteLLM case
+study in PLAN.md), so the project protects its own dependencies the same way.
+
+- **Lock file with hashes.** `uv.lock` records the exact version of every dependency and a
+  SHA-256 checksum (hash) for every downloadable file. If PyPI ever serves a file that differs
+  from what was locked, the install fails instead of silently using it. This is exactly the
+  protection that would have stopped a swapped LiteLLM release.
+- **Two-week age rule, enforced by the tool.** `exclude-newer` in the root `pyproject.toml`
+  tells uv to ignore any release published after a fixed date (currently 2026-10-01). Brand-new
+  releases are the riskiest, because a compromised version is usually caught within days. To
+  upgrade, that date is moved forward deliberately, in its own commit.
+- **Dev tools are separate.** Ruff, mypy and pytest are needed only for development, so they
+  are kept out of what DepScout ships.
 
 ## 4. Core tools (`packages/core`)
 

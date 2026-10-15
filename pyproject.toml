@@ -1,0 +1,52 @@
+[project]
+name = "depscout"
+version = "0.0.0"
+description = "DepScout workspace root: evidence-backed due diligence for PyPI packages over MCP"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["depscout-core", "depscout-mcp"]
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.uv]
+# The root only ties the workspace together; it is never built or published.
+package = false
+# Supply-chain rule: only resolve releases published before this date (at least two weeks
+# old). Move it forward deliberately, in its own commit, when upgrading dependencies.
+exclude-newer = "2026-10-01T00:00:00Z"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+depscout-mcp = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "B",       # bugbear
+    "UP",      # pyupgrade
+    "SIM",     # simplify
+    "S",       # bandit security checks
+    "RUF",     # ruff-specific
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]  # assert is how pytest works
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["packages/*/src", "packages/*/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
