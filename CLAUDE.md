@@ -1,7 +1,7 @@
 # DepScout
 
-MCP-native package due-diligence: an agent investigates a PyPI or npm package through MCP tools
-and returns an evidence-backed verdict (adopt, adopt with caution, avoid).
+MCP-native package due-diligence for PyPI: checks a package and returns an evidence-backed
+outcome, with every finding linked to the tool result behind it.
 
 The full design is in docs/PLAN.md. Read it before making architectural decisions.
 
@@ -11,20 +11,41 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
 - **Git:** ask before every `git commit` and every `git push`. Show what will be committed first.
 - Remote: `origin` → https://github.com/Shayan2002Saha/DepScout (branch `main`).
 
-## Current phase
-Phase 1: core tools + FastMCP server over stdio, tested with MCP Inspector and Claude Desktop.
-No Redis, Keycloak, Postgres, web app, agent or sandbox yet.
+## Workflow
+- Work is tracked in Jira project `DS` (https://shayan2002saha.atlassian.net). Every change
+  starts from a DS issue; move it to In Progress when starting and Done when merged.
+- GitHub Flow: one short-lived branch per issue (`feature/DS-12-osv-lookup`, `fix/DS-30-…`,
+  `chore/DS-7-…`, `docs/DS-8-…`), PR into `main` titled `DS-12: …`, squash merge.
+- For every issue, explain what was built and why in plain language, then add the same
+  explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
-Phase 1 scope (from PLAN.md, "Roadmap" and "MCP servers and tools catalogue"):
-- Every tool except `sandbox_install` (that waits for Phase 5):
-  registry (`get_package_metadata`, `list_versions`, `check_provenance`, `resolve_tree`, `diff_versions`),
-  vuln (`osv_lookup`, `check_advisories`), repo (`repo_activity`, `maintainer_changes`),
-  analysis (`typosquat_check`, `static_scan`), plus `get_job_status` / `get_job_result`.
-- Ecosystems: PyPI and npm only.
-- Long-running tools (`resolve_tree`, `diff_versions`, `static_scan`) use FastMCP's in-memory task
-  backend behind a `JobRunner` interface, with `get_job_status` / `get_job_result` as fallback.
-  Phase 2 swaps the backend for Redis without touching tool code.
+## Current phase
+Phase 1 (epic DS-1): a short feasibility check. Can DepScout reliably assess one PyPI package
+and explain its findings with evidence? Keep it small; if the signals don't hold up, we revisit
+the plan before building infrastructure.
+
+- PyPI only. npm is out of the project entirely.
+- In scope: `get_package_metadata`, `list_versions`, `check_provenance`, `osv_lookup`,
+  `typosquat_check`, `diff_versions`, `static_scan`, deterministic `assess_package` (no LLM),
+  `get_job_status` / `get_job_result`, FastMCP server over stdio, labelled test packages.
+- Deferred to Phase 2 (label `deferred`, may be dropped): `check_advisories`, `repo_activity`,
+  `maintainer_changes`, `resolve_tree`.
+- Not yet: Redis, Keycloak, Postgres, web app, LLM agent, sandbox.
+- Slow tools (`diff_versions`, `static_scan`, `assess_package`) go through a minimal in-memory
+  `JobRunner`; job-ID polling is the main path. Quick lookups are ordinary calls.
 - stdio mode has no OAuth (per the MCP spec): local single-user mode.
+
+## Assessment rules
+- Every check returns a status: `completed | failed | skipped | inconclusive`, with a reason.
+  A failed or timed-out check is never reported as "nothing found".
+- Outcomes: `avoid | adopt_with_caution | no_blocking_findings | needs_review`.
+  An essential check that failed or was skipped gives `needs_review`, never a clean outcome.
+  `no_blocking_findings` is not a safety guarantee.
+- Findings carry severity and confidence as separate fields, each linked to evidence.
+- Missing provenance means "unverifiable", not "compromised"; flag deviations from the
+  project's own release history.
+- Security behaviour is tested with labelled fixtures (synthetic suspicious packages,
+  known-good controls), not just unit tests. No real malware is stored or downloaded.
 
 ## Conventions
 - uv workspace; Python 3.12; dependencies locked with hashes in uv.lock.
@@ -33,6 +54,7 @@ Phase 1 scope (from PLAN.md, "Roadmap" and "MCP servers and tools catalogue"):
 - Tool logic lives in packages/core with no MCP, HTTP-server or LLM imports.
   packages/mcp-server is a thin FastMCP layer over it.
 - FastMCP 3.x only; stay off the 4.0 beta. Task-specific code stays behind `JobRunner`.
+- `run_assessment` is reserved for the Phase 3 LLM pipeline; don't reuse the name.
 - Do not use LiteLLM anywhere (see the case study in PLAN.md).
 - stdio server: all logging goes to stderr, never stdout.
 - Long-running tools return a task or job ID quickly; never block until a client timeout.
@@ -40,7 +62,10 @@ Phase 1 scope (from PLAN.md, "Roadmap" and "MCP servers and tools catalogue"):
 - Tool descriptions are a public API contract: written for a model, never changed silently.
 - Untrusted strings in outputs (README, code, descriptions) go in a labelled, length-capped
   `untrusted_content` field.
-- Downloaded package artifacts are data: never import or execute them.
+- Downloaded artifacts are hostile data: never install, import or execute them. Extract with
+  size, file-count and path-traversal limits; verify digests; clean up temp files.
+- Network calls have timeouts, bounded retries and response-size limits; no live network in CI.
+- No token passthrough: upstream APIs (GitHub, PyPI) use the server's own optional credentials.
 - Ruff, mypy and pytest must pass before committing.
 - New dependencies: explain why in the commit message; prefer releases at least two weeks old.
 

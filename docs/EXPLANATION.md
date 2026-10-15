@@ -14,12 +14,12 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    1. [Shared models](#41-shared-models)
    2. [Registry tools](#42-registry-tools)
    3. [Vulnerability tools](#43-vulnerability-tools)
-   4. [Repository tools](#44-repository-tools)
-   5. [Analysis tools](#45-analysis-tools)
+   4. [Analysis tools](#44-analysis-tools)
+   5. [Assessment and outcome rules (`assess_package`)](#45-assessment-and-outcome-rules-assess_package)
 5. [MCP server (`packages/mcp-server`)](#5-mcp-server-packagesmcp-server)
    1. [Server wiring and transports](#51-server-wiring-and-transports)
    2. [Long-running tools and `JobRunner`](#52-long-running-tools-and-jobrunner)
-6. [Testing](#6-testing)
+6. [Testing and labelled packages](#6-testing-and-labelled-packages)
 7. [Using DepScout from MCP clients](#7-using-depscout-from-mcp-clients)
 8. [Architecture decisions](#8-architecture-decisions)
 9. [Glossary](#9-glossary)
@@ -54,11 +54,11 @@ _(not started)_
 
 _(not started)_
 
-### 4.4 Repository tools
+### 4.4 Analysis tools
 
 _(not started)_
 
-### 4.5 Analysis tools
+### 4.5 Assessment and outcome rules (`assess_package`)
 
 _(not started)_
 
@@ -74,7 +74,7 @@ _(not started)_
 
 _(not started)_
 
-## 6. Testing
+## 6. Testing and labelled packages
 
 _(not started)_
 

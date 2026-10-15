@@ -95,7 +95,7 @@ The project succeeds when an external MCP client and our own app get the same gu
 
 - A chatbot or multi-turn conversational UI.
 - Hosting a public SaaS; the deliverable is a self-hostable repo.
-- Covering every package ecosystem at launch: start with PyPI and npm.
+- Covering other package ecosystems: DepScout targets PyPI only.
 - Replacing human security review; DepScout produces evidence and a recommendation.
 
 ### Success criteria
@@ -271,6 +271,7 @@ Four domain servers plus one composite server, each a separate FastMCP process w
 | analysis | `typosquat_check` | `analysis:static` | No | Edit distance against popular package names |
 | analysis | `static_scan` | `analysis:static` | Yes | GuardDog and Semgrep rules over the artifact |
 | analysis | `sandbox_install` | `analysis:sandbox` | Yes | Isolated install with honeytokens, network and process capture |
+| assess | `assess_package` | `assess:run` | Yes | Deterministic composite (no LLM): runs the checks and applies fixed outcome rules; Phase 1 baseline and small-model fallback |
 | assess | `run_assessment` | `assess:run` | Yes | Runs the full server-side pipeline with the user's configured model |
 | all | `get_job_status`, `get_job_result` | `jobs:read` | No | Fallback for clients without MCP task support |
 
@@ -286,6 +287,19 @@ Four domain servers plus one composite server, each a separate FastMCP process w
 - Descriptions are a public API contract: written for a model, versioned with the server, never changed silently.
 - Every untrusted string in an output (README, code, description) is wrapped in a clearly labelled `untrusted_content` field and length-capped.
 - Long-running tools return within seconds with a task or `job_id`; the work runs in background workers.
+- Every check reports a status (`completed`, `failed`, `skipped`, `inconclusive`) with a reason; a failed check is never reported as "nothing found".
+- Findings carry severity and confidence as separate fields, each linked to evidence.
+
+### Assessment outcomes
+
+Missing data must never read as a clean result, so outcomes cover incomplete assessments explicitly.
+
+| Outcome | Meaning |
+| --- | --- |
+| `avoid` | Sufficient evidence of malicious behaviour or another defined blocking condition |
+| `adopt_with_caution` | Meaningful risks or unresolved concerns exist |
+| `no_blocking_findings` | The completed checks found nothing blocking; not a safety guarantee |
+| `needs_review` | An essential check failed or was skipped, evidence conflicts, or the result is inconclusive |
 
 ## Bring-your-own-LLM model layer
 
@@ -493,7 +507,7 @@ A uv workspace monorepo: `packages/` are publishable libraries, `apps/` are depl
 depscout/
 ├── packages/
 │   ├── core/                  # tool logic; no MCP, HTTP or LLM imports
-│   │   ├── registry/          # pypi.py, npm.py, provenance.py, diff.py, tree.py
+│   │   ├── registry/          # pypi.py, provenance.py, diff.py, tree.py
 │   │   ├── vuln/              # osv.py, advisories.py
 │   │   ├── repo/              # activity.py, maintainers.py
 │   │   ├── analysis/          # typosquat.py, static_scan.py
@@ -611,7 +625,7 @@ Six phases, each ending on a gate that can be demonstrated, not just a feature l
 
 ```mermaid
 flowchart LR
-    p1["<b>1. Tools + local MCP</b><br/>All lookups, diff, static scan<br/>FastMCP server over stdio<br/>In-process long-running tasks<br/>◆ <i>Claude Desktop runs a full assessment with our tools</i>"]
+    p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, BYO LLM<br/>FastAPI, job queue, React UI<br/>Postgres checkpointing<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
     p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>CI gate on false negatives<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
@@ -625,8 +639,8 @@ flowchart LR
 
 | Phase | Scope | Gate |
 | --- | --- | --- |
-| 1. Tools + local MCP | All lookups, diff, static scan; FastMCP server over stdio; in-process long-running tasks | Claude Desktop runs a full assessment with our tools |
-| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; tasks move to Redis backend | OAuth client sees only the tools its scopes allow |
+| 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
+| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; tasks move to Redis backend; deferred Phase 1 tools reconsidered | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline, BYO LLM; FastAPI, job queue, React UI; Postgres checkpointing | Killed worker resumes job with no duplicate tool runs |
 | 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives | litellm 1.82.8 flagged using day-one data only |
 | 5. Scale and harden | Sandbox, hardened + opt-in; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
@@ -634,7 +648,7 @@ flowchart LR
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
-Phase 1 includes every tool except the sandbox, because stdio is only a transport: lookups, `resolve_tree`, `diff_versions` and `static_scan` all run locally. Long-running tools use FastMCP's in-memory task backend plus the `get_job_status` fallback, so the MCP task protocol is learned early; Phase 2 swaps that backend for Redis behind the `JobRunner` interface without changing tool code. The sandbox waits for Phase 5 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
+Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI package and explain its findings with evidence? It covers only what that question needs: metadata, versions, provenance, OSV, a typosquat heuristic, `diff_versions`, `static_scan`, and a deterministic `assess_package` that combines them with fixed outcome rules and no LLM. A small labelled set (synthetic suspicious packages, known-good controls and a litellm 1.82.8 metadata replay) tests the outcomes, not just the code. If the signals prove too weak or noisy, the plan is revisited before any infrastructure is built. `resolve_tree`, `repo_activity`, `maintainer_changes` and `check_advisories` are deferred to Phase 2 and may be dropped. Slow tools use a minimal in-memory `JobRunner` with `get_job_status` / `get_job_result` polling as the main path, since client support for MCP tasks varies; Phase 2 swaps that backend for Redis without changing tool code. The sandbox waits for Phase 5 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
 
 ## Risks and open questions
 
@@ -646,12 +660,12 @@ Phase 1 includes every tool except the sandbox, because stdio is only a transpor
 | Prompt injection via package content | Hijacked agent, misleading report | Server-side sanitization, tool-call guards, scope filtering, output grounding check |
 | Decision-model guards miscalibrated | Missed threats or too many false alarms | Hand-checked samples per eval run, thresholds in versioned policy, CI gate on false negatives |
 | Registry and GitHub API rate limits | Slow or failed lookups at scale | Caching with TTLs, conditional requests, per-upstream rate limiters |
-| Scope creep across ecosystems | Nothing finished well | PyPI and npm only until the roadmap's final phase |
+| Scope creep across ecosystems | Nothing finished well | PyPI only |
+| Plan proves infeasible (signals too weak or noisy) | Effort spent on infrastructure for a product that does not work | Phase 1 is a short feasibility check on labelled packages before any infrastructure is built |
 
 ### Open questions
 
 - [ ] Which open decision model to standardise on (SemIf, Laya or Jevlike) after a small bake-off on the guard tasks?
 - [ ] arq or Taskiq for the pipeline queue?
-- [ ] Is provenance data (tags, CI runs, attestations) available consistently enough on npm to be a primary signal there?
 - [ ] Which public malicious-package datasets permit redistribution in the repo, and which must be fetched at eval time?
 - [ ] Should team admins be able to approve individual `sandbox_install` requests via LangGraph interrupts, or only grant the scope?

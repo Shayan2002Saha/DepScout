@@ -2,15 +2,22 @@
 
 **Is it safe to adopt this open-source package or version?** DepScout answers that with evidence.
 
-DepScout is an open-source, self-hostable investigator for PyPI and npm packages. It combines
-registry metadata, vulnerability data, release-provenance signals and static analysis into one
-verdict (**adopt**, **adopt with caution**, **avoid**), with every claim linked to a tool result.
+DepScout is an open-source, self-hostable investigator for PyPI packages. It combines registry
+metadata, vulnerability data, release-provenance signals, version diffs and static analysis into
+one outcome, with every finding linked to the tool result behind it:
+
+| Outcome | Meaning |
+| --- | --- |
+| `avoid` | Evidence of malicious behaviour or another blocking condition |
+| `adopt_with_caution` | Meaningful risks or unresolved concerns |
+| `no_blocking_findings` | The completed checks found nothing blocking (not a safety guarantee) |
+| `needs_review` | An essential check failed or the result is inconclusive |
 
 Everything is exposed over [MCP](https://modelcontextprotocol.io), so Claude Desktop, Cursor,
 Claude Code or any MCP client can check a package before installing it.
 
-> **Status:** early development (Phase 1: core tools and a local stdio MCP server).
-> Nothing is released yet and interfaces will change.
+> **Status:** early development. Phase 1 is a short feasibility check: can DepScout reliably
+> assess one PyPI package and explain why? Nothing is released yet and interfaces will change.
 
 ## Why
 
@@ -23,14 +30,14 @@ runs on every Python startup" do. DepScout collects those signals.
 
 | Area | Tools |
 | --- | --- |
-| Registry | `get_package_metadata`, `list_versions`, `check_provenance`, `resolve_tree`, `diff_versions` |
-| Vulnerabilities | `osv_lookup`, `check_advisories` |
-| Repository | `repo_activity`, `maintainer_changes` |
-| Analysis | `typosquat_check`, `static_scan` |
+| Registry | `get_package_metadata`, `list_versions`, `check_provenance`, `diff_versions` |
+| Vulnerabilities | `osv_lookup` (OSV.dev, including malicious-package reports) |
+| Analysis | `typosquat_check`, `static_scan` (GuardDog, Semgrep) |
+| Assessment | `assess_package`: runs the checks and applies fixed outcome rules, no LLM |
 | Jobs | `get_job_status`, `get_job_result` |
 
-Sandboxed installs, multi-user OAuth, the web app and the bring-your-own-LLM agent come in later
-phases.
+Downloaded packages are inspected as data and never installed or executed. Sandboxed installs,
+multi-user OAuth, the web app and the bring-your-own-LLM agent come in later phases.
 
 ## Getting started
 
