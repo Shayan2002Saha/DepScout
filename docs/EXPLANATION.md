@@ -118,6 +118,55 @@ study in PLAN.md), so the project protects its own dependencies the same way.
 - **Dev tools are separate.** Ruff, mypy and pytest are needed only for development, so they
   are kept out of what DepScout ships.
 
+### Continuous integration (CI)
+
+*Built in DS-8.* CI means GitHub runs our quality checks automatically on its own machines,
+so nothing depends on someone remembering to run them locally.
+
+**When it runs.** On every pull request, and on every push to `main` (after a PR is merged).
+The result shows up on the PR as a green tick or red cross. From DS-9 on, a PR cannot be
+merged unless it is green. If you push again while a run is still going, the old run is
+cancelled so you only wait for the latest code.
+
+**What it does, step by step** (`.github/workflows/ci.yml`):
+
+1. **Check out the code.**
+2. **Install uv**, pinned to version 0.12.21 so every run uses the same tool.
+3. **`uv lock --check`**: fails if someone changed a dependency in `pyproject.toml` but forgot
+   to update `uv.lock`. The lock file must always describe exactly what we use.
+4. **`uv sync --locked`**: installs exactly what `uv.lock` says, verifying every file's hash.
+   It never quietly picks a different version.
+5. **Ruff lint, Ruff format, mypy, pytest**: the same four checks as in local development.
+   Each is its own step, so a failure shows exactly which check broke.
+
+GitHub keeps a cache of downloaded packages between runs (keyed on `uv.lock`), so runs stay
+fast. A changed lock file starts a fresh cache.
+
+**How the workflow itself is protected.** CI pipelines are a favourite target for supply-chain
+attacks: the LiteLLM attackers got in through credentials stolen from another project's
+pipeline (the Trivy scanner). So the workflow follows the same rules as our code:
+
+- **Actions pinned to commit SHAs, not tags.** A workflow uses "actions", small programs written
+  by others (`actions/checkout` downloads our code; `astral-sh/setup-uv` installs uv). Normally
+  you'd write `actions/checkout@v7`, but a tag like `v7` is just a label the action's owner, or
+  an attacker who takes over their account, can move to different code at any time. A commit
+  SHA (`3d3c42e5…`) is a fingerprint of one exact version and cannot be changed. The tag is
+  kept in a comment so humans can still read which version it is.
+- **Two-week rule applies here too.** checkout v7.0.1 (July 2026) and setup-uv v10.2.0
+  (21 Sep 2026); the newer setup-uv v10.3.0 was skipped because it was under two weeks old.
+  uv itself is pinned to 0.12.21 (29 Sep) for the same reason.
+- **Read-only permissions.** Every run gets a temporary GitHub token. `permissions: contents:
+  read` limits it to reading the repository, so even a compromised step could not push code,
+  edit releases or change settings.
+- **No leftover credentials.** `persist-credentials: false` stops checkout from saving that
+  token inside the downloaded repository, where later steps (including our own tests, or a
+  malicious dependency running inside them) could read it.
+- **Time limit.** A run is killed after 10 minutes, so a hung test can't burn resources.
+
+The workflow was checked with two linters before it was committed: **actionlint** (catches
+syntax and logic mistakes in workflow files) and **zizmor** (a security auditor for GitHub
+workflows). Both reported no problems.
+
 ## 4. Core tools (`packages/core`)
 
 _(not started)_
