@@ -16,6 +16,12 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   starts from a DS issue; move it to In Progress when starting and Done when merged.
 - GitHub Flow: one short-lived branch per issue (`feature/DS-12-osv-lookup`, `fix/DS-30-…`,
   `chore/DS-7-…`, `docs/DS-8-…`), PR into `main` titled `DS-12: …`, squash merge.
+- The repo is private on GitHub Free, so `main` has no enforced protection. The rules hold by
+  convention: never push to `main` directly, even though nothing blocks it.
+- I can't read CI results (private repo, no `gh`). The user checks the CI run on each PR and
+  reports anything that isn't green; merge only after a green run. Actions minutes are capped
+  (2,000/month), so keep CI lean.
+- After a merge: sync `main`, delete the local branch, move the Jira issue to Done.
 - For every issue, explain what was built and why in plain language, then add the same
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 

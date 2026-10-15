@@ -167,6 +167,49 @@ The workflow was checked with two linters before it was committed: **actionlint*
 syntax and logic mistakes in workflow files) and **zizmor** (a security auditor for GitHub
 workflows). Both reported no problems.
 
+### Branching and merging
+
+*Set up in DS-9.* This is the agreed way every change reaches `main`, the branch that should
+always hold working, reviewed code.
+
+**The flow (GitHub Flow), one Jira issue at a time:**
+
+1. **Start from the Jira issue.** It moves to *In Progress*.
+2. **Create a short-lived branch** from the latest `main`, named after the issue so Jira and
+   GitHub can be linked by eye:
+   - `feature/DS-12-…` for new functionality
+   - `fix/DS-30-…` for bug fixes
+   - `chore/DS-7-…` for setup and tooling
+   - `docs/DS-9-…` for documentation only
+3. **Do the work on that branch**, with Ruff, mypy and pytest passing locally.
+4. **Push the branch and open a pull request (PR)** into `main`, titled `DS-12: …`.
+5. **CI runs on the PR.** Merge only when it is green.
+6. **Squash merge.** All the branch's commits become a single commit on `main`, so `main`
+   reads as one clean commit per Jira issue (`DS-7: …`, `DS-8: …`), each easy to find or undo.
+7. **After the merge:** GitHub deletes the branch automatically, the local copy is deleted, and
+   the Jira issue moves to *Done*.
+
+**Why not just commit to `main`?** A branch keeps unfinished work away from `main` until it is
+complete and CI has checked it. The PR also leaves a record of what changed and why.
+
+**Protection by convention, not enforcement.** GitHub can enforce these rules (block direct
+pushes to `main`, require green CI before merging), but only for public repositories or on paid
+plans. DepScout's repository is currently private on GitHub's free plan, so the rules are
+followed by agreement: nothing technically stops a direct push to `main`, it is simply never
+done. If this becomes a problem, the repository will be made public and the rules switched on
+in GitHub's settings.
+
+**Settings that are enforced** (repository settings → General → Pull Requests):
+- Squash merging is the only merge option; merge commits and rebase merging are turned off.
+- Branches are deleted automatically once their PR is merged.
+
+**Two consequences of the private repository:**
+- **CI results are checked by a person.** GitHub only shares a private repository's CI results
+  with logged-in users, so the run is checked on the PR page before merging.
+- **CI time is limited.** Private repositories on the free plan get 2,000 minutes of GitHub
+  Actions per month (public ones are unlimited). A run currently takes one to two minutes, so
+  this is plenty for now, but heavy checks should be added with that budget in mind.
+
 ## 4. Core tools (`packages/core`)
 
 _(not started)_
