@@ -332,7 +332,99 @@ check pretending to have data) and a round trip through JSON, the format MCP cli
 
 ### 4.2 Registry tools
 
-_(not started)_
+#### The network layer and the PyPI client
+
+*Built in DS-11* (`depscout_core/http.py`, `depscout_core/registry/pypi.py`,
+`depscout_core/_cache.py`). Every check that talks to the internet (PyPI now; OSV and
+GitHub later) goes through one shared piece of code, so the same safety rules apply
+everywhere and can't be forgotten in one place. It uses **httpx**, a widely used Python
+library for making web requests.
+
+DepScout's whole job is looking at things attackers control: package metadata, package
+files, URLs inside them. So the network layer assumes the other side may be hostile or
+broken, and is built to fail safely and say *why* it failed.
+
+**1. Only approved destinations.**
+- **HTTPS only**, on the normal port. Plain `http://` is refused.
+- **An allow-list of hosts per request.** PyPI metadata may only come from `pypi.org`;
+  package files only from `files.pythonhosted.org`, PyPI's file server.
+- **Redirects are checked one hop at a time.** Normally a web library silently follows a
+  redirect ("this moved, go there instead"). Ours stops at each redirect, checks the new
+  address against the allow-list, and only then follows it (at most 3 times). A redirect to
+  another site is refused *before* any request is sent there. This blocks a class of attack
+  called SSRF, where a server is tricked into contacting places it shouldn't.
+
+**2. It never waits forever.**
+- **Timeouts:** 5 seconds to connect, 15 seconds without receiving data. After that the
+  request is abandoned and reported as a timeout.
+
+**3. It retries sensibly, but only a few times.**
+- Problems that are often temporary (timeouts, dropped connections, PyPI's "server busy"
+  errors 500/502/503/504) are retried, **at most 3 attempts in total**.
+- Between attempts it waits a little longer each time (about 0.5s, then 1s): **exponential
+  backoff**. Each wait is randomly shortened by up to half (**jitter**), so many clients
+  that failed together don't all retry at the same instant.
+- **Rate limits are respected.** If PyPI answers "429: too many requests, try again in N
+  seconds", we wait N seconds if N is 10 or less; if it asks for longer, we stop and report
+  "rate limited" rather than stalling the whole check.
+- Problems that won't fix themselves (404 not found, 403 forbidden) are **not** retried.
+
+**4. Responses have a size limit.**
+- PyPI metadata is capped at 20 MB (Django's, a very large project, is about 0.6 MB).
+  Package downloads are capped at 100 MB by default.
+- If the server *announces* a size over the limit, we refuse before downloading anything.
+  If it doesn't announce one, we count bytes as they arrive and **stop the moment the limit
+  is passed**.
+- The counting happens *after* decompression, which also stops **compression bombs**: small
+  compressed files that expand to gigabytes.
+
+**5. Every failure has a clear type and reason.** The rest of DepScout never sees httpx's
+own internal errors. It only ever sees one of DepScout's own error types, each with a
+readable reason:
+
+| Error | Meaning |
+| --- | --- |
+| `NotFoundError` | The package or version doesn't exist (404/410) |
+| `RateLimitedError` | The server told us to slow down (429) |
+| `FetchTimeoutError` | No answer within the time limit |
+| `NetworkError` | The connection failed (DNS, refused, TLS) |
+| `UpstreamError` | Any other unexpected HTTP status |
+| `ResponseTooLargeError` | Bigger than the allowed size |
+| `InvalidResponseError` | Unusable: not JSON, bad redirect, corrupt encoding |
+| `DisallowedURLError` | Not HTTPS, or not an allowed host |
+
+This matters for the rule from §4.1: when a check can't get its data, it turns the error into
+a `failed` `CheckResult` with that reason, never into "nothing found".
+
+**6. Downloads are verified as they're saved.** A package file is streamed straight to disk
+while its **SHA-256 fingerprint** is calculated on the way. A later check compares it with the
+fingerprint PyPI publishes, so a tampered file is detected. If a download fails part-way, the
+partial file is deleted, and an existing file is never overwritten.
+
+#### The PyPI client
+
+On top of that layer, `PyPIClient` knows PyPI's addresses:
+- `get_project(name)` fetches a project's details and the list of all its releases.
+- `get_release(name, version)` fetches one release and its files.
+- `download_file(url, dest)` downloads a release file, only from PyPI's file server.
+
+Names and versions are normalized and validated first (using the §4.1 rules), so input like
+`../admin` is rejected before any request is made.
+
+**Caching.** Looking up the same package twice within 5 minutes reuses the first answer
+instead of asking PyPI again. That's faster and avoids hitting PyPI's rate limits when
+several checks need the same data. The cache holds at most 256 entries, dropping the
+least recently used, so memory stays bounded. Failures are never cached, so a temporary
+error doesn't stick.
+
+#### Tests
+
+41 tests run against a **fake server** built into httpx: each test scripts exactly what the
+"server" answers (a 503 then success, a redirect to an evil host, a never-ending response,
+a timeout), with a fake clock and fake waiting so nothing actually sleeps. No test touches
+the real internet, so CI stays fast and reliable. The client was also checked once by hand
+against the real PyPI: a project lookup, a release lookup, a wheel download whose fingerprint
+matched PyPI's, and a missing project correctly reported as not found.
 
 ### 4.3 Vulnerability tools
 

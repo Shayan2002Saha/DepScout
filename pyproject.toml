@@ -49,6 +49,7 @@ known-first-party = ["depscout_core", "depscout_mcp"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+mypy_path = ["packages/core/tests"]
 files = ["packages/*/src", "packages/*/tests"]
 
 [tool.pydantic-mypy]
@@ -58,4 +59,5 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
+pythonpath = ["packages/core/tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
