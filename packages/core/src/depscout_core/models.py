@@ -32,7 +32,7 @@ _VALID_NAME = re.compile(r"^([A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])$", re.IGNORE
 _SEPARATORS = re.compile(r"[-_.]+")
 
 
-class _Model(BaseModel):
+class StrictModel(BaseModel):
     """Base for all models: immutable, and unknown fields are rejected rather than ignored."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -63,7 +63,7 @@ PackageName = Annotated[str, AfterValidator(normalize_name)]
 PackageVersion = Annotated[str, AfterValidator(normalize_version)]
 
 
-class PackageRef(_Model):
+class PackageRef(StrictModel):
     """A PyPI project, optionally pinned to one version. Both parts are stored normalized."""
 
     name: PackageName
@@ -119,7 +119,7 @@ def _strip_control_chars(text: str) -> str:
     )
 
 
-class UntrustedContent(_Model):
+class UntrustedContent(StrictModel):
     """Text that came from a package or registry and must not be trusted.
 
     README text, descriptions, advisory text and code snippets are written by whoever
@@ -147,7 +147,7 @@ class UntrustedContent(_Model):
         )
 
 
-class Evidence(_Model):
+class Evidence(StrictModel):
     """One observation that a finding or result rests on, and where it came from."""
 
     source: str = Field(min_length=1, max_length=MAX_SOURCE_LENGTH)
@@ -155,7 +155,7 @@ class Evidence(_Model):
     observation: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
 
 
-class Finding(_Model):
+class Finding(StrictModel):
     """Something a check noticed, with how serious it is, how sure we are, and why."""
 
     code: str = Field(pattern=r"^[a-z0-9_]+(\.[a-z0-9_]+)*$", max_length=100)
@@ -166,7 +166,7 @@ class Finding(_Model):
     excerpt: UntrustedContent | None = None
 
 
-class CheckResult[T: BaseModel](_Model):
+class CheckResult[T: BaseModel](StrictModel):
     """What every check returns: its status, why, any data, findings and evidence.
 
     A check that did not complete must say why, and a failed or skipped check carries no
@@ -189,7 +189,7 @@ class CheckResult[T: BaseModel](_Model):
         return self
 
 
-class AssessmentOutcome(_Model):
+class AssessmentOutcome(StrictModel):
     """An outcome together with the reasons for it."""
 
     outcome: Outcome
