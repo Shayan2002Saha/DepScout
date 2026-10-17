@@ -231,3 +231,22 @@ async def test_transport_errors_are_always_wrapped(exc_type: type[httpx.Transpor
         await get(server, FakeSleep())
     assert not isinstance(caught.value, httpx.HTTPError)
     assert caught.value.reason
+
+
+# --- GitHub-style rate limits ---------------------------------------------------------------
+
+
+async def test_403_with_short_retry_after_is_treated_as_rate_limit_and_retried() -> None:
+    server = ScriptedServer(
+        httpx.Response(403, headers={"Retry-After": "1"}), httpx.Response(200, content=b"ok")
+    )
+    sleep = FakeSleep()
+    assert await get(server, sleep) == b"ok"
+    assert sleep.calls == [1.0]
+
+
+async def test_plain_403_is_still_a_permanent_error() -> None:
+    server = ScriptedServer(httpx.Response(403, headers={"x-ratelimit-remaining": "42"}))
+    with pytest.raises(UpstreamError):
+        await get(server, FakeSleep())
+    assert len(server.requests) == 1

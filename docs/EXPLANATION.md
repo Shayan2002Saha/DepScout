@@ -494,6 +494,88 @@ a sponsor link that must not be mistaken for the source), dropped `javascript:` 
 links, version ordering and limits, yanked versions, a missing fingerprint, a missing package,
 a network failure and an unexpected response shape.
 
+#### `check_provenance`
+
+*Built in DS-14* (`depscout_core/registry/provenance.py`, `depscout_core/github.py`).
+
+**The question it answers:** "Did this release come out the way this project's releases
+normally do?" This is the check that would have caught LiteLLM 1.82.8 in the first hours,
+before any vulnerability database knew about it. The attackers uploaded that version straight
+to PyPI with stolen credentials, skipping the project's normal release pipeline. Nothing in the
+package *name* looked wrong; what was wrong was *how it arrived*.
+
+**The two signals it compares:**
+
+- **Attestations.** When a project publishes from a CI pipeline using PyPI's "Trusted
+  Publishing", PyPI stores a signed record for each file saying exactly which repository and
+  which workflow produced it, for example "`urllib3/urllib3`, workflow `publish.yml`". PyPI
+  checks this record when the file is uploaded, so it can't be faked by someone who only has
+  a stolen password. DepScout reads it from PyPI: one request to find which files are
+  attested, and one or two more to see who published them.
+- **Git tags.** Most projects mark each release in their code repository with a tag named
+  after the version (`v2.34.2`, `2.8.0`, `release-1.2`). DepScout reads the repository's tag
+  list from GitHub and matches tags to versions. Tag names vary, even within one project, so
+  each one is normalized first (`v1.82.6-stable` counts as `1.82.6`).
+
+**Compare with the project's own past, not with an ideal.** Most PyPI projects don't use
+attestations, and some don't tag releases. Missing provenance on its own proves nothing. So
+the check looks at the target version *and the 5 releases before it*, and only flags a
+**change of habit**:
+
+| Finding | When | Severity / confidence |
+| --- | --- | --- |
+| `provenance.attestation_missing` | This release has no attestation, but earlier ones did | High / high if *all* earlier ones did, otherwise medium |
+| `provenance.tag_missing` | No matching tag, but most earlier releases (at least 2) had one | High / medium (tags are sometimes pushed late) |
+| `provenance.publisher_changed` | Attested, but by a different repository or workflow than before | High / medium (workflows do get renamed) |
+| `provenance.repository_mismatch` | The repository the package *links to* isn't the one that *published* it | Medium / medium |
+
+The result also gives an overall `history`:
+- **`deviation`**: one of the first three findings fired.
+- **`unverifiable`**: the project has never had attestations or matching tags, so there is
+  nothing to compare. This is reported as a plain fact, never as "compromised".
+- **`consistent`**: the release matches the project's habit.
+
+**Which repository's tags?** Preferably the one named in the attestations, because PyPI
+verified it. Otherwise the repository the package claims in its metadata (§4.2 above).
+Using the attested one also catches "starjacking": a package that links to a famous
+repository it has nothing to do with gets a `repository_mismatch` finding.
+
+**Staying inside GitHub's rate limit.** Without a login, GitHub allows 60 requests an hour.
+- The check normally makes **one GitHub request**. It asks for the newest 100 tags and stops
+  as soon as it has the tags it needs, reading at most 3 pages.
+- Each repository's tag list is **cached for an hour**.
+- Who published a release comes from PyPI, not GitHub, so that costs nothing.
+- An optional `GITHUB_TOKEN` (the server's own read-only token, never one from a client)
+  raises the limit to 5,000 an hour. It is only ever sent to `api.github.com`.
+- GitHub reports an exhausted limit as HTTP **403**, not the usual 429. The network layer now
+  recognises that as "rate limited" (with the time the limit resets), not as a permanent error.
+
+**When a source can't be reached, the check says so.** If GitHub is rate-limited or down,
+or PyPI's attestation data is unavailable, the check becomes **`inconclusive`** and says
+why (e.g. "GitHub tags unavailable: rate limited by the server (HTTP 403)"). Unknown values are
+`None`, not `False`, so "we couldn't look at the tags" can never turn into "the tag is missing"
+and raise a false alarm. Findings that don't depend on the missing source are still reported.
+
+**Other cases:** a package that doesn't exist gives `registry.not_found`; a version that
+doesn't exist gives `registry.version_not_found` (both high severity); if PyPI itself can't
+be reached the check is `failed`.
+
+**Known limitation:** DepScout trusts PyPI's verification of attestations and does not
+re-check their cryptographic signatures itself. Doing so would need the `sigstore` library;
+it is a candidate hardening step for a later phase.
+
+**Checked against the real world:** urllib3 2.8.0 and requests 2.34.2 (both attested by their
+own repository's `publish.yml` and tagged, like their previous 5 releases) and six 1.17.0
+(never attested, but always tagged) all came out `consistent`, with no false alarms.
+
+**Tests:** 42 tests build small fake release histories and serve matching PyPI and GitHub
+responses. They cover a steady project, the LiteLLM pattern (earlier releases attested and
+tagged, the new one neither), a changed workflow, a famous repository linked by an unrelated
+package, a project that rarely tags, a project with no provenance at all, GitHub rate-limited
+and unreachable, PyPI's attestation data missing, an unknown package or version, and 8 real-
+world tag-naming styles. Other tests confirm the token is only sent when configured, the tag
+listing stops early and caches, and invalid repository names never reach the network.
+
 ### 4.3 Vulnerability tools
 
 _(not started)_

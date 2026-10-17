@@ -107,3 +107,27 @@ async def test_download_only_from_pypi_file_host(tmp_path: Path) -> None:
         )
     assert result.size == 4
     assert len(server.requests) == 1
+
+
+# --- Attestation lookups --------------------------------------------------------------------
+
+
+async def test_simple_index_asks_for_json() -> None:
+    server = ScriptedServer(json_response({"files": []}))
+    async with server.fetcher(FakeSleep()) as fetcher:
+        await PyPIClient(fetcher).get_simple_index("Foo_Bar")
+    request = server.requests[0]
+    assert str(request.url) == "https://pypi.org/simple/foo-bar/"
+    assert request.headers["accept"] == "application/vnd.pypi.simple.v1+json"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://pypi.org/pypi/x/json", "https://evil.example.net/integrity/x/1/f/provenance"],
+)
+async def test_provenance_only_from_pypi_integrity_urls(url: str) -> None:
+    server = ScriptedServer()
+    async with server.fetcher(FakeSleep()) as fetcher:
+        with pytest.raises(DisallowedURLError):
+            await PyPIClient(fetcher).get_provenance(url)
+    assert server.requests == []

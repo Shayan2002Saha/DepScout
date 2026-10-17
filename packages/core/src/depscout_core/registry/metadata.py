@@ -108,11 +108,11 @@ class VersionList(StrictModel):
 # --- PyPI's response shape (only the fields we use; anything else is ignored) ----------------
 
 
-class _Raw(BaseModel):
+class RawModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
-class _RawFile(_Raw):
+class RawFile(RawModel):
     filename: str
     packagetype: str
     size: int
@@ -123,7 +123,7 @@ class _RawFile(_Raw):
     yanked_reason: str | None = None
 
 
-class _RawInfo(_Raw):
+class RawInfo(RawModel):
     name: str
     version: str
     summary: str | None = None
@@ -138,9 +138,9 @@ class _RawInfo(_Raw):
     project_urls: dict[str, str] | None = None
 
 
-class _RawProject(_Raw):
-    info: _RawInfo
-    releases: dict[str, list[_RawFile]] = Field(default_factory=dict)
+class RawProject(RawModel):
+    info: RawInfo
+    releases: dict[str, list[RawFile]] = Field(default_factory=dict)
 
 
 # --- Checks ---------------------------------------------------------------------------------
@@ -152,16 +152,16 @@ async def get_package_metadata(
     """Who publishes a package, what it says it is, and where its source supposedly lives."""
     try:
         document = await client.get_project(request.name)
-        project = _RawProject.model_validate(document.data)
+        project = RawProject.model_validate(document.data)
     except NotFoundError as error:
-        return _not_found(CHECK_METADATA, request.name, error)
+        return not_found_result(CHECK_METADATA, request.name, error)
     except FetchError as error:
         return failed_check(CHECK_METADATA, error)
     except ValidationError:
         return unexpected_format_check(CHECK_METADATA, "PyPI")
 
     info = project.info
-    urls = _project_urls(info, request.name)
+    urls = project_urls(info, request.name)
     metadata = PackageMetadata(
         name=request.name,
         latest_version=info.version[:100],
@@ -174,9 +174,9 @@ async def get_package_metadata(
         ),
         license=_wrap(info.license_expression or info.license, "licence field", SHORT_TEXT_CHARS),
         project_urls=urls,
-        claimed_repository_url=_repository_url(info, urls),
+        claimed_repository_url=repository_url(info, urls),
     )
-    evidence = _evidence(
+    evidence = document_evidence(
         document, f"PyPI project data for {request.name}: {metadata.release_count} releases"
     )
     return CheckResult(
@@ -188,16 +188,16 @@ async def list_versions(client: PyPIClient, request: VersionsRequest) -> CheckRe
     """Release history: when each version was uploaded, its files and digests, and yanks."""
     try:
         document = await client.get_project(request.name)
-        project = _RawProject.model_validate(document.data)
+        project = RawProject.model_validate(document.data)
         versions = sorted(
             (
-                _version_info(version, files, request.name)
+                version_info(version, files, request.name)
                 for version, files in project.releases.items()
             ),
-            key=_upload_order,
+            key=upload_order,
         )
     except NotFoundError as error:
-        return _not_found(CHECK_VERSIONS, request.name, error)
+        return not_found_result(CHECK_VERSIONS, request.name, error)
     except FetchError as error:
         return failed_check(CHECK_VERSIONS, error)
     except ValidationError:
@@ -210,7 +210,7 @@ async def list_versions(client: PyPIClient, request: VersionsRequest) -> CheckRe
         versions=tuple(kept),
         truncated=len(kept) < len(versions),
     )
-    evidence = _evidence(
+    evidence = document_evidence(
         document, f"PyPI release history for {request.name}: {len(versions)} versions"
     )
     return CheckResult(
@@ -221,7 +221,7 @@ async def list_versions(client: PyPIClient, request: VersionsRequest) -> CheckRe
 # --- Helpers --------------------------------------------------------------------------------
 
 
-def _not_found[T: BaseModel](check: str, name: str, error: NotFoundError) -> CheckResult[T]:
+def not_found_result[T: BaseModel](check: str, name: str, error: NotFoundError) -> CheckResult[T]:
     """A package that does not exist is a real answer, and a warning sign.
 
     Code (often AI-generated) that depends on a non-existent name invites an attacker to
@@ -243,7 +243,7 @@ def _not_found[T: BaseModel](check: str, name: str, error: NotFoundError) -> Che
     return CheckResult(check=check, status=CheckStatus.COMPLETED, findings=(finding,))
 
 
-def _evidence(document: PyPIDocument, observation: str) -> Evidence:
+def document_evidence(document: PyPIDocument, observation: str) -> Evidence:
     return Evidence(
         source=document.url, retrieved_at=document.retrieved_at, observation=observation
     )
@@ -267,7 +267,7 @@ def _is_web_url(url: str) -> bool:
     return parts.scheme in ("http", "https") and bool(parts.hostname)
 
 
-def _project_urls(info: _RawInfo, name: str) -> tuple[ProjectUrl, ...]:
+def project_urls(info: RawInfo, name: str) -> tuple[ProjectUrl, ...]:
     """Author-supplied links. Non-web URLs (javascript:, file:, ...) are dropped."""
     urls = [
         ProjectUrl(
@@ -290,7 +290,7 @@ def _project_urls(info: _RawInfo, name: str) -> tuple[ProjectUrl, ...]:
     return tuple(urls)
 
 
-def _repository_url(info: _RawInfo, urls: tuple[ProjectUrl, ...]) -> str | None:
+def repository_url(info: RawInfo, urls: tuple[ProjectUrl, ...]) -> str | None:
     """The canonical repository address the author claims, e.g. https://github.com/psf/requests."""
 
     def label_key(project_url: ProjectUrl) -> str:
@@ -318,7 +318,7 @@ def _canonical_repository(url: str) -> str | None:
     return f"https://{host}/{owner}/{repo}"
 
 
-def _version_info(version: str, files: list[_RawFile], name: str) -> VersionInfo:
+def version_info(version: str, files: list[RawFile], name: str) -> VersionInfo:
     release_files = tuple(
         ReleaseFile(
             filename=f.filename,
@@ -342,7 +342,7 @@ def _version_info(version: str, files: list[_RawFile], name: str) -> VersionInfo
     )
 
 
-def _upload_order(version: VersionInfo) -> tuple[bool, datetime]:
+def upload_order(version: VersionInfo) -> tuple[bool, datetime]:
     # Versions with no files have no upload time; treat them as oldest.
     return (
         version.uploaded_at is not None,
