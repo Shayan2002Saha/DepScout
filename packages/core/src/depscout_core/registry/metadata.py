@@ -7,7 +7,7 @@ names, licence text, URL labels, yank reasons) is returned as ``UntrustedContent
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from depscout_core.checks import failed_check, unexpected_format_check
 from depscout_core.http import FetchError, NotFoundError
@@ -19,6 +19,7 @@ from depscout_core.models import (
     Evidence,
     Finding,
     PackageName,
+    RawModel,
     Severity,
     StrictModel,
     UntrustedContent,
@@ -106,10 +107,6 @@ class VersionList(StrictModel):
 
 
 # --- PyPI's response shape (only the fields we use; anything else is ignored) ----------------
-
-
-class RawModel(BaseModel):
-    model_config = ConfigDict(extra="ignore")
 
 
 class RawFile(RawModel):

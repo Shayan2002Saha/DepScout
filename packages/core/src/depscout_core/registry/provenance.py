@@ -28,12 +28,12 @@ from depscout_core.models import (
     Finding,
     PackageName,
     PackageVersion,
+    RawModel,
     Severity,
     StrictModel,
     normalize_version,
 )
 from depscout_core.registry.metadata import (
-    RawModel,
     RawProject,
     VersionInfo,
     document_evidence,

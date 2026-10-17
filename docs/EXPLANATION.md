@@ -578,7 +578,77 @@ listing stops early and caches, and invalid repository names never reach the net
 
 ### 4.3 Vulnerability tools
 
-_(not started)_
+#### `osv_lookup`
+
+*Built in DS-15* (`depscout_core/vuln/osv.py`).
+
+**The question it answers:** "Has anyone already reported a problem with this exact version?"
+It asks **OSV.dev**, Google's open vulnerability database, which combines three sources:
+
+| ID prefix | Source | What it records |
+| --- | --- | --- |
+| `GHSA-` | GitHub Security Advisories | Security bugs, with a severity rating |
+| `PYSEC-` | PyPA advisory database (the Python packaging authority) | Security bugs in PyPI packages |
+| `MAL-` | OpenSSF malicious-packages list | Releases found to contain **malicious code** |
+
+**Two kinds of result, treated very differently:**
+- A **vulnerability** is a bug in honest code: something an attacker could exploit, usually fixed
+  in a later version. Each becomes a `vuln.known_vulnerability` finding with the database's
+  severity.
+- A **malicious-package report** means the release itself is the attack. It becomes a
+  `vuln.malicious_package` finding, always **critical** severity, high confidence.
+
+The real data shows why the difference matters. LiteLLM 1.82.6, the last good release before
+the attack, has 17 ordinary vulnerabilities found since (fix: upgrade). LiteLLM 1.82.8 has those
+too, *plus* `MAL-2026-2144`, "Malicious code in litellm". Only the second should mean "avoid".
+
+**Merging duplicates.** The same bug usually appears twice: once from GitHub (`GHSA-…`) and once
+from PyPA (`PYSEC-…`), each listing the other as an "alias", often with a CVE number too.
+Reporting both would double-count, so records that name each other are merged into one
+advisory. The GitHub record is used as the main one, because it carries a severity rating;
+the other IDs are kept as aliases. In real data, requests 2.31.0's 6 records merge into the
+correct 3 problems, and litellm 1.82.8's 36 into 19.
+
+**Severity.** GitHub's ratings are used (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`; "moderate" maps to
+DepScout's `medium`). If several merged records disagree, the highest wins. If no record carries
+a rating, the advisory is set to `medium` and says so ("not rated by the database; defaulted to
+medium"), rather than pretending to know. Every advisory states where its rating came from.
+
+**For each advisory** the check returns: its ID and aliases, kind, severity and where that came
+from, a summary and details, the affected version ranges, the versions that fix it, up to 5
+reference links (only `http`/`https`), the date it was published, and a link to its OSV page.
+The summary and details are written by advisory authors, and malicious-package reports can
+quote the attacker's own text, so both are wrapped as `UntrustedContent`.
+
+**"No advisories" is an answer, but a weak one.** When OSV knows of nothing, the check *completes*
+with an empty list and evidence saying "OSV.dev lists no advisories … as of this query". That is
+not the same as "safe". The LiteLLM case shows why: the attack was uploaded at 10:39 UTC on 24
+March, and the malicious-package report reached OSV around 22:11 UTC, about **12 hours later**. A
+lookup in between said "nothing known". That's why DepScout never relies on this check alone,
+and why the provenance check (§4.2) exists.
+
+**Failures are never "no advisories".** If OSV times out or can't be reached, the check is
+`failed` with the reason. Treating a timeout as "nothing found" would be the worst possible
+mistake for this check. If OSV answers in an unexpected format, that's also `failed`.
+
+**Other details:**
+- OSV's query interface uses **POST**, so the network layer (§4.2) gained a `post_json` method
+  with the same protections as everything else. It refuses redirects: a query service has no
+  reason to forward our request elsewhere.
+- Large result sets come in pages. The check follows up to 5 pages; if there are still more, it
+  returns what it has as `inconclusive`, saying the results are incomplete.
+- Advisories that OSV marks as **withdrawn** (retracted) are ignored.
+- Answers are cached for 10 minutes.
+
+**Checked against the real OSV.dev:** requests 2.31.0 (3 medium advisories, with fix versions),
+requests 2.34.2 (none), litellm 1.82.8 (19 advisories, including `MAL-2026-2144` flagged as
+malicious and critical) and litellm 1.82.6 (17 vulnerabilities, not malicious).
+
+**Tests:** 18 tests with fake OSV responses cover the request format, an empty answer, a timeout,
+broken responses, GHSA/PYSEC merging, unrated and conflicting severities, separate problems
+staying separate, withdrawn advisories, fix versions from other packages being ignored,
+prompt-injection text staying untrusted, unsafe links, a malicious-package report, paging and
+its limit, and caching.
 
 ### 4.4 Analysis tools
 
