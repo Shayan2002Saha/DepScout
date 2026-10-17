@@ -22,7 +22,7 @@ async def test_token_is_sent_only_when_configured() -> None:
     server = ScriptedServer(tags_page(3), tags_page(3))
     async with server.fetcher(FakeSleep()) as fetcher:
         await GitHubClient(fetcher).list_tags("o", "r")
-        await GitHubClient(fetcher, token="secret-token").list_tags("o", "r")  # noqa: S106 (fake)
+        await GitHubClient(fetcher, token="secret-token").list_tags("o", "r")
     assert "authorization" not in server.requests[0].headers
     assert server.requests[1].headers["authorization"] == "Bearer secret-token"
 

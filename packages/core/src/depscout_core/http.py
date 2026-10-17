@@ -8,6 +8,7 @@ callers only ever see a ``FetchError`` subclass carrying a readable ``reason``.
 
 import asyncio
 import hashlib
+import json
 import random
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -191,6 +192,31 @@ class HttpFetcher:
 
         return await self._with_retries(attempt)
 
+    async def post_json(
+        self,
+        url: str,
+        payload: object,
+        *,
+        allowed_hosts: frozenset[str],
+        max_bytes: int,
+    ) -> FetchedBytes:
+        """POST ``payload`` as JSON and read the reply into memory.
+
+        Only for read-only query APIs (such as OSV), so retrying is safe. Redirects are
+        refused: a query API has no reason to send its POST somewhere else.
+        """
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json"}
+
+        async def attempt() -> FetchedBytes:
+            sink = _MemorySink()
+            final_url = await self._stream(
+                url, allowed_hosts, max_bytes, sink, headers, method="POST", content=body
+            )
+            return FetchedBytes(final_url, b"".join(sink.parts), datetime.now(UTC))
+
+        return await self._with_retries(attempt)
+
     async def download(
         self, url: str, dest: Path, *, allowed_hosts: frozenset[str], max_bytes: int
     ) -> DownloadedFile:
@@ -245,12 +271,19 @@ class HttpFetcher:
         max_bytes: int,
         sink: _Sink,
         headers: Mapping[str, str] | None = None,
+        *,
+        method: str = "GET",
+        content: bytes | None = None,
     ) -> str:
         current = url
         for _ in range(self._config.max_redirects + 1):
             _check_url(current, allowed_hosts)
             try:
-                async with self._client.stream("GET", current, headers=headers) as response:
+                async with self._client.stream(
+                    method, current, headers=headers, content=content
+                ) as response:
+                    if response.is_redirect and method != "GET":
+                        raise InvalidResponseError(current, f"unexpected redirect for {method}")
                     if response.is_redirect:
                         location = response.headers.get("location")
                         if not location:

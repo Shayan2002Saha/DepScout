@@ -250,3 +250,19 @@ async def test_plain_403_is_still_a_permanent_error() -> None:
     with pytest.raises(UpstreamError):
         await get(server, FakeSleep())
     assert len(server.requests) == 1
+
+
+# --- POST (query APIs) ----------------------------------------------------------------------
+
+
+async def test_post_json_sends_json_and_refuses_redirects() -> None:
+    server = ScriptedServer(
+        httpx.Response(200, content=b"{}"), httpx.Response(307, headers={"Location": "/elsewhere"})
+    )
+    async with server.fetcher(FakeSleep()) as fetcher:
+        fetched = await fetcher.post_json(URL, {"q": 1}, allowed_hosts=ALLOWED, max_bytes=1000)
+        with pytest.raises(InvalidResponseError, match="redirect for POST"):
+            await fetcher.post_json(URL, {"q": 1}, allowed_hosts=ALLOWED, max_bytes=1000)
+    assert fetched.content == b"{}"
+    assert server.requests[0].content == b'{"q": 1}'
+    assert len(server.requests) == 2  # the redirect target was never contacted

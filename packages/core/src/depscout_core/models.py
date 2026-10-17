@@ -38,6 +38,13 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class RawModel(BaseModel):
+    """Base for parsing upstream JSON (PyPI, OSV, GitHub): reads only the fields we declare
+    and ignores the rest, so new upstream fields don't break us. Not used for our outputs."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
 def normalize_name(name: str) -> str:
     """Return the PEP 503 normalized form of a PyPI project name.
 
