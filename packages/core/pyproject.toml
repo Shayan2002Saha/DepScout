@@ -4,6 +4,7 @@ version = "0.0.1"
 description = "DepScout tool logic: PyPI package checks with no MCP, HTTP-server or LLM dependencies"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.28.1",
     "packaging>=26.3",
     "pydantic>=2.13.5",
 ]
