@@ -234,6 +234,17 @@ flowchart LR
 
 The loop is plan, guard, execute, sanitize, until the model decides it has enough evidence; then it writes the report, which must pass the grounding check before it is stored.
 
+### Who decides the outcome
+
+The LLM reads text written by package authors, so it must not be the one that decides whether a package is safe. The outcome is set in two layers:
+
+- **Rules set the floor.** The deterministic rules from `assess_package` compute a minimum outcome from the check results: for example, a malicious-package advisory or a high-confidence critical finding gives `avoid`, and a failed or skipped essential check gives `needs_review`. No prompt can move a package past these.
+- **The LLM may only escalate.** It can make the outcome stricter (for example `no_blocking_findings` to `adopt_with_caution`) when it sees something the rules missed, but never downgrade it below the floor.
+- **The LLM's job** is choosing which checks to run for the question asked, weighing nuanced evidence, and writing a readable report that explains the outcome.
+- **The output guard enforces it:** a report whose outcome is below the rule floor is rejected.
+
+External MCP clients calling `assess_package` get the same rule-based outcome, so the guarantee holds whichever client or model is used. An ADR records this decision when Phase 3 starts.
+
 ### Limits and durability
 
 - **Step budget:** LangGraph's recursion limit plus the model's capability profile cap the loop (for example, fewer steps for a small local model).
@@ -365,7 +376,7 @@ Guardrails sit in two layers because external MCP clients bypass our pipeline: s
 | --- | --- | --- |
 | Input guard | Is the query in scope, and is it an injection or abuse attempt? | Reject with reason |
 | Tool-call guard | Is this call relevant to the original query and within policy? | Skip the call and tell the model why |
-| Output guard | Is every claim backed by a tool result, and is the verdict consistent with the evidence? | Regenerate once, then mark "needs review" |
+| Output guard | Is every claim backed by a tool result, is the verdict consistent with the evidence, and is it no lower than the rule floor? | Regenerate once, then mark "needs review" |
 
 Each guard returns a typed decision with a probability. Thresholds live in versioned policy files, and every decision is stored on the trace.
 
