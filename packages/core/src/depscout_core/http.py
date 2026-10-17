@@ -9,7 +9,7 @@ callers only ever see a ``FetchError`` subclass carrying a readable ``reason``.
 import asyncio
 import hashlib
 import random
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -171,13 +171,22 @@ class HttpFetcher:
         await self.aclose()
 
     async def get_bytes(
-        self, url: str, *, allowed_hosts: frozenset[str], max_bytes: int
+        self,
+        url: str,
+        *,
+        allowed_hosts: frozenset[str],
+        max_bytes: int,
+        headers: Mapping[str, str] | None = None,
     ) -> FetchedBytes:
-        """Fetch ``url`` into memory, failing if the body exceeds ``max_bytes``."""
+        """Fetch ``url`` into memory, failing if the body exceeds ``max_bytes``.
+
+        ``headers`` are sent on every hop; redirects can only reach ``allowed_hosts``, so a
+        credential in them never leaves those hosts.
+        """
 
         async def attempt() -> FetchedBytes:
             sink = _MemorySink()
-            final_url = await self._stream(url, allowed_hosts, max_bytes, sink)
+            final_url = await self._stream(url, allowed_hosts, max_bytes, sink, headers)
             return FetchedBytes(final_url, b"".join(sink.parts), datetime.now(UTC))
 
         return await self._with_retries(attempt)
@@ -230,13 +239,18 @@ class HttpFetcher:
         return backoff * random.uniform(0.5, 1.0)  # noqa: S311
 
     async def _stream(
-        self, url: str, allowed_hosts: frozenset[str], max_bytes: int, sink: _Sink
+        self,
+        url: str,
+        allowed_hosts: frozenset[str],
+        max_bytes: int,
+        sink: _Sink,
+        headers: Mapping[str, str] | None = None,
     ) -> str:
         current = url
         for _ in range(self._config.max_redirects + 1):
             _check_url(current, allowed_hosts)
             try:
-                async with self._client.stream("GET", current) as response:
+                async with self._client.stream("GET", current, headers=headers) as response:
                     if response.is_redirect:
                         location = response.headers.get("location")
                         if not location:
@@ -275,13 +289,30 @@ def _raise_for_status(response: httpx.Response) -> None:
     url = str(response.url)
     if status in (404, 410):
         raise NotFoundError(url, f"not found (HTTP {status})")
-    if status == 429:
+    if status == 429 or (status == 403 and _is_rate_limit_403(response)):
         raise RateLimitedError(
             url,
-            "rate limited by the server (HTTP 429)",
-            retry_after=_parse_retry_after(response.headers.get("retry-after")),
+            f"rate limited by the server (HTTP {status})",
+            retry_after=_retry_after(response),
         )
     raise UpstreamError(url, status)
+
+
+def _is_rate_limit_403(response: httpx.Response) -> bool:
+    # GitHub signals an exhausted rate limit with 403 rather than 429: either no requests
+    # remaining (primary limit) or a Retry-After header (secondary, anti-abuse limit).
+    return response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """Seconds until the server will accept requests again, if it says."""
+    from_header = _parse_retry_after(response.headers.get("retry-after"))
+    if from_header is not None:
+        return from_header
+    reset = response.headers.get("x-ratelimit-reset", "")
+    if reset.isdigit():
+        return max(0.0, int(reset) - datetime.now(UTC).timestamp())
+    return None
 
 
 async def _read_capped(response: httpx.Response, max_bytes: int, sink: _Sink) -> None:

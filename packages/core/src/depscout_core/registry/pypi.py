@@ -14,11 +14,20 @@ from typing import Any
 from urllib.parse import quote
 
 from depscout_core._cache import TTLCache
-from depscout_core.http import DownloadedFile, HttpFetcher, InvalidResponseError
+from depscout_core.http import (
+    DisallowedURLError,
+    DownloadedFile,
+    HttpFetcher,
+    InvalidResponseError,
+)
 from depscout_core.models import normalize_name, normalize_version
 
 PYPI_HOST = "pypi.org"
 FILES_HOST = "files.pythonhosted.org"
+# PEP 691: the JSON form of PyPI's "simple" index, which lists every file of every release
+# and, per file, a link to its attestations (PEP 740) if it has any.
+SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
+INTEGRITY_PREFIX = f"https://{PYPI_HOST}/integrity/"
 
 # Django's full project document is about 0.6 MB; 20 MB leaves room for the largest projects.
 MAX_JSON_BYTES = 20 * 1024 * 1024
@@ -68,6 +77,19 @@ class PyPIClient:
         release = quote(normalize_version(version), safe="")
         return await self._get_json(f"https://{PYPI_HOST}/pypi/{project}/{release}/json")
 
+    async def get_simple_index(self, name: str) -> PyPIDocument:
+        """Every file of every release, with a ``provenance`` link for attested files."""
+        project = quote(normalize_name(name), safe="")
+        return await self._get_json(
+            f"https://{PYPI_HOST}/simple/{project}/", headers={"Accept": SIMPLE_JSON}
+        )
+
+    async def get_provenance(self, url: str) -> PyPIDocument:
+        """The attestations for one file, from a ``provenance`` link in the simple index."""
+        if not url.startswith(INTEGRITY_PREFIX):
+            raise DisallowedURLError(url, "not a PyPI integrity (provenance) URL")
+        return await self._get_json(url)
+
     async def download_file(
         self, url: str, dest: Path, *, max_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES
     ) -> DownloadedFile:
@@ -76,12 +98,12 @@ class PyPIClient:
             url, dest, allowed_hosts=frozenset({FILES_HOST}), max_bytes=max_bytes
         )
 
-    async def _get_json(self, url: str) -> PyPIDocument:
+    async def _get_json(self, url: str, *, headers: dict[str, str] | None = None) -> PyPIDocument:
         cached = self._cache.get(url)
         if cached is not None:
             return cached
         fetched = await self._fetcher.get_bytes(
-            url, allowed_hosts=frozenset({PYPI_HOST}), max_bytes=MAX_JSON_BYTES
+            url, allowed_hosts=frozenset({PYPI_HOST}), max_bytes=MAX_JSON_BYTES, headers=headers
         )
         try:
             data = json.loads(fetched.content)

@@ -43,3 +43,24 @@ def raises(exc_type: type[httpx.TransportError]) -> Callable[[httpx.Request], ht
         raise exc_type("simulated failure", request=request)
 
     return step
+
+
+class RoutedServer:
+    """A fake server that answers by exact URL (including the query) and records requests."""
+
+    def __init__(self, routes: dict[str, Step]) -> None:
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        step = self.routes.get(str(request.url))
+        if step is None:
+            raise AssertionError(f"unexpected request to {request.url}")
+        return step(request) if callable(step) else step
+
+    def fetcher(self, sleep: FakeSleep, config: HttpConfig | None = None) -> HttpFetcher:
+        return HttpFetcher(config=config, transport=httpx.MockTransport(self.handle), sleep=sleep)
+
+    def hits(self, host: str) -> int:
+        return sum(1 for request in self.requests if request.url.host == host)
