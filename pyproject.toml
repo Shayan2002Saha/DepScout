@@ -39,13 +39,22 @@ select = [
     "RUF",     # ruff-specific
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["depscout_core", "depscout_mcp"]
+
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101"]  # assert is how pytest works
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
+plugins = ["pydantic.mypy"]
 files = ["packages/*/src", "packages/*/tests"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
