@@ -240,6 +240,26 @@ def not_found_result[T: BaseModel](check: str, name: str, error: NotFoundError) 
     return CheckResult(check=check, status=CheckStatus.COMPLETED, findings=(finding,))
 
 
+def version_not_found_result[T: BaseModel](
+    check: str, name: str, version: str, source: str
+) -> CheckResult[T]:
+    """The package exists but this version does not (or has no files): a real answer."""
+    finding = Finding(
+        code="registry.version_not_found",
+        title=f"{name} has no release {version} with files on PyPI",
+        severity=Severity.HIGH,
+        confidence=Confidence.HIGH,
+        evidence=(
+            Evidence(
+                source=source,
+                retrieved_at=datetime.now(UTC),
+                observation=f"Version {version} is not in PyPI's release list for {name}",
+            ),
+        ),
+    )
+    return CheckResult(check=check, status=CheckStatus.COMPLETED, findings=(finding,))
+
+
 def document_evidence(document: PyPIDocument, observation: str) -> Evidence:
     return Evidence(
         source=document.url, retrieved_at=document.retrieved_at, observation=observation
