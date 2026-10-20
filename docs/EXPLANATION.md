@@ -652,7 +652,131 @@ its limit, and caching.
 
 ### 4.4 Analysis tools
 
-_(not started)_
+#### `typosquat_check`
+
+*Built in DS-19* (`depscout_core/analysis/typosquat.py`).
+
+**The question it answers:** "Is this name suspiciously close to a popular package?"
+**Typosquatting** means publishing a malicious package under a name people are likely to type
+by mistake, or mistake for the real one: `reqeusts` for `requests`, `colourama` for
+`colorama` (a real 2018 attack), `python3-dateutil` for `python-dateutil` (2019). Someone who
+mistypes an install command gets the attacker's code.
+
+**It's a heuristic.** A similar name is a reason to look harder, never proof. Plenty of honest
+packages have names close to famous ones. So findings are always **low or medium confidence**,
+and they never decide an outcome alone.
+
+**What it compares against.** DepScout ships a list of the **15,000 most-downloaded PyPI
+projects** (see "The popular-package list" below). The name is compared with the top 5,000,
+the likeliest targets. Anything inside the full 15,000 is treated as an established project
+and never flagged. That stops `boto` and `boto3` from being reported as squats of each other.
+The check runs entirely on this computer, with no network.
+
+**Five ways a name can resemble a popular one** (names are normalized first, so `Foo_Bar` and
+`foo-bar` count as the same name):
+
+| Technique | Example | How it's detected |
+| --- | --- | --- |
+| **typo** | `reqeusts` -> `requests` | One edit (a letter added, removed, changed, or two neighbours swapped); two edits for names of 10+ characters. Names under 5 characters are skipped: almost every short name is one edit from another. |
+| **separators** | `pythondateutil` -> `python-dateutil` | Same letters once the hyphens are removed. |
+| **lookalike** | `nurnpy` -> `numpy` | Same after swapping characters that look alike in many fonts: `rn`/`m`, `vv`/`w`, `1`/`l`, `0`/`o`, `5`/`s`. |
+| **version_suffix** | `gitdb2` -> `gitdb`, `progressbar` -> `progressbar2` | One name is the other plus a version number, in **either** direction: the searched name may have the number, or the popular one may (someone wanting `progressbar2` could easily type `progressbar`). |
+| **affix** | `python-requests`, `requests-py` | The *searched* name is the popular name with a common prefix (`python-`, `python`, `py-`, `py`) or suffix (`-python`, `-py`, `py`, `-lib`, `-dev`, `-official`) added. |
+
+**How the confidence levels were set: measured, not guessed.** Before settling the rules, the
+check was run against 10,000 *real, legitimate* projects: those ranked 5,001-15,000, pretending
+they were unknown. Any flag there is a false alarm. The first version flagged 4.7% of them,
+almost all at medium confidence. Looking at the flagged names showed clear patterns:
+
+| Innocent pattern | Example | Now treated as |
+| --- | --- | --- |
+| Name plus a version number | `elasticsearch8`, `gitdb2`, `progressbar` / `progressbar2` | version_suffix, **low** |
+| Short names one letter apart | `pymoo` / `pyomo` | typo, **low** (under 8 characters) |
+| Two edits apart | `langchain-cohere` / `langchain-core` | typo, **low** |
+| Sibling packages in a family | `mypy-boto3-emr` / `mypy-boto3-ecr` | typo, **low** (same name except the last `-` part) |
+
+After those changes, **medium-confidence false alarms fell from 4.4% to 0.6%**. What's left at
+medium (`acachecontrol` vs `cachecontrol`) really is indistinguishable from a squat by name
+alone, which is exactly what a human should then look at. The other matches are still
+reported, at low confidence, so nothing is hidden.
+
+#### How the matching works
+
+**Step 1: is the name itself popular?** All 15,000 names are loaded once into a lookup table
+that maps each name to its rank, so checking the searched name is a single lookup, not a scan
+of the list. If it is there, the check stops: established names are never flagged.
+
+**Step 2: compare against the top 5,000, most popular first.** For each popular name, these
+tests run in order, and the first one that fits decides the technique:
+
+1. **separators:** remove every `-` from both names and compare.
+2. **lookalike:** replace look-alike characters (`rn` with `m`, `1` with `l`, ...) in both,
+   remove `-`, and compare.
+3. **version_suffix:** is one name exactly the other plus only digits?
+4. **typo:** the edit distance, explained in step 3.
+5. **affix:** is the searched name exactly `prefix + popular name` or `popular name + suffix`?
+
+It stops after 5 matches. Because the popular names are checked in download order, those are
+the 5 *most popular* look-alikes.
+
+**Step 3: the typo test.** Two quick filters run first: the popular name must be at least 5
+characters long, and the two names' lengths must differ by at most 2 (`reqeusts`, 8 letters,
+and `requests-oauthlib`, 17, are rejected immediately). Most of the 5,000 names are skipped
+here. For the rest, it computes the **Damerau-Levenshtein distance**: the smallest number of
+single-letter edits that turn one name into the other, where an edit is inserting a letter,
+deleting one, changing one, or **swapping two neighbouring letters**. That last kind is what
+makes `reqeusts` *one* edit from `requests` (swap the `e` and `u`) rather than two.
+
+The distance is worked out with a grid, filled in row by row: each cell holds the distance
+between the first *i* letters of one name and the first *j* letters of the other, computed from
+the cells just above and to the left (plus the cell two back diagonally, for swaps). The
+bottom-right cell is the answer. The limit is 1 edit, or 2 for names of 10 or more characters.
+As soon as every cell in a row is over the limit the calculation stops early, because the
+distance can only grow from there. A test checks that this shortcut always gives the same
+answer as the full calculation.
+
+**Cost:** about 12 milliseconds per name, entirely on the local machine, with no network.
+
+**The result** says whether the name is itself an established project (and its download rank),
+and lists up to 5 popular projects it resembles, most popular first, each with its rank, edit
+distance, technique and confidence.
+
+If the name resembles at least one popular project, the check raises **one** finding,
+`typosquat.similar_name`, however many matches there are (they are all listed in the data).
+Its **severity is always high**, because *if* the package really is a typosquat, installing it
+runs an attacker's code. Its **confidence is the strongest among the matches**: medium if any
+match is medium (for example a one-letter typo of a long name), otherwise low. In short:
+"serious if true, but the name alone only makes it possible, not certain."
+
+**What it can't catch:** "slopsquatting" names invented by AI assistants are often plausible
+new names, not near-copies of a popular one (`requests-oauth-helper`), so this check won't see
+them. The registry check's `registry.not_found` (§4.2) covers the case where such a name doesn't
+exist yet; one an attacker has already registered needs the other checks.
+
+#### The popular-package list
+
+The list comes from **"top-pypi-packages"** by Hugo van Kemenade and contributors: a monthly
+snapshot of the 15,000 most-downloaded PyPI projects over 30 days, built from the public
+ClickHouse PyPI dataset. DepScout bundles release **2026.10.1**
+([doi.org/10.5281/zenodo.23082845](https://doi.org/10.5281/zenodo.23082845)), published under
+**CC-BY-4.0**, which allows redistribution as long as the source is credited. Only the project
+names are kept, normalized and in download order; the download counts are dropped. The credit
+also appears in the README's "Data sources" section.
+
+- The file is `packages/core/src/depscout_core/data/top_pypi_packages.json`. Its header records
+  the dataset, version, DOI, licence and attribution, so the credit travels with the data.
+- `scripts/update_top_pypi_packages.py` regenerates it from a newer release. It downloads
+  through DepScout's own hardened network layer (§4.2), allowed to contact only the dataset's
+  host, and keeps only names that pass PyPI's naming rules. Updating is a deliberate, reviewed
+  change like any dependency upgrade.
+- The file is included in the installable package, so the check works wherever DepScout is
+  installed. This was confirmed by building the package.
+
+**Tests:** 46 tests cover 12 known typosquat patterns (including the real `colourama`,
+`python3-dateutil` and `jeIlyfish` attacks), established and unrelated names *not* being flagged,
+short names, the four confidence rules found in the measurement, the edit-distance calculation
+(including its early-stop shortcut, checked against the full calculation), and the bundled list
+loading correctly and catching `reqeusts`.
 
 ### 4.5 Assessment and outcome rules (`assess_package`)
 

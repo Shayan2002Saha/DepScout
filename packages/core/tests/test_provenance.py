@@ -195,6 +195,18 @@ async def test_publisher_change_is_flagged() -> None:
     assert codes(result) == {"provenance.publisher_changed"}
 
 
+async def test_repository_capitalisation_change_is_not_a_publisher_change() -> None:
+    # GitHub treats Demo-Org/Demo and demo-org/demo as the same repository.
+    releases = [*steady(5), Release("1.5.0", repository="Demo-Org/Demo")]
+    scenario = Scenario(releases)
+    # Like the real API, the fake GitHub answers the repository under either capitalisation.
+    scenario.overrides[TAGS_URL.replace("demo-org/demo", "Demo-Org/Demo")] = scenario.routes()[
+        TAGS_URL
+    ]
+    result, _ = await run(scenario)
+    assert "provenance.publisher_changed" not in codes(result)
+
+
 async def test_linked_repository_that_did_not_publish_is_flagged() -> None:
     # The package points at a famous repository, but its attestations say demo-org published it.
     result, _ = await run(Scenario(steady(), source_url="https://github.com/famous/project"))

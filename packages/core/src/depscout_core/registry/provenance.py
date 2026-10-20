@@ -275,10 +275,7 @@ def _findings(
     if (
         target.publisher
         and previous_publisher
-        and (
-            (target.publisher.repository, target.publisher.workflow)
-            != (previous_publisher.repository, previous_publisher.workflow)
-        )
+        and _publisher_key(target.publisher) != _publisher_key(previous_publisher)
     ):
         add(
             "provenance.publisher_changed",
@@ -365,6 +362,13 @@ async def _publisher(
         )
     )
     return publisher
+
+
+def _publisher_key(publisher: Publisher) -> tuple[str | None, str | None]:
+    # GitHub repository names are case-insensitive (Org/Repo is org/repo); workflow file
+    # paths are not.
+    repository = publisher.repository.lower() if publisher.repository else None
+    return repository, publisher.workflow
 
 
 def _text(value: object) -> str | None:

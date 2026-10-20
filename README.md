@@ -49,6 +49,12 @@ added once the first MCP server runs.
 - [Design plan](docs/PLAN.md): architecture, roadmap and rationale
 - [How it works](docs/EXPLANATION.md): explanation of the code as it is built
 
+## Data sources
+
+- Popular-package list for `typosquat_check`: "top-pypi-packages" by Hugo van Kemenade and
+  contributors, release 2026.10.1, https://doi.org/10.5281/zenodo.23082845, licensed
+  CC-BY-4.0. DepScout redistributes only the project names, normalized, in download order.
+
 ## License
 
 _To be decided._
