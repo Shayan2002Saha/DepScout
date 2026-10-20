@@ -18,6 +18,8 @@ exclude-newer = "2026-10-01T00:00:00Z"
 
 [tool.uv.workspace]
 members = ["packages/*"]
+# tools/scanners is a separate, independently locked environment (see its pyproject.toml).
+exclude = ["tools/*"]
 
 [tool.uv.sources]
 depscout-core = { workspace = true }
@@ -64,3 +66,4 @@ warn_required_dynamic_aliases = true
 testpaths = ["packages"]
 pythonpath = ["packages/core/tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
+markers = ["guarddog: runs the real GuardDog scanner (installed from tools/scanners)"]

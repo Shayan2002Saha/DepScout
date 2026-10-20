@@ -280,7 +280,7 @@ Four domain servers plus one composite server, each a separate FastMCP process w
 | repo | `repo_activity` | `repo:read` | No | Commit cadence, open issues, release cadence |
 | repo | `maintainer_changes` | `repo:read` | No | New maintainers or publishers near a release |
 | analysis | `typosquat_check` | `analysis:static` | No | Edit distance against popular package names |
-| analysis | `static_scan` | `analysis:static` | Yes | GuardDog and Semgrep rules over the artifact |
+| analysis | `static_scan` | `analysis:static` | Yes | GuardDog source-code rules (YARA) over the artifact |
 | analysis | `sandbox_install` | `analysis:sandbox` | Yes | Isolated install with honeytokens, network and process capture |
 | assess | `assess_package` | `assess:run` | Yes | Deterministic composite (no LLM): runs the checks and applies fixed outcome rules; Phase 1 baseline and small-model fallback |
 | assess | `run_assessment` | `assess:run` | Yes | Runs the full server-side pipeline with the user's configured model |
@@ -502,7 +502,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Pipeline queue | arq or Taskiq on Redis | Lightweight async workers | `JobRunner` |
 | Rate limiting | `limits` with Redis storage | Shared limiter for API and MCP | Middleware |
 | Storage | Postgres 16+, Redis 7+, MinIO (S3 API) | Source of truth, transport, artifacts | Repositories |
-| Scanners | GuardDog, Semgrep, OSV.dev API | Malicious-package heuristics, rules, advisories | `core` tools |
+| Scanners | GuardDog (separate locked environment), OSV.dev API | Malicious-package heuristics and advisories; Semgrep deferred (GuardDog 3.x no longer needs it) | `core` tools |
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |
 | Local LLM runtime | Ollama (dev), vLLM (scale) | Easy local start, high-throughput serving later | Provider config |
 | Tracing and evals | Langfuse (self-hosted), OpenTelemetry, Prometheus, Grafana | Traces, datasets, scores, metrics | `observability` |

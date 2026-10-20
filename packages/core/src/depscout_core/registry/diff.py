@@ -14,7 +14,6 @@ import configparser
 import re
 import tempfile
 import tomllib
-from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -33,7 +32,6 @@ from depscout_core.archive import (
 from depscout_core.checks import failed_check, unexpected_format_check
 from depscout_core.http import FetchError, NotFoundError
 from depscout_core.models import (
-    MAX_SOURCE_LENGTH,
     CheckResult,
     CheckStatus,
     Confidence,
@@ -45,6 +43,14 @@ from depscout_core.models import (
     StrictModel,
     UntrustedContent,
     normalize_version,
+)
+from depscout_core.registry.artifacts import (
+    ArtifactInfo,
+    DigestMismatchError,
+    artifact_info,
+    digest_mismatch_result,
+    download_verified,
+    unsafe_archive_result,
 )
 from depscout_core.registry.metadata import (
     RawProject,
@@ -103,15 +109,6 @@ class DiffRequest(StrictModel):
     from_version: PackageVersion | None = Field(
         default=None, description="Defaults to the release uploaded just before to_version."
     )
-
-
-class ArtifactInfo(StrictModel):
-    version: str = Field(max_length=100)
-    filename: str = Field(max_length=255)
-    package_type: Literal["wheel", "sdist"]
-    size: int = Field(ge=0)
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$", description="Verified against PyPI.")
-    url: str = Field(max_length=MAX_SOURCE_LENGTH)
 
 
 class FileChange(StrictModel):
@@ -203,8 +200,8 @@ async def diff_versions(
             f"{too_big[0].filename} is {too_big[0].size} bytes, over the "
             f"{max_artifact_bytes}-byte download limit"
         )
-    from_artifact = _artifact(from_info.version, from_file)
-    to_artifact = _artifact(to_info.version, to_file)
+    from_artifact = artifact_info(from_info.version, from_file)
+    to_artifact = artifact_info(to_info.version, to_file)
 
     # Download, verify and read both, in a private directory that is always removed.
     with tempfile.TemporaryDirectory(prefix="depscout-diff-") as workdir:
@@ -216,13 +213,13 @@ async def diff_versions(
         ):
             dest = Path(workdir) / f"{label}.archive"  # never use the package's own filename
             try:
-                downloaded = await client.download_file(
-                    artifact.url, dest, max_bytes=max_artifact_bytes
+                downloaded = await download_verified(
+                    client, artifact, dest, max_bytes=max_artifact_bytes
                 )
             except FetchError as error:
                 return failed_check(CHECK, error)
-            if downloaded.sha256 != artifact.sha256:
-                return _digest_mismatch(name, info.version, artifact, downloaded.sha256)
+            except DigestMismatchError as error:
+                return digest_mismatch_result(CHECK, name, info.version, artifact, error.actual)
             evidence.append(
                 Evidence(
                     source=artifact.url,
@@ -239,7 +236,7 @@ async def diff_versions(
                     limits=limits,
                 )
             except UnsafeArchiveError as error:
-                return _unsafe_archive(name, info.version, artifact, error.reason)
+                return unsafe_archive_result(CHECK, name, info.version, artifact, error.reason)
             except ArchiveTooLargeError as error:
                 return _inconclusive(f"{artifact.filename}: {error.reason}")
             except InvalidArchiveError as error:
@@ -610,64 +607,7 @@ def _inconclusive(reason: str) -> CheckResult[DiffReport]:
     return CheckResult(check=CHECK, status=CheckStatus.INCONCLUSIVE, reason=reason[:1000])
 
 
-def _digest_mismatch(
-    name: str, version: str, artifact: ReleaseFile, actual: str
-) -> CheckResult[DiffReport]:
-    finding = Finding(
-        code="artifact.digest_mismatch",
-        title=f"The downloaded {artifact.filename} does not match the file PyPI lists",
-        severity=Severity.HIGH,
-        confidence=Confidence.HIGH,
-        evidence=(
-            Evidence(
-                source=artifact.url,
-                retrieved_at=datetime.now(UTC),
-                observation=f"Expected SHA-256 {artifact.sha256}, got {actual}",
-            ),
-        ),
-    )
-    return CheckResult(
-        check=CHECK,
-        status=CheckStatus.FAILED,
-        reason=f"downloaded file for {name} {version} did not match PyPI's digest",
-        findings=(finding,),
-    )
-
-
-def _unsafe_archive(
-    name: str, version: str, artifact: ReleaseFile, reason: str
-) -> CheckResult[DiffReport]:
-    finding = Finding(
-        code="artifact.unsafe_archive",
-        title=f"{artifact.filename} contains entries no normal build tool produces",
-        severity=Severity.HIGH,
-        confidence=Confidence.HIGH,
-        evidence=(
-            Evidence(
-                source=artifact.url, retrieved_at=datetime.now(UTC), observation=reason[:1000]
-            ),
-        ),
-    )
-    return CheckResult(
-        check=CHECK,
-        status=CheckStatus.FAILED,
-        reason=f"refused to read {name} {version}: {reason}"[:1000],
-        findings=(finding,),
-    )
-
-
 # --- Small helpers --------------------------------------------------------------------------
-
-
-def _artifact(version: str, file: ReleaseFile) -> ArtifactInfo:
-    return ArtifactInfo(
-        version=version,
-        filename=file.filename,
-        package_type="wheel" if file.package_type == "bdist_wheel" else "sdist",
-        size=file.size,
-        sha256=file.sha256,
-        url=file.url,
-    )
 
 
 def _keep(path: str) -> bool:

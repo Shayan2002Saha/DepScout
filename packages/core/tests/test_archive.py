@@ -179,15 +179,92 @@ def test_tar_links_and_devices_are_rejected(tmp_path: Path, kind: bytes, reason:
         read_archive(archive, "tar")
 
 
-def test_duplicate_entries_are_rejected(tmp_path: Path) -> None:
-    path = tmp_path / "dup.whl"
+def make_duplicate_zip(path: Path, first: bytes, second: bytes) -> Path:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # zipfile warns about the duplicate we create on purpose
         with zipfile.ZipFile(path, "w") as zf:
-            zf.writestr("pkg/__init__.py", b"harmless")
-            zf.writestr("pkg/__init__.py", b"different")
-    with pytest.raises(UnsafeArchiveError, match="more than once"):
-        read_archive(path, "zip")
+            zf.writestr("pkg/LICENSE.txt", first)
+            zf.writestr("pkg/LICENSE.txt", second)
+    return path
+
+
+def test_duplicate_entries_with_different_contents_are_rejected(tmp_path: Path) -> None:
+    archive = make_duplicate_zip(tmp_path / "dup.whl", b"harmless", b"different")
+    with pytest.raises(UnsafeArchiveError, match="twice with different contents"):
+        read_archive(archive, "zip")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(UnsafeArchiveError, match="twice with different contents"):
+        extract_archive(archive, "zip", dest)
+
+
+def test_identical_duplicate_entries_are_accepted_once(tmp_path: Path) -> None:
+    # pyarrow's real sdist stores LICENSE.txt twice, with the same contents.
+    archive = make_duplicate_zip(tmp_path / "dup.whl", b"MIT", b"MIT")
+    contents = read_archive(archive, "zip")
+    assert [m.path for m in contents.members] == ["pkg/LICENSE.txt"]
+    dest = tmp_path / "out"
+    dest.mkdir()
+    assert len(extract_archive(archive, "zip", dest)) == 1
+    assert (dest / "pkg/LICENSE.txt").read_bytes() == b"MIT"
+
+
+# --- Links that stay inside the archive (as in real sdists) ---------------------------------
+
+
+def test_zip_symlink_inside_the_archive_is_listed_not_followed(tmp_path: Path) -> None:
+    archive = make_zip(
+        tmp_path / "a.zip",
+        {"pkg/CONTRIBUTING.md": b"how to help"},
+        symlinks={"pkg/docs/CONTRIBUTING.md": "../CONTRIBUTING.md"},
+    )
+    contents = read_archive(archive, "zip")
+    assert [m.path for m in contents.members] == ["pkg/CONTRIBUTING.md"]
+    assert contents.links == ("pkg/docs/CONTRIBUTING.md",)
+
+
+def test_tar_links_inside_the_archive_are_listed_and_never_created(tmp_path: Path) -> None:
+    # referencing, tenacity, pyparsing and beautifulsoup4 ship sdists like this.
+    archive = make_tar(
+        tmp_path / "a.tar.gz",
+        [
+            tar_file("pkg-1.0/README.rst"),
+            tar_file("pkg-1.0/docs/README.rst", tarfile.SYMTYPE, linkname="../README.rst"),
+            tar_file("pkg-1.0/COPY.rst", tarfile.LNKTYPE, linkname="pkg-1.0/README.rst"),
+        ],
+        {"pkg-1.0/README.rst": b"hello"},
+    )
+    contents = read_archive(archive, "tar")
+    assert [m.path for m in contents.members] == ["pkg-1.0/README.rst"]
+    assert contents.links == ("pkg-1.0/docs/README.rst", "pkg-1.0/COPY.rst")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    extract_archive(archive, "tar", dest)
+    assert not (dest / "pkg-1.0/docs/README.rst").exists()
+    assert not any(p.is_symlink() for p in dest.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "linkname"),
+    [
+        (tarfile.SYMTYPE, "../../../.ssh/id_rsa"),  # relative, but climbs out
+        (tarfile.SYMTYPE, "/etc/passwd"),
+        (tarfile.LNKTYPE, "../outside"),
+        (tarfile.LNKTYPE, "/etc/shadow"),
+    ],
+)
+def test_tar_links_pointing_outside_are_rejected(
+    tmp_path: Path, kind: bytes, linkname: str
+) -> None:
+    archive = make_tar(tmp_path / "a.tar.gz", [tar_file("pkg/docs/x", kind, linkname=linkname)])
+    with pytest.raises(UnsafeArchiveError, match="points outside the archive"):
+        read_archive(archive, "tar")
+
+
+def test_zip_symlink_pointing_outside_is_rejected(tmp_path: Path) -> None:
+    archive = make_zip(tmp_path / "a.zip", {}, symlinks={"pkg/x": "../../.bashrc"})
+    with pytest.raises(UnsafeArchiveError, match="points outside the archive"):
+        read_archive(archive, "zip")
 
 
 # --- Size limits and bombs ------------------------------------------------------------------

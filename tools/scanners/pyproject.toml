@@ -1,0 +1,19 @@
+# DepScout's external scanners, kept apart from the DepScout packages on purpose.
+#
+# GuardDog brings 34 packages (boto3, pygit2, yara-python, ...) that DepScout itself must not
+# depend on, and it runs as a separate program anyway. This environment has its own hash-locked
+# uv.lock and the same two-week rule as the main workspace. Install it with:
+#
+#     uv sync --project tools/scanners
+#
+# and point DepScout at the scanner with DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog
+[project]
+name = "depscout-scanners"
+version = "0"
+description = "Pinned external scanners used by DepScout's static_scan check"
+requires-python = ">=3.12,<3.13"
+dependencies = ["guarddog==3.2.0"]
+
+[tool.uv]
+package = false
+exclude-newer = "2026-10-01T00:00:00Z"

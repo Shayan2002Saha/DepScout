@@ -4,18 +4,22 @@ The "malicious" payloads here are harmless strings (the .pth below decodes to ``
 and nothing in these archives is ever executed: diff_versions only reads them as data.
 """
 
-import hashlib
-import io
-import json
-import tarfile
 import tempfile
-import zipfile
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 import pytest
-from core_testing import FakeSleep, RoutedServer, Step, raises
+from core_testing import (
+    FILES,
+    Artifact,
+    FakeSleep,
+    Release,
+    RoutedServer,
+    Scenario,
+    raises,
+    sdist,
+    wheel,
+)
 
 from depscout_core.archive import ArchiveLimits
 from depscout_core.models import CheckResult, CheckStatus, Confidence, Severity
@@ -24,91 +28,8 @@ from depscout_core.registry.pypi import PyPIClient
 
 pytestmark = pytest.mark.anyio
 
-PROJECT_URL = "https://pypi.org/pypi/demo/json"
-FILES = "https://files.pythonhosted.org/packages/demo"
 # What litellm_init.pth did, minus the harm: decode a hidden payload and execute it.
 LITELLM_STYLE_PTH = b"import os, base64; exec(base64.b64decode('cHJpbnQoMSk='))\n"
-
-
-def wheel(version: str, files: dict[str, bytes], entry_points: str | None = None) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for path, data in files.items():
-            zf.writestr(path, data)
-        info = f"demo-{version}.dist-info"
-        zf.writestr(f"{info}/METADATA", f"Name: demo\nVersion: {version}\n")
-        if entry_points is not None:
-            zf.writestr(f"{info}/entry_points.txt", entry_points)
-    return buffer.getvalue()
-
-
-def sdist(version: str, files: dict[str, bytes]) -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
-        for path, data in {"PKG-INFO": f"Version: {version}\n".encode(), **files}.items():
-            info = tarfile.TarInfo(f"demo-{version}/{path}")
-            info.size = len(data)
-            tf.addfile(info, io.BytesIO(data))
-    return buffer.getvalue()
-
-
-@dataclass
-class Artifact:
-    data: bytes
-    kind: str = "wheel"  # or "sdist"
-    tag: str = "py3-none-any"
-    declared_sha: str | None = None  # what PyPI claims, if different from the real digest
-    declared_size: int | None = None
-
-    def filename(self, version: str) -> str:
-        return (
-            f"demo-{version}-{self.tag}.whl" if self.kind == "wheel" else f"demo-{version}.tar.gz"
-        )
-
-
-@dataclass
-class Release:
-    version: str
-    artifacts: list[Artifact]
-    yanked: bool = False
-
-
-@dataclass
-class Scenario:
-    releases: list[Release]
-    overrides: dict[str, Step] = field(default_factory=dict)
-
-    def routes(self) -> dict[str, Step]:
-        routes: dict[str, Step] = {}
-        releases: dict[str, list[dict[str, object]]] = {}
-        for day, release in enumerate(self.releases, start=1):
-            entries: list[dict[str, object]] = []
-            for artifact in release.artifacts:
-                name = artifact.filename(release.version)
-                url = f"{FILES}/{name}"
-                entries.append(
-                    {
-                        "filename": name,
-                        "packagetype": "bdist_wheel" if artifact.kind == "wheel" else "sdist",
-                        "size": artifact.declared_size or len(artifact.data),
-                        "digests": {
-                            "sha256": artifact.declared_sha
-                            or hashlib.sha256(artifact.data).hexdigest()
-                        },
-                        "upload_time_iso_8601": f"2026-01-{day:02d}T00:00:00Z",
-                        "url": url,
-                        "yanked": release.yanked,
-                    }
-                )
-                routes[url] = httpx.Response(200, content=artifact.data)
-            releases[release.version] = entries
-        project = {
-            "info": {"name": "demo", "version": self.releases[-1].version},
-            "releases": releases,
-        }
-        routes[PROJECT_URL] = httpx.Response(200, content=json.dumps(project).encode())
-        routes.update(self.overrides)
-        return routes
 
 
 async def run(
