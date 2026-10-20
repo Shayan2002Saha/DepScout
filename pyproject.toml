@@ -53,7 +53,7 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = ["packages/core/tests"]
-files = ["packages/*/src", "packages/*/tests"]
+files = ["packages/*/src", "packages/*/tests", "scripts"]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
