@@ -611,11 +611,21 @@ it, so DepScout assumes it may be built to cause harm:
 | --- | --- | --- |
 | A path like `../../.bashrc` ("zip slip") | Write outside the folder it's unpacked into, e.g. overwrite your shell settings | Rejected |
 | An absolute path (`/etc/...`, `C:\...`) | The same, more directly | Rejected |
-| A symbolic or hard link | Point at a file elsewhere on your system | Rejected |
+| A symbolic or hard link pointing **outside** the archive | Point at a file elsewhere on your system | Rejected |
+| A link pointing **inside** the archive | (Harmless: some real sdists have them, e.g. `docs/CONTRIBUTING.md` linking to the top-level file) | Listed, never created or followed |
 | A device or other special file | Interact with the operating system | Rejected |
-| The same file name twice | Make different tools see different contents | Rejected |
+| The same file name twice, **different** contents | Make different tools see different contents | Rejected |
+| The same file name twice, **identical** contents | (Harmless: pyarrow's real sdist has this) | Kept once |
 | A "zip bomb" (tiny file expanding to gigabytes) | Fill memory or disk | Stopped as soon as a limit is passed |
 | Hundreds of thousands of entries | Exhaust memory | Limit: 20,000 entries |
+
+The rules for links and repeated names were first stricter: *every* link and *every* repeat was
+rejected. The static scan's measurement on the 100 most-downloaded PyPI packages (§4.4, DS-23)
+showed that 5 legitimate packages (referencing, tenacity, pyparsing, beautifulsoup4 and pyarrow)
+would have been reported as unsafe. Since DepScout never creates or follows a link, one that stays
+inside the archive can't reach anything; the dangerous part is a target outside it, which is
+still rejected. Likewise, an identical second copy changes nothing; only a copy with
+*different* contents can trick tools, and that is still rejected.
 
 Size limits: at most 100 MB per file and 512 MB in total *after* decompression, measured while
 reading. A file's declared size can lie, so it isn't trusted. Corrupt, truncated or encrypted
@@ -939,6 +949,103 @@ also appears in the README's "Data sources" section.
 short names, the four confidence rules found in the measurement, the edit-distance calculation
 (including its early-stop shortcut, checked against the full calculation), and the bundled list
 loading correctly and catching `reqeusts`.
+
+#### `static_scan`
+
+*Built in DS-23* (`depscout_core/analysis/static_scan.py`, `analysis/guarddog.py`,
+`registry/artifacts.py`, `tools/scanners/`).
+
+**The question it answers:** "Does this package's code look like malware?" It runs **GuardDog**,
+Datadog's open-source scanner built for malicious packages, over the release's files. GuardDog
+reads the code with 54 rules (written in YARA, a pattern language used for malware). It never
+runs the code.
+
+**Why GuardDog alone, without Semgrep.** The plan named both. GuardDog 3.x no longer uses
+Semgrep, and its rules already cover what's needed: hidden or encoded code, programs being
+started, credential files being read, network calls during install. Semgrep would have added
+71 MB, sends usage data by default, and pins an exact version of the `mcp` library that could
+clash with the MCP server later. It can come back if the feasibility check finds a gap.
+
+**How it runs, and how it is contained.** GuardDog brings 34 packages of its own (boto3,
+pygit2, ...), so it does *not* live inside DepScout:
+- It has its **own environment**, `tools/scanners/`, with its own hash-locked `uv.lock` and the
+  same two-week rule. Install it with `uv sync --project tools/scanners`, and point DepScout at
+  it with `DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog`.
+- DepScout starts it as a **separate program**, never imports it, and:
+  - passes arguments as a list, never through a shell, so nothing in a path can become a command;
+  - gives it a **fresh, minimal environment**, so no token or secret DepScout has (a
+    `GITHUB_TOKEN`, cloud keys) is visible to it;
+  - runs it in its **own process group** with a **2-minute limit**. On timeout, it and
+    anything it started are killed;
+  - reads at most 20 MB of its output.
+- GuardDog adds its own **kernel-level sandbox** (network blocked, file access limited) around
+  its analysis. That is an extra layer; DepScout doesn't rely on it.
+- Only GuardDog's **source-code rules** run. Its "metadata" rules make network calls (WHOIS,
+  PyPI) and repeat work other DepScout checks already do.
+
+**What it scans.** The release's sdist (where install-time code lives) and one wheel (what
+gets installed), pure-Python preferred. Each is downloaded, checked against PyPI's SHA-256,
+and unpacked with the safe extraction from §4.2 into a private temporary folder that is
+always deleted afterwards.
+
+**From GuardDog's report to findings.** GuardDog reports *risks*: places where a **capability**
+(reading files, starting programs, network requests) appears together with a **threat
+indicator** (a credential file path like `~/.ssh/id_rsa`, a known exfiltration site, decoding
+and then running hidden code) in the same file. Each kind of risk becomes one finding,
+`static.<rule>`, with GuardDog's severity and the matched code as `UntrustedContent`.
+Capabilities on their own are only counted: "can make network requests" describes `requests`
+itself.
+
+**Tuned against real packages.** Run as-is on 12 popular packages, half got findings. Looking
+at each showed two patterns, and the check was changed for both:
+
+1. **Test code that's never installed.** requests, urllib3 and click were flagged for strings in
+   their test files, which are only in the sdist. Now, when a release has a wheel, only the
+   sdist's **build-time** files (those at the top, like `setup.py`) count; its tests and docs
+   are listed but raise no finding. If a release has only an sdist, all of it counts, because
+   all of it gets built and installed.
+2. **Broad rules matching real features.** flask's CLI reading certificate files, pyyaml's
+   documented object constructor, idna's Unicode tables. Now each rule has its own confidence:
+   12 **specific** rules (encoded-then-run code, reverse shells, download-and-run, network or
+   suspicious imports in `setup.py`, messenger exfiltration, crypto-mining, DNS exfiltration)
+   get **medium**; every broad rule (file reads, file deletion, lists of "suspicious"
+   domains, Unicode, dynamic loading, environment reads, system info) gets **low**.
+
+On the **100 most-downloaded PyPI packages** after these changes: 15% get a finding, almost all
+low confidence, and **3% (setuptools, pandas, pillow) get a medium one**. In all three it's
+old, legitimate code. That's why the assessment (§4.5, DS-27) will give a static finding much
+more weight when its file is **new or changed** in this release (from `diff_versions`). That's
+how the LiteLLM payload in `proxy_server.py` would stand out from years-old, harmless code.
+
+The same measurement also found that 5 legitimate packages ship sdists with internal links or a
+repeated identical file, which the archive reader first rejected as unsafe; the reader's rules
+were corrected (see the table in §4.2).
+
+**When it can't scan:**
+
+| Situation | Status |
+| --- | --- |
+| GuardDog isn't installed | `skipped`, saying how to install it |
+| GuardDog crashes, times out or prints something unusable | `failed`: never "no findings" |
+| GuardDog reports errors in some of its rules | `inconclusive` |
+| A file is over the size limit, or expands past the limits | `inconclusive` |
+| Tampered download or unsafe archive | `failed`, with a high-severity finding (as in §4.2) |
+
+**A bug found and fixed while building it.** When GuardDog flooded its output past the limit,
+the runner stopped reading and killed it, then waited for it to exit. But the unread output
+kept the pipe open, so the wait never ended. It froze about 1 run in 8. Now, after a failure,
+the runner cancels its readers, kills the process group, then **drains and discards** the
+leftover output so the pipes close, with its own time limit. 50 stress runs, no hang.
+
+**Not yet:** like `diff_versions`, it runs as a normal call until `JobRunner` (DS-20) exists.
+
+**Tests:** 10 tests run the runner against fake scanners that misbehave on purpose: hang (and
+start a child process, which must die too), crash, print garbage, flood output, and report
+their environment (to prove secrets aren't passed). 19 more cover `static_scan` with canned
+GuardDog reports and with the **real** GuardDog. On a synthetic malicious package, its payload
+a harmless `print(1)`, it finds the encoded payload, the credential-file reads and the
+process spawning; on a clean package, it finds nothing. CI installs the real GuardDog and fails,
+rather than skips, if it's missing.
 
 ### 4.5 Assessment and outcome rules (`assess_package`)
 

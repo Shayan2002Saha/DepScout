@@ -30,13 +30,21 @@ jobs:
         with:
           version: "0.12.21"
           enable-cache: true
-          cache-dependency-glob: uv.lock
+          cache-dependency-glob: |
+            uv.lock
+            tools/scanners/uv.lock
 
       - name: Check uv.lock is up to date
         run: uv lock --check
 
+      - name: Check the scanner lock file is up to date
+        run: uv lock --check --project tools/scanners
+
       - name: Install (exactly what uv.lock says)
         run: uv sync --locked
+
+      - name: Install the scanners (GuardDog, separate locked environment)
+        run: uv sync --locked --project tools/scanners
 
       - name: Ruff lint
         run: uv run ruff check .
@@ -48,4 +56,8 @@ jobs:
         run: uv run mypy
 
       - name: pytest
+        env:
+          DEPSCOUT_GUARDDOG: tools/scanners/.venv/bin/guarddog
+          # Fail, rather than skip, the real-GuardDog tests if the scanner is missing.
+          DEPSCOUT_REQUIRE_GUARDDOG: "1"
         run: uv run pytest
