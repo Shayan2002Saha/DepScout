@@ -11,7 +11,6 @@ not) is flagged. A project that never had provenance is "unverifiable", never "c
 
 import re
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -42,6 +41,7 @@ from depscout_core.registry.metadata import (
     repository_url,
     upload_order,
     version_info,
+    version_not_found_result,
 )
 from depscout_core.registry.pypi import PyPIClient
 
@@ -147,7 +147,7 @@ async def check_provenance(
         (i for i, info in enumerate(history) if _normalized(info.version) == version), None
     )
     if position is None or not history[position].files:
-        return _version_not_found(name, version, evidence[0])
+        return version_not_found_result(CHECK, name, version, evidence[0].source)
     target_info = history[position]
     previous_infos = [v for v in history[:position] if v.files and not v.yanked][-HISTORY_DEPTH:]
 
@@ -427,20 +427,3 @@ def _tag_versions(names: Sequence[str]) -> dict[str, str]:
         if version is not None and version not in mapping:
             mapping[version] = name
     return mapping
-
-
-def _version_not_found(name: str, version: str, history: Evidence) -> CheckResult[ProvenanceReport]:
-    finding = Finding(
-        code="registry.version_not_found",
-        title=f"{name} has no release {version} with files on PyPI",
-        severity=Severity.HIGH,
-        confidence=Confidence.HIGH,
-        evidence=(
-            Evidence(
-                source=history.source,
-                retrieved_at=datetime.now(UTC),
-                observation=f"Version {version} is not in PyPI's release list for {name}",
-            ),
-        ),
-    )
-    return CheckResult(check=CHECK, status=CheckStatus.COMPLETED, findings=(finding,))

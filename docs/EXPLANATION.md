@@ -576,6 +576,116 @@ and unreachable, PyPI's attestation data missing, an unknown package or version,
 world tag-naming styles. Other tests confirm the token is only sent when configured, the tag
 listing stops early and caches, and invalid repository names never reach the network.
 
+#### `diff_versions`
+
+*Built in DS-22* (`depscout_core/registry/diff.py`, `depscout_core/archive.py`).
+
+**The question it answers:** "What changed between the previous release and this one, and does
+any of the change run code on my machine?" This is the check that would have caught the LiteLLM
+attack directly. Version 1.82.8 added a single file, `litellm_init.pth`, and Python runs a
+`.pth` file's `import` lines **every time it starts**, so just installing the package was enough
+for the attack to run. A comparison with 1.82.6 shows that new file immediately, hours before any
+advisory existed.
+
+**What it does, step by step:**
+
+1. **Pick the two releases.** The release to check, and by default the one uploaded just before
+   it (yanked releases are skipped). You can also name the earlier version yourself.
+2. **Pick comparable files.** A release usually has several files: "wheels" (ready-built
+   packages, sometimes one per platform) and a "source distribution" or sdist (the source code
+   plus build instructions). It prefers wheels built for the same platform, pure-Python ones
+   first; then the two sdists; then any wheel from each release.
+3. **Download both** into a private temporary folder (only the current user can read it), using
+   fixed file names, never the names the package chose. The folder is **always deleted
+   afterwards**, even when something goes wrong (a test proves this).
+4. **Verify each download** against the SHA-256 fingerprint PyPI publishes. A mismatch means the
+   file isn't what PyPI says it is, so the check fails with a high-severity
+   `artifact.digest_mismatch` finding.
+5. **Read both archives as data.** This is the important part, explained below.
+6. **Compare** the two lists of files and look closely at the few kinds of change that matter.
+
+**Reading hostile archives safely** (`archive.py`). A package archive is made by whoever published
+it, so DepScout assumes it may be built to cause harm:
+
+| Trick | What it would do | What DepScout does |
+| --- | --- | --- |
+| A path like `../../.bashrc` ("zip slip") | Write outside the folder it's unpacked into, e.g. overwrite your shell settings | Rejected |
+| An absolute path (`/etc/...`, `C:\...`) | The same, more directly | Rejected |
+| A symbolic or hard link | Point at a file elsewhere on your system | Rejected |
+| A device or other special file | Interact with the operating system | Rejected |
+| The same file name twice | Make different tools see different contents | Rejected |
+| A "zip bomb" (tiny file expanding to gigabytes) | Fill memory or disk | Stopped as soon as a limit is passed |
+| Hundreds of thousands of entries | Exhaust memory | Limit: 20,000 entries |
+
+Size limits: at most 100 MB per file and 512 MB in total *after* decompression, measured while
+reading. A file's declared size can lie, so it isn't trusted. Corrupt, truncated or encrypted
+archives are reported as invalid, never as a crash.
+
+Better still, **`diff_versions` never unpacks anything onto disk.** It reads each archive's list of
+files, each file's size and SHA-256 fingerprint, and the text of only the few small files it
+needs (`.pth` files, `setup.py`, `pyproject.toml`, the list of commands a package installs). With
+nothing written out, a path like `../../.bashrc` has nothing to overwrite. Unsafe entries are
+still **detected and reported**, though: no normal build tool produces them, so finding one gives
+a failed check with a high-severity, high-confidence `artifact.unsafe_archive` finding.
+(`archive.py` also has a safe "extract to a folder" function with the same rules, for the static
+scan in DS-23, which needs real files to scan.)
+
+**Comparing the two releases.** File paths include the version (`demo-1.0.dist-info/`,
+`demo-1.0/setup.py`), so those parts are replaced with a stable placeholder (`{dist-info}`,
+`{data}`, or the top folder removed) before comparing. Each file is then *added*, *removed*,
+*modified* (different fingerprint) or *unchanged*. The result gives the counts and lists up to 200
+changed files. File paths are chosen by the package author, so they are cleaned of hidden
+characters and shortened if very long.
+
+**What gets flagged.** Only changes that make code run *without you calling the package*:
+
+| Finding | When | Severity / confidence |
+| --- | --- | --- |
+| `startup.pth_import` | A new or changed `.pth` file that Python will run at start-up (it lands directly in site-packages and has `import` lines) | High / **high** if the line also uses tricks common in malware (running hidden code with `exec`/`eval`, `base64`, starting programs, network access), otherwise medium |
+| `startup.customize_module` | A new or changed `sitecustomize.py` or `usercustomize.py`, which Python also runs at every start | High / high |
+| `entry_points.shadows_command` | The release starts installing a command named like a common tool (`pip`, `python`, `git`, `curl`, `sudo`, ...), which could hijack it | High / medium |
+| `install.setup_py_suspicious` | (source archives) `setup.py`, which runs at install time, newly uses any of those malware-style tricks | High / medium |
+| `install.custom_command` | (source archives) `setup.py` newly adds custom build or install commands | Medium / low |
+| `install.build_backend_changed` | (source archives) The build tool changes; **medium** confidence if it switches to build code shipped inside the package itself | Medium / low or medium |
+
+Existing hooks that *haven't changed* are listed but not flagged. Some legitimate packages
+have them: setuptools ships a `.pth` file with an `import` line, and comparing two real
+setuptools releases correctly reports it as unchanged, with no finding. `.pth` files nested
+deeper inside a package aren't hooks (Python only reads them directly in site-packages), so
+they're ignored. Files are parsed as data with safe readers (`tomllib` for `pyproject.toml`,
+`configparser` for the commands list); nothing is ever imported or run.
+
+**When it can't compare:**
+
+| Situation | Status |
+| --- | --- |
+| This is the package's first release | `skipped` |
+| No comparable files (e.g. one release only has an sdist, the other only a wheel) | `inconclusive` |
+| A file is over the 100 MB download limit (judged from PyPI's listing, before downloading) | `inconclusive` |
+| An archive expands past the limits | `inconclusive` |
+| Download fails, or the archive is corrupt | `failed` |
+| Fingerprint mismatch, or unsafe entries | `failed`, with a high-severity finding |
+| A requested version doesn't exist | `registry.version_not_found` finding |
+
+**Not yet:** the plan runs this check in the background through `JobRunner` (DS-20), because
+downloading two releases can take time. Until DS-20 is built it is a normal function call; it
+currently takes under a second on typical packages.
+
+**Checked against real releases:** requests 2.32.3 to 2.32.4 (a normal update: 7 files modified,
+no findings) and setuptools 84.1.0 to 84.2.0 (its `.pth` hook correctly reported as unchanged,
+no findings), each in under a second. LiteLLM 1.82.8 itself can no longer be compared because PyPI
+deleted it after the attack; the labelled test set (DS-28) replays it with a harmless stand-in.
+
+**Tests:** 36 tests build hostile archives on the spot: zip slip, absolute and Windows paths,
+symlinks, hard links, device files, duplicate entries, a compression bomb, too many entries,
+corrupt and truncated files, and safe extraction. 26 more cover `diff_versions` with real wheels
+and sdists built in the tests: an ordinary update, the LiteLLM pattern (a new `.pth` that decodes
+and runs a hidden payload, here a harmless `print(1)`), plain and path-only `.pth` files, an
+unchanged hook, hooks in the wheel's data folder, nested `.pth` files, `sitecustomize.py`, a
+hijacked `pip` command, a `setup.py` that starts running programs, a switch to an in-tree build
+backend, a tampered download, corrupt and oversized files, a compression bomb, choosing the right
+files, first releases, unknown versions, and temporary files always being removed.
+
 ### 4.3 Vulnerability tools
 
 #### `osv_lookup`
@@ -747,6 +857,58 @@ Its **severity is always high**, because *if* the package really is a typosquat,
 runs an attacker's code. Its **confidence is the strongest among the matches**: medium if any
 match is medium (for example a one-letter typo of a long name), otherwise low. In short:
 "serious if true, but the name alone only makes it possible, not certain."
+
+#### How confidence is decided
+
+Confidence is decided in two steps: first for each match, then for the finding as a whole.
+
+**Step 1: each match gets a confidence from its technique.**
+
+| Technique | Confidence | Why |
+| --- | --- | --- |
+| **separators** (`pythondateutil` vs `python-dateutil`) | medium | Same letters, only the hyphens differ. Easy to confuse, and an honest package rarely picks such a name. |
+| **lookalike** (`nurnpy` vs `numpy`) | medium | Using characters that *look* like others reads like deliberate disguise. |
+| **typo** | medium **only if all three** conditions below hold, otherwise low | See below |
+| **version_suffix** (`requests2`) | always low | Adding a version number is a very common, honest naming habit. |
+| **affix** (`python-requests`) | always low | Wrappers and plugins named this way are common. |
+
+The three conditions for a **typo** to be medium:
+1. **Exactly 1 edit apart.** `reqeusts` qualifies: one swap.
+2. **The popular name is at least 8 characters long.** `requests` qualifies; `urllib3` (7)
+   doesn't, so `urlib3` is low. Short names sit one letter apart by pure chance
+   (`pymoo` vs `pyomo`).
+3. **Not siblings in a family.** `mypy-boto3-s4` vs `mypy-boto3-s3` differs only in the last
+   `-` part, so it's low. Generated families like `mypy-boto3-*` have hundreds of
+   near-identical, legitimate names.
+
+**Step 2: the finding takes the strongest match.** If any match is medium, the single
+`typosquat.similar_name` finding is medium; otherwise it's low. That's why `reqeusts` gets a
+medium finding and `urlib3` a low one.
+
+These are the results the check gives for those examples:
+
+| Name | Most popular match | Technique | Edits | Finding confidence |
+| --- | --- | --- | --- | --- |
+| `reqeusts` | `requests` | typo | 1 | medium |
+| `urlib3` | `urllib3` | typo | 1 | low (popular name is only 7 characters) |
+| `pythondateutil` | `python-dateutil` | separators | 1 | medium |
+| `nurnpy` | `numpy` | lookalike | 2 | medium |
+| `python-requests` | `requests` | affix | 7 | low |
+| `requests2` | `requests` | version_suffix | 1 | low |
+| `mypy-boto3-s4` | `mypy-boto3-s3` | typo | 1 | low (family siblings) |
+
+**It is never high.** The check only looks at the name, and a name alone can't prove a package
+is a squat. That needs evidence about the package itself: who published it, what's inside it,
+whether an advisory database has reported it. Those come from the other checks.
+
+**Where the rules came from:** the measurement described above. Each condition removes one
+large group of innocent matches found among 10,000 real, legitimate projects, which brought
+medium-confidence false alarms from 4.4% down to 0.6%.
+
+**A known trade-off:** `urlib3` is a realistic typo of a top-20 package, yet it only gets low
+confidence, because `urllib3` is one character short of the 8-character threshold. A cut-off
+removes many false alarms but also lowers some genuine ones. The labelled test set (DS-28) and
+the feasibility write-up (DS-25) are where to check whether 8 is the right number.
 
 **What it can't catch:** "slopsquatting" names invented by AI assistants are often plausible
 new names, not near-copies of a popular one (`requests-oauth-helper`), so this check won't see
