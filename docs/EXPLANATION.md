@@ -1061,7 +1061,57 @@ _(not started)_
 
 ### 5.2 Long-running tools and `JobRunner`
 
-_(not started)_
+*Built in DS-20* (`depscout_core/jobs.py`). Decision recorded in
+[ADR-0001](adr/0001-jobrunner-in-memory-tasks.md).
+
+**The problem.** Some checks take a while: `diff_versions` and `static_scan` download and read
+whole packages, and `assess_package` will run every check. MCP clients don't wait forever for a
+tool call; if a call takes too long, the client gives up and the work is wasted. So a slow check
+must answer straight away and do the work afterwards.
+
+**The solution: jobs.** A slow check is *submitted*. The caller immediately gets back a **job ID**
+and carries on, then asks about it later with two quick tools:
+- `get_job_status`: where the job is: `queued`, `running`, `succeeded` or `failed`.
+- `get_job_result`: the check's full result, once it has `succeeded`.
+
+It's like dropping off film to be developed: you get a ticket at once, and come back with it later.
+
+**`JobRunner`** is the interface (submit, status, result). **`InMemoryJobRunner`** is the only
+implementation for now: it keeps jobs in the memory of the running server, which is all a local,
+single-user server needs. Its rules:
+
+| Rule | Default | Why |
+| --- | --- | --- |
+| Jobs running at once | 4 | Others wait as `queued`, so a burst of requests can't overload the machine |
+| Time limit per job | 5 minutes | A stuck check is cancelled and marked `failed` with a `timeout` error |
+| Unfinished jobs allowed | 100 | More are refused with "try again later" instead of piling up |
+| How long a finished job is kept | 1 hour | Then it's forgotten, so memory stays bounded |
+
+**Failures are clear.** A job that times out says so (`timeout`). A check that crashes (a bug, since
+checks are meant to report problems in their result) is `failed` with `internal error
+(ValueError)`. The full details go to the log, not to the client, because an error message can
+contain text from the package being checked. A job ID that doesn't exist, or has expired, gets a
+clear "no job with this ID" answer.
+
+**Job IDs are unguessable** (random, 22 characters), so in a future multi-user server one person
+can't read another's results by guessing IDs.
+
+**Why not MCP's own "tasks"?** The MCP protocol has a built-in way to do this ("tasks"), but it
+changed recently (the version FastMCP 3 implemented has been replaced), and support varies by
+client. The MCP Inspector supports it; for Claude Desktop, Anthropic hasn't said yet. With a
+client that doesn't support tasks, a task-enabled tool just runs *synchronously*, which is the
+waiting problem all over again. Polling with a job ID works with every client, so it's the main
+path; native tasks may be added later as an extra, once tested with each client (DS-24, DS-25).
+
+**Limits of the in-memory runner:** jobs are lost if the server restarts, and they live in one
+process only. Phase 2 adds a Redis-backed runner behind the same interface, so jobs survive
+restarts and can be shared across several servers, without changing any check.
+
+**Tests:** 15 tests, using controllable work and a fake clock so they don't depend on timing:
+submit then poll then result, a timeout (and the work really being cancelled), a crash that doesn't
+leak its message, unknown and malformed IDs, shutdown, the concurrency limit, refusing work when
+full, expiry (and running jobs never expiring), and a real `diff_versions` check run as a job.
+Stress-run 30 times with no failures.
 
 ## 6. Testing and labelled packages
 
@@ -1075,7 +1125,9 @@ _(not started)_
 
 Summary and links to each ADR in `docs/adr/`.
 
-_(none yet)_
+| ADR | Decision |
+| --- | --- |
+| [0001](adr/0001-jobrunner-in-memory-tasks.md) | Slow checks run as jobs behind a `JobRunner` interface, in memory for Phase 1, with job-ID polling as the main path |
 
 ## 9. Glossary
 
