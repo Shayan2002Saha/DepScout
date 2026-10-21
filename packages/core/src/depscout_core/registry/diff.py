@@ -39,6 +39,7 @@ from depscout_core.models import (
     Confidence,
     Evidence,
     Finding,
+    OptionalVersion,
     PackageName,
     PackageVersion,
     Severity,
@@ -108,7 +109,7 @@ _WHEEL_DATA = re.compile(r"^[^/]+-[^/-]+\.data$")
 class DiffRequest(StrictModel):
     name: PackageName
     to_version: PackageVersion
-    from_version: PackageVersion | None = Field(
+    from_version: OptionalVersion = Field(
         default=None, description="Defaults to the release uploaded just before to_version."
     )
 

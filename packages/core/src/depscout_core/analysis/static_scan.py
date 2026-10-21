@@ -76,6 +76,10 @@ _SEVERITY = {
     "critical": Severity.CRITICAL,
 }
 _RANK = list(Severity)
+NOT_COUNTED_REASON = (
+    "In the sdist but not run at build time (e.g. tests or docs); pip installs the release's "
+    "wheel, so this file never reaches the user's machine"
+)
 
 # GuardDog rules specific enough that legitimate packages rarely trigger them: hiding code,
 # fetching and running programs, or networking from setup.py. They get medium confidence.
@@ -124,6 +128,11 @@ class ScanRisk(StrictModel):
             "False for files in the sdist that are neither installed nor run at build time "
             "(tests, docs) when the release also has a wheel; such risks raise no finding."
         )
+    )
+    not_counted_reason: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Why the risk raised no finding (None if counted).",
     )
 
 
@@ -327,7 +336,8 @@ def summarize(
                         source=f"{info.filename}: {file}",
                         max_chars=EXCERPT_CHARS,
                     ),
-                    counted=_counted(info, file, has_wheel),
+                    counted=(counted := _counted(info, file, has_wheel)),
+                    not_counted_reason=None if counted else NOT_COUNTED_REASON,
                 )
             )
         for rule, hits in report.results.items():

@@ -15,6 +15,7 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     model_validator,
@@ -83,11 +84,20 @@ PackageName = Annotated[str, AfterValidator(normalize_name)]
 PackageVersion = Annotated[str, AfterValidator(normalize_version)]
 
 
+def _blank_to_none(value: object) -> object:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# An optional version: empty or blank text means "not given", as some clients (the MCP Inspector,
+# models filling a form) send "" for an optional field rather than leaving it out.
+OptionalVersion = Annotated[PackageVersion | None, BeforeValidator(_blank_to_none)]
+
+
 class PackageRef(StrictModel):
     """A PyPI project, optionally pinned to one version. Both parts are stored normalized."""
 
     name: PackageName
-    version: PackageVersion | None = None
+    version: OptionalVersion = None
 
 
 class Severity(StrEnum):

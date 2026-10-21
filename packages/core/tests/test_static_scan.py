@@ -193,6 +193,9 @@ async def test_sdist_tests_and_docs_are_not_counted_when_there_is_a_wheel(tmp_pa
     assert result.data is not None
     counted = {r.file: r.counted for r in result.data.risks}
     assert counted == {"demo-1.0/setup.py": True, "demo-1.0/tests/test_ui.py": False}
+    reasons = {r.file: r.not_counted_reason for r in result.data.risks}
+    assert reasons["demo-1.0/setup.py"] is None
+    assert "never reaches the user's machine" in (reasons["demo-1.0/tests/test_ui.py"] or "")
 
 
 async def test_everything_counts_when_the_release_has_only_an_sdist(tmp_path: Path) -> None:

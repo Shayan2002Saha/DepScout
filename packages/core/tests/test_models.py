@@ -18,6 +18,7 @@ from depscout_core.models import (
     UntrustedContent,
     version_key,
 )
+from depscout_core.vuln.osv import OsvRequest
 
 NOW = datetime(2026, 3, 24, 10, 39, tzinfo=UTC)
 
@@ -77,14 +78,23 @@ def test_versions_are_pep440_normalized(raw: str, normalized: str) -> None:
     assert PackageRef(name="pkg", version=raw).version == normalized
 
 
-@pytest.mark.parametrize("bad", ["", "not a version", "1.0; rm -rf /", "1" * 101])
+@pytest.mark.parametrize("bad", ["not a version", "1.0; rm -rf /", "1" * 101])
 def test_invalid_versions_are_rejected(bad: str) -> None:
     with pytest.raises(ValidationError):
         PackageRef(name="pkg", version=bad)
 
 
-def test_version_is_optional() -> None:
+@pytest.mark.parametrize("given", [None, "", "   "])
+def test_an_empty_optional_version_means_not_given(given: str | None) -> None:
+    # Some clients send "" for an optional field they leave empty.
+    assert PackageRef(name="pkg", version=given).version is None
     assert PackageRef(name="pkg").version is None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_required_version_cannot_be_empty(blank: str) -> None:
+    with pytest.raises(ValidationError, match="not a valid"):
+        OsvRequest(name="pkg", version=blank)
 
 
 def test_unknown_fields_are_rejected() -> None:
