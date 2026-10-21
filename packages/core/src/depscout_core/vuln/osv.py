@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import AwareDatetime, Field, ValidationError
 
@@ -231,12 +232,15 @@ async def osv_lookup(client: OsvClient, request: OsvRequest) -> CheckResult[OsvR
         malicious=any(a.kind == "malicious_package" for a in advisories),
     )
     observation = (
-        f"OSV.dev lists {len(advisories)} advisories for PyPI {name} {version}"
+        f"Queried the OSV API ({QUERY_URL}): {len(advisories)} advisories for PyPI {name} {version}"
         if advisories
-        else f"OSV.dev lists no advisories for PyPI {name} {version} as of this query"
+        else f"Queried the OSV API ({QUERY_URL}): no advisories for PyPI {name} {version} as of "
+        "this query"
     )
+    # The API only answers POST requests, so the evidence links OSV's search page, which a
+    # person can open in a browser.
     query_evidence = Evidence(
-        source=QUERY_URL, retrieved_at=result.retrieved_at, observation=observation
+        source=search_url(name), retrieved_at=result.retrieved_at, observation=observation
     )
     findings = tuple(_finding(a, name, version, result.retrieved_at) for a in advisories)
     return CheckResult(
@@ -358,6 +362,11 @@ def _finding(advisory: Advisory, name: str, version: str, retrieved_at: datetime
 
 
 # --- Small helpers --------------------------------------------------------------------------
+
+
+def search_url(name: str) -> str:
+    """OSV's web page listing advisories for a PyPI project."""
+    return f"https://osv.dev/list?ecosystem=PyPI&q={quote(name)}"
 
 
 def _valid_id(value: str) -> bool:

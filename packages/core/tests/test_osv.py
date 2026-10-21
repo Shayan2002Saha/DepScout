@@ -80,6 +80,14 @@ async def test_query_is_a_post_for_one_pypi_version() -> None:
 # --- No advisories --------------------------------------------------------------------------
 
 
+async def test_evidence_links_a_page_a_person_can_open() -> None:
+    # The API endpoint only accepts POST; a browser opening it gets HTTP 405.
+    result, _ = await lookup(osv())
+    evidence = result.evidence[0]
+    assert evidence.source == "https://osv.dev/list?ecosystem=PyPI&q=demo"
+    assert "api.osv.dev/v1/query" in evidence.observation
+
+
 async def test_no_advisories_is_an_explicit_completed_result() -> None:
     result, _ = await lookup(osv())
     assert result.status is CheckStatus.COMPLETED
