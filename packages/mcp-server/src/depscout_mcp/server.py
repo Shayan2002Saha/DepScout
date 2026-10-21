@@ -69,6 +69,7 @@ async def live_services() -> AsyncIterator[Services]:
 
 
 def create_server(services: ServicesFactory = live_services) -> FastMCP[Any]:
+    from depscout_mcp.client_log import ClientCapabilitiesLog
     from depscout_mcp.prompts import register_prompts
     from depscout_mcp.tools import register_tools
 
@@ -86,6 +87,7 @@ def create_server(services: ServicesFactory = live_services) -> FastMCP[Any]:
         # quote package-controlled text. Tools report expected problems in their results.
         mask_error_details=True,
     )
+    server.add_middleware(ClientCapabilitiesLog())
     register_tools(server)
     register_prompts(server)
     return server

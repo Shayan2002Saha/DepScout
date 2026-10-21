@@ -18,6 +18,8 @@ The MCP protocol's own mechanism for long-running work ("tasks") is in flux:
 - Client support (checked 2026-10-20): the MCP Inspector supports the tasks extension (it has a
   Tasks tab). Claude Desktop is not confirmed: Anthropic says 2026-07-28 support "is being rolled
   out across Claude products" without naming products.
+- *2026-10-21 (DS-25): Claude Desktop speaks 2025-11-25 and does not advertise the tasks
+  extension; polling remains the main path.*
 
 ## Decision
 
@@ -40,6 +42,9 @@ The MCP protocol's own mechanism for long-running work ("tasks") is in flux:
 - **Phase 2:** a Redis-backed `JobRunner` (the plan's FastMCP background tasks on Docket, or the
   pipeline queue) implements the same interface, so jobs survive restarts and can be shared across
   replicas, with no change to the checks.
+  *2026-10-21 (DS-25): a runner in another process can't receive `work` as a Python function, so
+  a Redis runner needs jobs described as data (`submit("assess_package", request)`). A small
+  change in `tools.py` and the runner; the checks are unaffected. See EXPLANATION §5.3.*
 - **Open question for DS-24:** which FastMCP major version to use. The plan said "stay on 3.x until
   4.0 is stable"; 4.0 is now stable, and 3.x's task API follows the superseded SEP-1686. This ADR
   does not depend on the answer. *Answered in [ADR-0002](0002-fastmcp-4.md): FastMCP 4.*

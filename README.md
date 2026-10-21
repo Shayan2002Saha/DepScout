@@ -16,8 +16,8 @@ one outcome, with every finding linked to the tool result behind it:
 Everything is exposed over [MCP](https://modelcontextprotocol.io), so Claude Desktop, Cursor,
 Claude Code or any MCP client can check a package before installing it.
 
-> **Status:** early development. Phase 1 is a short feasibility check: can DepScout reliably
-> assess one PyPI package and explain why? Nothing is released yet and interfaces will change.
+> **Status:** Phase 1 (a short feasibility check) is complete; see the [Phase 1 feasibility
+> report](docs/phase1-feasibility.md). Nothing is released yet, and interfaces may change.
 
 ## Why
 
@@ -26,28 +26,162 @@ LiteLLM PyPI compromise of March 2026. A vulnerability database reports nothing 
 signals like "this release has no matching tag or CI run" or "this version adds a `.pth` file that
 runs on every Python startup" do. DepScout collects those signals.
 
-## Planned tools (Phase 1)
+## Tools
 
 | Area | Tools |
 | --- | --- |
-| Registry | `get_package_metadata`, `list_versions`, `check_provenance`, `diff_versions` |
+| Registry | `get_package_metadata`, `list_versions`, `check_provenance`, `diff_versions`* |
 | Vulnerabilities | `osv_lookup` (OSV.dev, including malicious-package reports) |
-| Analysis | `typosquat_check`, `static_scan` (GuardDog, Semgrep) |
-| Assessment | `assess_package`: runs the checks and applies fixed outcome rules, no LLM |
+| Analysis | `typosquat_check`, `static_scan`* (GuardDog) |
+| Assessment | `assess_package`*: runs the checks and applies fixed outcome rules, no LLM |
 | Jobs | `get_job_status`, `get_job_result` |
+
+\* Slow tools: they return a job at once, which the client follows with `get_job_status` and
+reads with `get_job_result`.
 
 Downloaded packages are inspected as data and never installed or executed. Sandboxed installs,
 multi-user OAuth, the web app and the bring-your-own-LLM agent come in later phases.
 
 ## Getting started
 
-_Coming soon._ Setup instructions and Claude Desktop / Cursor / Claude Code config snippets will be
-added once the first MCP server runs.
+You need [uv](https://docs.astral.sh/uv/) and Git. uv installs Python 3.12 itself. DepScout is
+tested on Linux (Ubuntu 24.04), including Windows through WSL 2. macOS should work but is
+untested; native Windows isn't supported yet (see [Limitations](#limitations)).
+
+```bash
+git clone https://github.com/Shayan2002Saha/DepScout.git
+cd DepScout
+uv sync --locked                                # DepScout and its dependencies (hash-locked)
+uv sync --locked --project tools/scanners       # GuardDog, for static_scan (recommended)
+```
+
+Check that everything works:
+
+```bash
+DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog uv run pytest
+```
+
+Start the MCP server over stdio (an MCP client normally starts it for you):
+
+```bash
+uv run depscout-mcp
+```
+
+### Settings
+
+| Variable | Purpose |
+| --- | --- |
+| `DEPSCOUT_GUARDDOG` | Path to the GuardDog program. Without it, `static_scan` is skipped and assessments end in `needs_review`. |
+| `GITHUB_TOKEN` | Optional, read-only. Raises GitHub's rate limit for the Git-tag check. It's the server's own token: never taken from, or passed to, a client. |
+| `DEPSCOUT_LOG_LEVEL` | Log level (default `INFO`). Logs go to stderr; stdout carries the MCP protocol. |
+
+### Claude Code
+
+```bash
+claude mcp add depscout -e DEPSCOUT_GUARDDOG=/path/to/DepScout/tools/scanners/.venv/bin/guarddog \
+  -- uv --directory /path/to/DepScout run depscout-mcp
+```
+
+### Claude Desktop
+
+Open **Settings → Developer → Edit Config** and add DepScout under `mcpServers` (use absolute paths),
+then quit Claude Desktop fully and reopen it.
+
+Linux or macOS:
+
+```json
+{
+  "mcpServers": {
+    "depscout": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/DepScout", "run", "depscout-mcp"],
+      "env": { "DEPSCOUT_GUARDDOG": "/path/to/DepScout/tools/scanners/.venv/bin/guarddog" }
+    }
+  }
+}
+```
+
+Windows, with DepScout inside WSL (replace the distribution name and paths with yours):
+
+```json
+{
+  "mcpServers": {
+    "depscout": {
+      "command": "wsl.exe",
+      "args": [
+        "-d", "Ubuntu-24.04",
+        "--cd", "/home/you/DepScout",
+        "--",
+        "env", "DEPSCOUT_GUARDDOG=/home/you/DepScout/tools/scanners/.venv/bin/guarddog",
+        "/home/you/.local/bin/uv", "run", "depscout-mcp"
+      ]
+    }
+  }
+}
+```
+
+The same `mcpServers` file works with the MCP Inspector:
+`npx @modelcontextprotocol/inspector@2.9.0 --config <file> --server depscout`.
+
+### Using it
+
+Ask the client in plain words ("Use DepScout to assess pillow 2.2.1"), or use the
+`assess-dependency` prompt, which also asks the model to cite its evidence. Behind the scenes the
+model calls `assess_package`, polls `get_job_status` until the job has finished, and reads the
+report with `get_job_result`.
+
+### Example output
+
+Part of the report for pillow 2.2.1, a release from 2013 (live data, 21 October 2026):
+
+```json
+{
+  "name": "pillow",
+  "version": "2.2.1",
+  "compared_with": "2.2.0",
+  "outcome": {
+    "outcome": "avoid",
+    "rationale": "Avoid: Critical: GHSA-8g5g-8vmr-9782: known vulnerability affecting pillow 2.2.1 (and 10 more like it). 2 less severe reasons also apply."
+  },
+  "reasons": [
+    { "rule": "critical_finding", "outcome": "avoid",
+      "explanation": "Critical: GHSA-8g5g-8vmr-9782: known vulnerability affecting pillow 2.2.1 (and 10 more like it)" },
+    { "rule": "risk_finding", "outcome": "adopt_with_caution",
+      "explanation": "GHSA-58r4-6rv3-gfh8: known vulnerability affecting pillow 2.2.1 (and 54 more like it)" },
+    { "rule": "risk_finding", "outcome": "adopt_with_caution",
+      "explanation": "Detects steganography decode followed by code execution (1 place, e.g. Pillow-2.2.1.data/scripts/pildriver.py:210)" }
+  ]
+}
+```
+
+Every finding links to its evidence, for example
+`{"source": "https://osv.dev/vulnerability/GHSA-8g5g-8vmr-9782", "observation": "OSV.dev lists GHSA-8g5g-8vmr-9782 as affecting pillow 2.2.1"}`.
+The report also lists every finding with how it was weighed, and each check's result.
+
+## Limitations
+
+- **PyPI only.** npm and other ecosystems are out of scope.
+- **`no_blocking_findings` is not a safety guarantee.** It means the checks that ran found nothing
+  blocking. New attacks can use techniques none of the checks recognise.
+- **No sandbox.** Packages are read as data, never installed or run, so behaviour that only shows
+  at runtime isn't observed.
+- **One release at a time.** Dependencies are not assessed (no dependency-tree check yet).
+- **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
+  static scan and provenance checks exist for that window.
+- **First releases always get `needs_review`,** because there is no earlier release to compare with.
+- **Local, single-user mode.** The stdio server has no login, and jobs live in the server's memory:
+  they are lost on restart and can't be shared between server processes.
+- **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
+  cryptographically.
+- **Native Windows isn't supported yet.** The scanner and the archive extraction are written and
+  tested for Unix-like systems; on Windows, run DepScout inside WSL.
 
 ## Documentation
 
 - [Design plan](docs/PLAN.md): architecture, roadmap and rationale
 - [How it works](docs/EXPLANATION.md): explanation of the code as it is built
+- [Phase 1 feasibility report](docs/phase1-feasibility.md): what was measured, and the decision
+- [Architecture decisions](docs/adr/): one short record per decision
 
 ## Data sources
 
