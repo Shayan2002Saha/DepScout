@@ -59,7 +59,8 @@ the plan before building infrastructure.
   services; dependencies only point inward toward `core`.
 - Tool logic lives in packages/core with no MCP, HTTP-server or LLM imports.
   packages/mcp-server is a thin FastMCP layer over it.
-- FastMCP 3.x only; stay off the 4.0 beta. Task-specific code stays behind `JobRunner`.
+- FastMCP 4.x, pinned to an exact version (see ADR-0002). Task-specific code stays behind
+  `JobRunner`.
 - `run_assessment` is reserved for the Phase 3 LLM pipeline; don't reuse the name.
 - Do not use LiteLLM anywhere (see the case study in PLAN.md).
 - stdio server: all logging goes to stderr, never stdout.

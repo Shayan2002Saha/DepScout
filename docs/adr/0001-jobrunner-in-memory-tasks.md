@@ -42,7 +42,7 @@ The MCP protocol's own mechanism for long-running work ("tasks") is in flux:
   replicas, with no change to the checks.
 - **Open question for DS-24:** which FastMCP major version to use. The plan said "stay on 3.x until
   4.0 is stable"; 4.0 is now stable, and 3.x's task API follows the superseded SEP-1686. This ADR
-  does not depend on the answer.
+  does not depend on the answer. *Answered in [ADR-0002](0002-fastmcp-4.md): FastMCP 4.*
 
 ## Alternatives considered
 
