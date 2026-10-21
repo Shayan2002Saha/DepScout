@@ -189,10 +189,25 @@ async def test_partly_attested_history_lowers_confidence() -> None:
     assert missing.confidence is Confidence.MEDIUM
 
 
-async def test_publisher_change_is_flagged() -> None:
+async def test_workflow_rename_in_the_same_repository_is_low_confidence() -> None:
+    # pluggy 1.7.0 moved publishing from main.yml to deploy.yml: routine, and only possible
+    # with write access to the repository.
     releases = [*steady(5), Release("1.5.0", workflow="totally-new.yml")]
     result, _ = await run(Scenario(releases))
     assert codes(result) == {"provenance.publisher_changed"}
+    assert result.findings[0].confidence is Confidence.LOW
+    assert "same repository" in result.findings[0].title
+
+
+async def test_publishing_from_another_repository_is_medium_confidence() -> None:
+    releases = [*steady(5), Release("1.5.0", repository="someone-else/demo")]
+    scenario = Scenario(releases, source_url=None)
+    other_tags = TAGS_URL.replace("demo-org/demo", "someone-else/demo")
+    scenario.overrides[other_tags] = json_response([])
+    result, _ = await run(scenario)
+    changed = next(f for f in result.findings if f.code == "provenance.publisher_changed")
+    assert changed.confidence is Confidence.MEDIUM
+    assert "different repository" in changed.title
 
 
 async def test_repository_capitalisation_change_is_not_a_publisher_change() -> None:
@@ -210,7 +225,16 @@ async def test_repository_capitalisation_change_is_not_a_publisher_change() -> N
 async def test_linked_repository_that_did_not_publish_is_flagged() -> None:
     # The package points at a famous repository, but its attestations say demo-org published it.
     result, _ = await run(Scenario(steady(), source_url="https://github.com/famous/project"))
-    assert "provenance.repository_mismatch" in codes(result)
+    mismatch = next(f for f in result.findings if f.code == "provenance.repository_mismatch")
+    assert mismatch.confidence is Confidence.MEDIUM
+
+
+async def test_release_repository_of_the_same_owner_is_low_confidence() -> None:
+    # numpy links numpy/numpy but publishes from numpy/numpy-release.
+    result, _ = await run(Scenario(steady(), source_url="https://github.com/Demo-Org/website"))
+    mismatch = next(f for f in result.findings if f.code == "provenance.repository_mismatch")
+    assert mismatch.confidence is Confidence.LOW
+    assert "same GitHub owner" in mismatch.title
 
 
 async def test_rarely_tagged_project_is_not_flagged_for_a_missing_tag() -> None:

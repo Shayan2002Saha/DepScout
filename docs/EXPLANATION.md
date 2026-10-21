@@ -1049,7 +1049,92 @@ rather than skips, if it's missing.
 
 ### 4.5 Assessment and outcome rules (`assess_package`)
 
-_(not started)_
+*Built in DS-27* (`depscout_core/assessment/`: `assess.py` runs the checks, `rules.py` decides).
+
+**What it does.** `assess_package` answers one question: "should I use this release?" It runs every
+Phase 1 check on one PyPI release, then applies a fixed set of rules to the results and gives one
+of four outcomes, with the reasons and every finding behind them. There is no AI involved: the
+same check results always give the same outcome.
+
+You give it a package name, and optionally a version (default: the latest) and a version to
+compare against (default: the release just before it).
+
+**How it runs.** First it reads the package's PyPI page (to find the latest version if none was
+given). Then everything else runs at the same time: release history, typosquat check, OSV,
+provenance, the diff against the previous release, and the GuardDog static scan. If one check
+crashes (a bug), only that check is marked `failed`; the rest still report.
+
+**The four outcomes**, strictest first:
+
+| Outcome | Meaning |
+| --- | --- |
+| `avoid` | Clear evidence of malware, or another condition where you shouldn't use it |
+| `needs_review` | An essential check couldn't finish, so we can't give a clean answer |
+| `adopt_with_caution` | Real risks or open questions; usable if you accept them |
+| `no_blocking_findings` | The checks that ran found nothing blocking. **Not a safety guarantee** |
+
+**The rules.** Each rule either matches or doesn't; if several match, the strictest outcome wins.
+
+| Rule | Outcome | When |
+| --- | --- | --- |
+| `not_on_pypi` | avoid | The package or version doesn't exist. Depending on a name that doesn't exist invites someone to register it ("slopsquatting") |
+| `malicious_advisory` | avoid | OSV has a malicious-package report for this version |
+| `startup_hook` | avoid | The release adds or changes a file Python runs at every start-up (`.pth`, `sitecustomize.py`), and it looks deliberate, e.g. its import line hides or fetches code. This is exactly the litellm 1.82.8 attack, and it's caught before any advisory exists |
+| `critical_finding` | avoid | Any critical finding with high confidence, e.g. a critical known vulnerability in this version |
+| `suspicious_change_without_provenance` | avoid | Two signals together: suspicious code that is **new** in this release, **and** the release didn't come through the project's usual publishing process |
+| `check_incomplete` | needs_review | An essential check (OSV, version diff, static scan) failed, was skipped or was inconclusive |
+| `risk_finding` | adopt_with_caution | Any finding of at least medium severity and medium confidence |
+
+The essential checks are the ones that look for known and unknown malicious code. If one of them
+couldn't run, missing data must never read as "clean", so the answer is `needs_review`. A first
+release always lands here: there's no earlier release to diff against, and brand-new packages are
+also the riskiest. If a supporting check (metadata, versions, provenance, typosquat) doesn't
+finish, it's listed under `notes` but doesn't change the outcome.
+
+**Static findings are weighed by the diff.** GuardDog's broad rules also match ordinary code in
+popular packages (flask reading certificate files, setuptools downloading and running tools). So
+the static scan's findings are checked against the diff:
+- in a file **new or modified** in this release (or when we can't tell): counted as reported;
+- only in files **unchanged** since the previous release: counted as low confidence, which on its
+  own changes nothing.
+
+The litellm payload sat in a modified file (`proxy_server.py`), so it would still count; years-old
+code in flask doesn't. "Can't tell" includes a diff that compared a different file of the release
+(e.g. another platform's wheel), a diff whose list of changed files was cut short, and an archive
+with an unusual layout. Those count in full, so an attacker can't make new code look old.
+
+**What the report contains:** the package and version assessed, the release it was compared with,
+the outcome with a short rationale, the rules that matched (strictest first, each naming the
+findings it rests on), notes, every finding with how it was weighed (its reported and weighed
+confidence, whether it was in a changed file, and what it did to the outcome), every check's full
+result and evidence, and `rules_version`, so a result can always be traced to the rules that
+produced it.
+
+**Measured on real packages** (2026-10-21): of the 40 most-downloaded PyPI packages, 38 came out
+`no_blocking_findings` and 2 `adopt_with_caution`. Both were provenance false alarms: pluggy
+renamed its publishing workflow in the same repository, and numpy publishes from a separate
+repository of its own (`numpy/numpy-release`). Both cases now count as low confidence, and all 40
+come out `no_blocking_findings`. One known false positive remains: pillow gets
+`adopt_with_caution` because GuardDog's steganography rule matches old code in `PIL/Image.py`,
+which counts as "changed" because that file changes in almost every release. Scanning the previous
+release too, and counting only findings that are new, would fix this at twice the scan time; the
+labelled set (DS-28) will show whether that's needed.
+
+**Fixed along the way:** PEP 440 treats `3.2` and `3.2.0` as the same version, but PyPI lists only
+the spelling that was uploaded. Provenance, diff and static scan compared version strings, so
+`django==3.2.0` was reported as "not found". They now compare versions the PEP 440 way
+(`version_key` in `models.py`).
+
+**Not yet:** the MCP tool itself. `assess_package` will be registered in DS-24 as a job (via
+`JobRunner`, §5.2) with the `assess:run` scope, together with the other tools.
+
+**Tests:** 34 tests of the rules on hand-built check results (every rule, each essential check in
+each incomplete state, the diff weighting in every case including the ones where we can't tell,
+determinism, and the rationale's length limit), and 9 end-to-end tests with real wheels and sdists
+against a fake PyPI, OSV and GuardDog: a clean update, a litellm-style start-up hook (`avoid`
+with no advisory), a malicious advisory, chosen versions, a first release, no GuardDog, PyPI down,
+a crashing check, and the assessment run as a job. Plus tests for the provenance confidence
+changes and `version_key`.
 
 ## 5. MCP server (`packages/mcp-server`)
 

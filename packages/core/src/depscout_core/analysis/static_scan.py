@@ -44,7 +44,7 @@ from depscout_core.models import (
     Severity,
     StrictModel,
     UntrustedContent,
-    normalize_version,
+    version_key,
 )
 from depscout_core.registry.artifacts import (
     ArtifactInfo,
@@ -197,7 +197,8 @@ async def static_scan(
         return failed_check(CHECK, error)
     except ValidationError:
         return unexpected_format_check(CHECK, "PyPI")
-    release = next((v for v in history if v.files and _normalized(v.version) == version), None)
+    wanted = version_key(version)
+    release = next((v for v in history if v.files and version_key(v.version) == wanted), None)
     if release is None:
         return version_not_found_result(CHECK, name, version, document.url)
 
@@ -365,7 +366,7 @@ def _findings(
         where = f"{worst.file}:{worst.line}" if worst.line else worst.file
         findings.append(
             Finding(
-                code="static." + "".join(ch if ch.isalnum() else "_" for ch in rule.lower()),
+                code=finding_code(rule),
                 title=(f"{description} ({places} place{'s' if places != 1 else ''}, e.g. {where})")[
                     :200
                 ],
@@ -386,6 +387,11 @@ def _findings(
             )
         )
     return findings
+
+
+def finding_code(rule: str) -> str:
+    """The finding code for a GuardDog rule, e.g. ``static.threat_filesystem_read``."""
+    return "static." + "".join(ch if ch.isalnum() else "_" for ch in rule.lower())
 
 
 # --- Small helpers --------------------------------------------------------------------------
@@ -419,10 +425,3 @@ def _text(value: str, limit: int) -> str:
 
 def _keys(errors: dict[str, Any]) -> str:
     return ", ".join(sorted(_text(str(key), 60) for key in errors))[:300]
-
-
-def _normalized(version: str) -> str | None:
-    try:
-        return normalize_version(version)
-    except ValueError:
-        return None

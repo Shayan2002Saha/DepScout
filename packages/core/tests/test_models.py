@@ -16,6 +16,7 @@ from depscout_core.models import (
     PackageRef,
     Severity,
     UntrustedContent,
+    version_key,
 )
 
 NOW = datetime(2026, 3, 24, 10, 39, tzinfo=UTC)
@@ -255,3 +256,15 @@ def test_outcome_requires_rationale() -> None:
         outcome=Outcome.NEEDS_REVIEW, rationale="osv_lookup failed: timeout"
     )
     assert outcome.model_dump(mode="json")["outcome"] == "needs_review"
+
+
+@pytest.mark.parametrize(
+    ("a", "b"), [("3.2", "3.2.0"), ("1.0RC1", "1.0rc1"), ("2.0", "2.0.0.0"), ("1!2.0", "1!2")]
+)
+def test_equal_versions_share_a_key(a: str, b: str) -> None:
+    assert version_key(a) == version_key(b) is not None
+
+
+def test_different_or_invalid_versions() -> None:
+    assert version_key("3.2") != version_key("3.2.1")
+    assert version_key("not a version") is None
