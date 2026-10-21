@@ -29,8 +29,8 @@ from depscout_core.models import (
     AssessmentOutcome,
     CheckResult,
     CheckStatus,
+    OptionalVersion,
     PackageName,
-    PackageVersion,
     StrictModel,
     normalize_version,
 )
@@ -55,10 +55,10 @@ logger = logging.getLogger(__name__)
 
 class AssessRequest(StrictModel):
     name: PackageName
-    version: PackageVersion | None = Field(
+    version: OptionalVersion = Field(
         default=None, description="Release to assess. Defaults to the latest on PyPI."
     )
-    compare_to: PackageVersion | None = Field(
+    compare_to: OptionalVersion = Field(
         default=None,
         description="Release to diff against. Defaults to the one uploaded just before.",
     )

@@ -1,4 +1,2835 @@
 {
+ "job_results": {
+  "assess_package": {
+   "$defs": {
+    "Advisory": {
+     "additionalProperties": false,
+     "properties": {
+      "affected_ranges": {
+       "items": {
+        "$ref": "#/$defs/AffectedRange"
+       },
+       "title": "Affected Ranges",
+       "type": "array"
+      },
+      "aliases": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Aliases",
+       "type": "array"
+      },
+      "details": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "fixed_versions": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fixed Versions",
+       "type": "array"
+      },
+      "id": {
+       "maxLength": 100,
+       "title": "Id",
+       "type": "string"
+      },
+      "kind": {
+       "enum": [
+        "malicious_package",
+        "vulnerability"
+       ],
+       "title": "Kind",
+       "type": "string"
+      },
+      "published": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Published"
+      },
+      "references": {
+       "items": {
+        "type": "string"
+       },
+       "title": "References",
+       "type": "array"
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "severity_source": {
+       "maxLength": 200,
+       "title": "Severity Source",
+       "type": "string"
+      },
+      "summary": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      }
+     },
+     "required": [
+      "id",
+      "aliases",
+      "kind",
+      "severity",
+      "severity_source",
+      "summary",
+      "details",
+      "affected_ranges",
+      "fixed_versions",
+      "references",
+      "published",
+      "url"
+     ],
+     "title": "Advisory",
+     "type": "object"
+    },
+    "AffectedRange": {
+     "additionalProperties": false,
+     "description": "One affected range: from ``introduced`` up to (not including) ``fixed``.",
+     "properties": {
+      "fixed": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Fixed"
+      },
+      "introduced": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Introduced"
+      },
+      "last_affected": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Last Affected"
+      }
+     },
+     "title": "AffectedRange",
+     "type": "object"
+    },
+    "ArtifactInfo": {
+     "additionalProperties": false,
+     "description": "A release file that was downloaded and checked.",
+     "properties": {
+      "filename": {
+       "maxLength": 255,
+       "title": "Filename",
+       "type": "string"
+      },
+      "package_type": {
+       "enum": [
+        "wheel",
+        "sdist"
+       ],
+       "title": "Package Type",
+       "type": "string"
+      },
+      "sha256": {
+       "description": "Verified against PyPI.",
+       "pattern": "^[0-9a-f]{64}$",
+       "title": "Sha256",
+       "type": "string"
+      },
+      "size": {
+       "minimum": 0,
+       "title": "Size",
+       "type": "integer"
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      },
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "version",
+      "filename",
+      "package_type",
+      "size",
+      "sha256",
+      "url"
+     ],
+     "title": "ArtifactInfo",
+     "type": "object"
+    },
+    "AssessmentChecks": {
+     "additionalProperties": false,
+     "description": "Every check's full result, in the order they are weighed.",
+     "properties": {
+      "diff": {
+       "$ref": "#/$defs/CheckResult_DiffReport_"
+      },
+      "metadata": {
+       "$ref": "#/$defs/CheckResult_PackageMetadata_"
+      },
+      "osv": {
+       "$ref": "#/$defs/CheckResult_OsvReport_"
+      },
+      "provenance": {
+       "$ref": "#/$defs/CheckResult_ProvenanceReport_"
+      },
+      "static_scan": {
+       "$ref": "#/$defs/CheckResult_ScanReport_"
+      },
+      "typosquat": {
+       "$ref": "#/$defs/CheckResult_TyposquatReport_"
+      },
+      "versions": {
+       "$ref": "#/$defs/CheckResult_VersionList_"
+      }
+     },
+     "required": [
+      "metadata",
+      "versions",
+      "typosquat",
+      "osv",
+      "provenance",
+      "diff",
+      "static_scan"
+     ],
+     "title": "AssessmentChecks",
+     "type": "object"
+    },
+    "AssessmentOutcome": {
+     "additionalProperties": false,
+     "description": "An outcome together with the reasons for it.",
+     "properties": {
+      "outcome": {
+       "$ref": "#/$defs/Outcome"
+      },
+      "rationale": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Rationale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "outcome",
+      "rationale"
+     ],
+     "title": "AssessmentOutcome",
+     "type": "object"
+    },
+    "CheckResult_DiffReport_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/DiffReport"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[DiffReport]",
+     "type": "object"
+    },
+    "CheckResult_OsvReport_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/OsvReport"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[OsvReport]",
+     "type": "object"
+    },
+    "CheckResult_PackageMetadata_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PackageMetadata"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[PackageMetadata]",
+     "type": "object"
+    },
+    "CheckResult_ProvenanceReport_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ProvenanceReport"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[ProvenanceReport]",
+     "type": "object"
+    },
+    "CheckResult_ScanReport_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScanReport"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[ScanReport]",
+     "type": "object"
+    },
+    "CheckResult_TyposquatReport_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/TyposquatReport"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[TyposquatReport]",
+     "type": "object"
+    },
+    "CheckResult_VersionList_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/VersionList"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[VersionList]",
+     "type": "object"
+    },
+    "CheckStatus": {
+     "description": "Whether a check actually ran to the end. Only ``completed`` means \"we looked\".",
+     "enum": [
+      "completed",
+      "failed",
+      "skipped",
+      "inconclusive"
+     ],
+     "title": "CheckStatus",
+     "type": "string"
+    },
+    "Confidence": {
+     "description": "How sure we are that a finding is true. Kept separate from severity on purpose.",
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "title": "Confidence",
+     "type": "string"
+    },
+    "DiffReport": {
+     "additionalProperties": false,
+     "properties": {
+      "added": {
+       "minimum": 0,
+       "title": "Added",
+       "type": "integer"
+      },
+      "changes": {
+       "description": "Up to 200 changed files.",
+       "items": {
+        "$ref": "#/$defs/FileChange"
+       },
+       "title": "Changes",
+       "type": "array"
+      },
+      "changes_truncated": {
+       "title": "Changes Truncated",
+       "type": "boolean"
+      },
+      "entry_points_added": {
+       "description": "New commands or plugins the release registers (group: name).",
+       "items": {
+        "type": "string"
+       },
+       "title": "Entry Points Added",
+       "type": "array"
+      },
+      "from_artifact": {
+       "$ref": "#/$defs/ArtifactInfo"
+      },
+      "from_version": {
+       "title": "From Version",
+       "type": "string"
+      },
+      "modified": {
+       "minimum": 0,
+       "title": "Modified",
+       "type": "integer"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "removed": {
+       "minimum": 0,
+       "title": "Removed",
+       "type": "integer"
+      },
+      "startup_hooks": {
+       "items": {
+        "$ref": "#/$defs/StartupHook"
+       },
+       "title": "Startup Hooks",
+       "type": "array"
+      },
+      "to_artifact": {
+       "$ref": "#/$defs/ArtifactInfo"
+      },
+      "to_version": {
+       "title": "To Version",
+       "type": "string"
+      },
+      "unchanged": {
+       "minimum": 0,
+       "title": "Unchanged",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "name",
+      "from_version",
+      "to_version",
+      "from_artifact",
+      "to_artifact",
+      "added",
+      "removed",
+      "modified",
+      "unchanged",
+      "changes",
+      "changes_truncated",
+      "startup_hooks",
+      "entry_points_added"
+     ],
+     "title": "DiffReport",
+     "type": "object"
+    },
+    "Evidence": {
+     "additionalProperties": false,
+     "description": "One observation that a finding or result rests on, and where it came from.",
+     "properties": {
+      "observation": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Observation",
+       "type": "string"
+      },
+      "retrieved_at": {
+       "format": "date-time",
+       "title": "Retrieved At",
+       "type": "string"
+      },
+      "source": {
+       "maxLength": 2048,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source",
+      "retrieved_at",
+      "observation"
+     ],
+     "title": "Evidence",
+     "type": "object"
+    },
+    "FileChange": {
+     "additionalProperties": false,
+     "properties": {
+      "change": {
+       "enum": [
+        "added",
+        "removed",
+        "modified"
+       ],
+       "title": "Change",
+       "type": "string"
+      },
+      "path": {
+       "description": "Path inside the package (cleaned).",
+       "maxLength": 300,
+       "title": "Path",
+       "type": "string"
+      },
+      "size_after": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Size After"
+      },
+      "size_before": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Size Before"
+      }
+     },
+     "required": [
+      "path",
+      "change",
+      "size_before",
+      "size_after"
+     ],
+     "title": "FileChange",
+     "type": "object"
+    },
+    "Finding": {
+     "additionalProperties": false,
+     "description": "Something a check noticed, with how serious it is, how sure we are, and why.",
+     "properties": {
+      "code": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*$",
+       "title": "Code",
+       "type": "string"
+      },
+      "confidence": {
+       "$ref": "#/$defs/Confidence"
+      },
+      "evidence": {
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "minItems": 1,
+       "title": "Evidence",
+       "type": "array"
+      },
+      "excerpt": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "title": {
+       "maxLength": 200,
+       "minLength": 1,
+       "title": "Title",
+       "type": "string"
+      }
+     },
+     "required": [
+      "code",
+      "title",
+      "severity",
+      "confidence",
+      "evidence"
+     ],
+     "title": "Finding",
+     "type": "object"
+    },
+    "OsvReport": {
+     "additionalProperties": false,
+     "properties": {
+      "advisories": {
+       "description": "Advisories affecting this version, aliases merged. Empty means none known.",
+       "items": {
+        "$ref": "#/$defs/Advisory"
+       },
+       "title": "Advisories",
+       "type": "array"
+      },
+      "malicious": {
+       "description": "True if any advisory reports malicious code.",
+       "title": "Malicious",
+       "type": "boolean"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "version": {
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "version",
+      "advisories",
+      "malicious"
+     ],
+     "title": "OsvReport",
+     "type": "object"
+    },
+    "Outcome": {
+     "description": "The overall result of an assessment.\n\n``no_blocking_findings`` means the checks that completed found nothing blocking. It is\nnot a safety guarantee. ``needs_review`` is used whenever an essential check failed or was\nskipped, so missing data can never produce a clean outcome.",
+     "enum": [
+      "avoid",
+      "adopt_with_caution",
+      "no_blocking_findings",
+      "needs_review"
+     ],
+     "title": "Outcome",
+     "type": "string"
+    },
+    "PackageMetadata": {
+     "additionalProperties": false,
+     "description": "Project-level facts from PyPI. PyPI no longer publishes download counts.",
+     "properties": {
+      "author": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "claimed_repository_url": {
+       "anyOf": [
+        {
+         "maxLength": 2048,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Source repository the author points to. A claim, not proof: anyone can link any repository, so provenance checks must verify it.",
+       "title": "Claimed Repository Url"
+      },
+      "description": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "latest_version": {
+       "maxLength": 100,
+       "title": "Latest Version",
+       "type": "string"
+      },
+      "license": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "maintainer": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "project_urls": {
+       "items": {
+        "$ref": "#/$defs/ProjectUrl"
+       },
+       "title": "Project Urls",
+       "type": "array"
+      },
+      "release_count": {
+       "minimum": 0,
+       "title": "Release Count",
+       "type": "integer"
+      },
+      "summary": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "name",
+      "latest_version",
+      "release_count",
+      "summary",
+      "description",
+      "author",
+      "maintainer",
+      "license",
+      "project_urls",
+      "claimed_repository_url"
+     ],
+     "title": "PackageMetadata",
+     "type": "object"
+    },
+    "ProjectUrl": {
+     "additionalProperties": false,
+     "properties": {
+      "label": {
+       "$ref": "#/$defs/UntrustedContent"
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      }
+     },
+     "required": [
+      "label",
+      "url"
+     ],
+     "title": "ProjectUrl",
+     "type": "object"
+    },
+    "ProvenanceReport": {
+     "additionalProperties": false,
+     "properties": {
+      "claimed_repository_url": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Claimed Repository Url"
+      },
+      "history": {
+       "description": "deviation: this release breaks the project's own pattern. unverifiable: the project has no attestations or matching tags to compare against.",
+       "enum": [
+        "consistent",
+        "deviation",
+        "unverifiable"
+       ],
+       "title": "History",
+       "type": "string"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "previous": {
+       "description": "Up to 5 earlier non-yanked releases, oldest first.",
+       "items": {
+        "$ref": "#/$defs/VersionProvenance"
+       },
+       "title": "Previous",
+       "type": "array"
+      },
+      "tag_repository": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "GitHub repository whose tags were read.",
+       "title": "Tag Repository"
+      },
+      "target": {
+       "$ref": "#/$defs/VersionProvenance"
+      },
+      "version": {
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "version",
+      "target",
+      "previous",
+      "claimed_repository_url",
+      "tag_repository",
+      "history"
+     ],
+     "title": "ProvenanceReport",
+     "type": "object"
+    },
+    "Publisher": {
+     "additionalProperties": false,
+     "description": "Who published a file, according to its PyPI-verified attestation.",
+     "properties": {
+      "environment": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Environment"
+      },
+      "kind": {
+       "maxLength": 50,
+       "title": "Kind",
+       "type": "string"
+      },
+      "repository": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Repository"
+      },
+      "workflow": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Workflow"
+      }
+     },
+     "required": [
+      "kind"
+     ],
+     "title": "Publisher",
+     "type": "object"
+    },
+    "Reason": {
+     "additionalProperties": false,
+     "description": "A rule that matched.",
+     "properties": {
+      "explanation": {
+       "maxLength": 1000,
+       "title": "Explanation",
+       "type": "string"
+      },
+      "findings": {
+       "description": "'check: code' of the findings it rests on.",
+       "items": {
+        "type": "string"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "outcome": {
+       "$ref": "#/$defs/Outcome"
+      },
+      "rule": {
+       "maxLength": 100,
+       "title": "Rule",
+       "type": "string"
+      }
+     },
+     "required": [
+      "rule",
+      "outcome",
+      "explanation",
+      "findings"
+     ],
+     "title": "Reason",
+     "type": "object"
+    },
+    "ReleaseFile": {
+     "additionalProperties": false,
+     "properties": {
+      "filename": {
+       "maxLength": 255,
+       "title": "Filename",
+       "type": "string"
+      },
+      "package_type": {
+       "maxLength": 50,
+       "title": "Package Type",
+       "type": "string"
+      },
+      "sha256": {
+       "pattern": "^[0-9a-f]{64}$",
+       "title": "Sha256",
+       "type": "string"
+      },
+      "size": {
+       "minimum": 0,
+       "title": "Size",
+       "type": "integer"
+      },
+      "uploaded_at": {
+       "format": "date-time",
+       "title": "Uploaded At",
+       "type": "string"
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      },
+      "yanked": {
+       "title": "Yanked",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "filename",
+      "package_type",
+      "size",
+      "sha256",
+      "uploaded_at",
+      "url",
+      "yanked"
+     ],
+     "title": "ReleaseFile",
+     "type": "object"
+    },
+    "ScanReport": {
+     "additionalProperties": false,
+     "properties": {
+      "artifacts": {
+       "description": "The files that were scanned.",
+       "items": {
+        "$ref": "#/$defs/ArtifactInfo"
+       },
+       "title": "Artifacts",
+       "type": "array"
+      },
+      "capabilities": {
+       "additionalProperties": {
+        "type": "integer"
+       },
+       "description": "Capability rules that matched, with counts. Normal on their own.",
+       "title": "Capabilities",
+       "type": "object"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "risk_label": {
+       "description": "GuardDog's overall label (worst file).",
+       "maxLength": 50,
+       "title": "Risk Label",
+       "type": "string"
+      },
+      "risk_score": {
+       "description": "GuardDog's 0-10 risk score (worst file).",
+       "minimum": 0,
+       "title": "Risk Score",
+       "type": "number"
+      },
+      "risks": {
+       "description": "Up to 50 risks, worst first.",
+       "items": {
+        "$ref": "#/$defs/ScanRisk"
+       },
+       "title": "Risks",
+       "type": "array"
+      },
+      "risks_truncated": {
+       "title": "Risks Truncated",
+       "type": "boolean"
+      },
+      "version": {
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "version",
+      "artifacts",
+      "risk_label",
+      "risk_score",
+      "risks",
+      "risks_truncated",
+      "capabilities"
+     ],
+     "title": "ScanReport",
+     "type": "object"
+    },
+    "ScanRisk": {
+     "additionalProperties": false,
+     "description": "One place where GuardDog found a capability together with a threat indicator.",
+     "properties": {
+      "artifact": {
+       "maxLength": 255,
+       "title": "Artifact",
+       "type": "string"
+      },
+      "code": {
+       "$ref": "#/$defs/UntrustedContent"
+      },
+      "counted": {
+       "description": "False for files in the sdist that are neither installed nor run at build time (tests, docs) when the release also has a wheel; such risks raise no finding.",
+       "title": "Counted",
+       "type": "boolean"
+      },
+      "file": {
+       "maxLength": 300,
+       "title": "File",
+       "type": "string"
+      },
+      "line": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Line"
+      },
+      "not_counted_reason": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Why the risk raised no finding (None if counted).",
+       "title": "Not Counted Reason"
+      },
+      "risk": {
+       "description": "GuardDog's risk category.",
+       "maxLength": 100,
+       "title": "Risk",
+       "type": "string"
+      },
+      "rule": {
+       "description": "GuardDog threat rule that matched.",
+       "maxLength": 100,
+       "title": "Rule",
+       "type": "string"
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "tactics": {
+       "description": "MITRE ATT&CK tactics GuardDog associates.",
+       "items": {
+        "type": "string"
+       },
+       "title": "Tactics",
+       "type": "array"
+      }
+     },
+     "required": [
+      "rule",
+      "risk",
+      "severity",
+      "tactics",
+      "artifact",
+      "file",
+      "line",
+      "code",
+      "counted"
+     ],
+     "title": "ScanRisk",
+     "type": "object"
+    },
+    "Severity": {
+     "description": "How bad a finding would be if it is true.",
+     "enum": [
+      "info",
+      "low",
+      "medium",
+      "high",
+      "critical"
+     ],
+     "title": "Severity",
+     "type": "string"
+    },
+    "SimilarName": {
+     "additionalProperties": false,
+     "description": "A popular project the name resembles, and how.",
+     "properties": {
+      "confidence": {
+       "$ref": "#/$defs/Confidence"
+      },
+      "distance": {
+       "description": "Edits needed to turn one name into the other.",
+       "minimum": 0,
+       "title": "Distance",
+       "type": "integer"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "rank": {
+       "description": "Download rank: 1 is the most downloaded project.",
+       "minimum": 1,
+       "title": "Rank",
+       "type": "integer"
+      },
+      "technique": {
+       "enum": [
+        "typo",
+        "separators",
+        "lookalike",
+        "version_suffix",
+        "affix"
+       ],
+       "title": "Technique",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "rank",
+      "distance",
+      "technique",
+      "confidence"
+     ],
+     "title": "SimilarName",
+     "type": "object"
+    },
+    "StartupHook": {
+     "additionalProperties": false,
+     "description": "A file in the new release that Python runs automatically when it starts.",
+     "properties": {
+      "import_lines": {
+       "description": "For .pth files: the lines Python executes (those starting with 'import').",
+       "items": {
+        "$ref": "#/$defs/UntrustedContent"
+       },
+       "title": "Import Lines",
+       "type": "array"
+      },
+      "kind": {
+       "enum": [
+        "pth",
+        "customize_module"
+       ],
+       "title": "Kind",
+       "type": "string"
+      },
+      "path": {
+       "maxLength": 300,
+       "title": "Path",
+       "type": "string"
+      },
+      "status": {
+       "enum": [
+        "added",
+        "modified",
+        "unchanged"
+       ],
+       "title": "Status",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "kind",
+      "status",
+      "import_lines"
+     ],
+     "title": "StartupHook",
+     "type": "object"
+    },
+    "TyposquatReport": {
+     "additionalProperties": false,
+     "properties": {
+      "dataset": {
+       "title": "Dataset",
+       "type": "string"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "popular_rank": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "The name's own download rank if it is an established project, else None.",
+       "title": "Popular Rank"
+      },
+      "similar_to": {
+       "description": "Up to 5 popular projects the name resembles, most popular first.",
+       "items": {
+        "$ref": "#/$defs/SimilarName"
+       },
+       "title": "Similar To",
+       "type": "array"
+      }
+     },
+     "required": [
+      "name",
+      "popular_rank",
+      "similar_to",
+      "dataset"
+     ],
+     "title": "TyposquatReport",
+     "type": "object"
+    },
+    "UntrustedContent": {
+     "additionalProperties": false,
+     "description": "Text that came from a package or registry and must not be trusted.\n\nREADME text, descriptions, advisory text and code snippets are written by whoever\npublished the package, possibly an attacker. Wrapping them here labels them clearly for\nany LLM that reads our output, caps their length, and records whether they were cut.",
+     "properties": {
+      "kind": {
+       "const": "untrusted_content",
+       "default": "untrusted_content",
+       "title": "Kind",
+       "type": "string"
+      },
+      "original_length": {
+       "minimum": 0,
+       "title": "Original Length",
+       "type": "integer"
+      },
+      "source": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      },
+      "text": {
+       "maxLength": 4000,
+       "title": "Text",
+       "type": "string"
+      },
+      "truncated": {
+       "title": "Truncated",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "source",
+      "text",
+      "truncated",
+      "original_length"
+     ],
+     "title": "UntrustedContent",
+     "type": "object"
+    },
+    "VersionInfo": {
+     "additionalProperties": false,
+     "properties": {
+      "files": {
+       "items": {
+        "$ref": "#/$defs/ReleaseFile"
+       },
+       "title": "Files",
+       "type": "array"
+      },
+      "uploaded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Earliest upload time of the version's files; None if it has no files.",
+       "title": "Uploaded At"
+      },
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
+       "type": "string"
+      },
+      "yanked": {
+       "title": "Yanked",
+       "type": "boolean"
+      },
+      "yanked_reason": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "version",
+      "uploaded_at",
+      "yanked",
+      "yanked_reason",
+      "files"
+     ],
+     "title": "VersionInfo",
+     "type": "object"
+    },
+    "VersionList": {
+     "additionalProperties": false,
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "total_versions": {
+       "minimum": 0,
+       "title": "Total Versions",
+       "type": "integer"
+      },
+      "truncated": {
+       "description": "True if older versions were left out by the limit.",
+       "title": "Truncated",
+       "type": "boolean"
+      },
+      "versions": {
+       "description": "The most recent versions, oldest first. Versions without files sort first.",
+       "items": {
+        "$ref": "#/$defs/VersionInfo"
+       },
+       "title": "Versions",
+       "type": "array"
+      }
+     },
+     "required": [
+      "name",
+      "total_versions",
+      "versions",
+      "truncated"
+     ],
+     "title": "VersionList",
+     "type": "object"
+    },
+    "VersionProvenance": {
+     "additionalProperties": false,
+     "description": "Provenance signals for one version. ``None`` means \"could not be determined\".",
+     "properties": {
+      "attested": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Attested"
+      },
+      "publisher": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/Publisher"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "tag": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tag"
+      },
+      "tagged": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tagged"
+      },
+      "uploaded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Uploaded At"
+      },
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "version",
+      "uploaded_at",
+      "attested",
+      "publisher",
+      "tagged",
+      "tag"
+     ],
+     "title": "VersionProvenance",
+     "type": "object"
+    },
+    "WeighedFinding": {
+     "additionalProperties": false,
+     "description": "One finding and what it did to the outcome.",
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "title": "Check",
+       "type": "string"
+      },
+      "code": {
+       "maxLength": 100,
+       "title": "Code",
+       "type": "string"
+      },
+      "confidence": {
+       "$ref": "#/$defs/Confidence",
+       "description": "As the check reported it."
+      },
+      "effect": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/Outcome"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "The outcome this finding led to, or None if it had no effect on its own."
+      },
+      "matched_code_new": {
+       "anyOf": [
+        {
+         "enum": [
+          "yes",
+          "no",
+          "unknown"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "static_scan only: is the code GuardDog matched new in this release (its file added, or the lines not in the previous version)? 'unknown' counts as reported.",
+       "title": "Matched Code New"
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "title": {
+       "maxLength": 200,
+       "title": "Title",
+       "type": "string"
+      },
+      "weighed_confidence": {
+       "$ref": "#/$defs/Confidence",
+       "description": "As the rules counted it: static findings in old code count low, specific ones in new code high."
+      }
+     },
+     "required": [
+      "check",
+      "code",
+      "title",
+      "severity",
+      "confidence",
+      "weighed_confidence",
+      "matched_code_new",
+      "effect"
+     ],
+     "title": "WeighedFinding",
+     "type": "object"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "checks": {
+     "$ref": "#/$defs/AssessmentChecks",
+     "description": "Each check's full result and evidence."
+    },
+    "compared_with": {
+     "anyOf": [
+      {
+       "maxLength": 100,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The release diff_versions compared against, if any.",
+     "title": "Compared With"
+    },
+    "findings": {
+     "description": "Every finding, with how the rules weighed it.",
+     "items": {
+      "$ref": "#/$defs/WeighedFinding"
+     },
+     "title": "Findings",
+     "type": "array"
+    },
+    "name": {
+     "title": "Name",
+     "type": "string"
+    },
+    "notes": {
+     "description": "Supporting checks that did not complete; they do not change the outcome.",
+     "items": {
+      "type": "string"
+     },
+     "title": "Notes",
+     "type": "array"
+    },
+    "outcome": {
+     "$ref": "#/$defs/AssessmentOutcome"
+    },
+    "reasons": {
+     "description": "The rules that matched, strictest first.",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     },
+     "title": "Reasons",
+     "type": "array"
+    },
+    "rules_version": {
+     "description": "Version of the outcome rules that produced this result.",
+     "maxLength": 20,
+     "title": "Rules Version",
+     "type": "string"
+    },
+    "version": {
+     "anyOf": [
+      {
+       "maxLength": 100,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The release assessed; None if it could not be determined.",
+     "title": "Version"
+    }
+   },
+   "required": [
+    "name",
+    "version",
+    "compared_with",
+    "rules_version",
+    "outcome",
+    "reasons",
+    "notes",
+    "findings",
+    "checks"
+   ],
+   "title": "AssessmentReport",
+   "type": "object"
+  },
+  "diff_versions": {
+   "$defs": {
+    "ArtifactInfo": {
+     "additionalProperties": false,
+     "description": "A release file that was downloaded and checked.",
+     "properties": {
+      "filename": {
+       "maxLength": 255,
+       "title": "Filename",
+       "type": "string"
+      },
+      "package_type": {
+       "enum": [
+        "wheel",
+        "sdist"
+       ],
+       "title": "Package Type",
+       "type": "string"
+      },
+      "sha256": {
+       "description": "Verified against PyPI.",
+       "pattern": "^[0-9a-f]{64}$",
+       "title": "Sha256",
+       "type": "string"
+      },
+      "size": {
+       "minimum": 0,
+       "title": "Size",
+       "type": "integer"
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      },
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "version",
+      "filename",
+      "package_type",
+      "size",
+      "sha256",
+      "url"
+     ],
+     "title": "ArtifactInfo",
+     "type": "object"
+    },
+    "CheckStatus": {
+     "description": "Whether a check actually ran to the end. Only ``completed`` means \"we looked\".",
+     "enum": [
+      "completed",
+      "failed",
+      "skipped",
+      "inconclusive"
+     ],
+     "title": "CheckStatus",
+     "type": "string"
+    },
+    "Confidence": {
+     "description": "How sure we are that a finding is true. Kept separate from severity on purpose.",
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "title": "Confidence",
+     "type": "string"
+    },
+    "DiffReport": {
+     "additionalProperties": false,
+     "properties": {
+      "added": {
+       "minimum": 0,
+       "title": "Added",
+       "type": "integer"
+      },
+      "changes": {
+       "description": "Up to 200 changed files.",
+       "items": {
+        "$ref": "#/$defs/FileChange"
+       },
+       "title": "Changes",
+       "type": "array"
+      },
+      "changes_truncated": {
+       "title": "Changes Truncated",
+       "type": "boolean"
+      },
+      "entry_points_added": {
+       "description": "New commands or plugins the release registers (group: name).",
+       "items": {
+        "type": "string"
+       },
+       "title": "Entry Points Added",
+       "type": "array"
+      },
+      "from_artifact": {
+       "$ref": "#/$defs/ArtifactInfo"
+      },
+      "from_version": {
+       "title": "From Version",
+       "type": "string"
+      },
+      "modified": {
+       "minimum": 0,
+       "title": "Modified",
+       "type": "integer"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "removed": {
+       "minimum": 0,
+       "title": "Removed",
+       "type": "integer"
+      },
+      "startup_hooks": {
+       "items": {
+        "$ref": "#/$defs/StartupHook"
+       },
+       "title": "Startup Hooks",
+       "type": "array"
+      },
+      "to_artifact": {
+       "$ref": "#/$defs/ArtifactInfo"
+      },
+      "to_version": {
+       "title": "To Version",
+       "type": "string"
+      },
+      "unchanged": {
+       "minimum": 0,
+       "title": "Unchanged",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "name",
+      "from_version",
+      "to_version",
+      "from_artifact",
+      "to_artifact",
+      "added",
+      "removed",
+      "modified",
+      "unchanged",
+      "changes",
+      "changes_truncated",
+      "startup_hooks",
+      "entry_points_added"
+     ],
+     "title": "DiffReport",
+     "type": "object"
+    },
+    "Evidence": {
+     "additionalProperties": false,
+     "description": "One observation that a finding or result rests on, and where it came from.",
+     "properties": {
+      "observation": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Observation",
+       "type": "string"
+      },
+      "retrieved_at": {
+       "format": "date-time",
+       "title": "Retrieved At",
+       "type": "string"
+      },
+      "source": {
+       "maxLength": 2048,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source",
+      "retrieved_at",
+      "observation"
+     ],
+     "title": "Evidence",
+     "type": "object"
+    },
+    "FileChange": {
+     "additionalProperties": false,
+     "properties": {
+      "change": {
+       "enum": [
+        "added",
+        "removed",
+        "modified"
+       ],
+       "title": "Change",
+       "type": "string"
+      },
+      "path": {
+       "description": "Path inside the package (cleaned).",
+       "maxLength": 300,
+       "title": "Path",
+       "type": "string"
+      },
+      "size_after": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Size After"
+      },
+      "size_before": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Size Before"
+      }
+     },
+     "required": [
+      "path",
+      "change",
+      "size_before",
+      "size_after"
+     ],
+     "title": "FileChange",
+     "type": "object"
+    },
+    "Finding": {
+     "additionalProperties": false,
+     "description": "Something a check noticed, with how serious it is, how sure we are, and why.",
+     "properties": {
+      "code": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*$",
+       "title": "Code",
+       "type": "string"
+      },
+      "confidence": {
+       "$ref": "#/$defs/Confidence"
+      },
+      "evidence": {
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "minItems": 1,
+       "title": "Evidence",
+       "type": "array"
+      },
+      "excerpt": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "title": {
+       "maxLength": 200,
+       "minLength": 1,
+       "title": "Title",
+       "type": "string"
+      }
+     },
+     "required": [
+      "code",
+      "title",
+      "severity",
+      "confidence",
+      "evidence"
+     ],
+     "title": "Finding",
+     "type": "object"
+    },
+    "Severity": {
+     "description": "How bad a finding would be if it is true.",
+     "enum": [
+      "info",
+      "low",
+      "medium",
+      "high",
+      "critical"
+     ],
+     "title": "Severity",
+     "type": "string"
+    },
+    "StartupHook": {
+     "additionalProperties": false,
+     "description": "A file in the new release that Python runs automatically when it starts.",
+     "properties": {
+      "import_lines": {
+       "description": "For .pth files: the lines Python executes (those starting with 'import').",
+       "items": {
+        "$ref": "#/$defs/UntrustedContent"
+       },
+       "title": "Import Lines",
+       "type": "array"
+      },
+      "kind": {
+       "enum": [
+        "pth",
+        "customize_module"
+       ],
+       "title": "Kind",
+       "type": "string"
+      },
+      "path": {
+       "maxLength": 300,
+       "title": "Path",
+       "type": "string"
+      },
+      "status": {
+       "enum": [
+        "added",
+        "modified",
+        "unchanged"
+       ],
+       "title": "Status",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "kind",
+      "status",
+      "import_lines"
+     ],
+     "title": "StartupHook",
+     "type": "object"
+    },
+    "UntrustedContent": {
+     "additionalProperties": false,
+     "description": "Text that came from a package or registry and must not be trusted.\n\nREADME text, descriptions, advisory text and code snippets are written by whoever\npublished the package, possibly an attacker. Wrapping them here labels them clearly for\nany LLM that reads our output, caps their length, and records whether they were cut.",
+     "properties": {
+      "kind": {
+       "const": "untrusted_content",
+       "default": "untrusted_content",
+       "title": "Kind",
+       "type": "string"
+      },
+      "original_length": {
+       "minimum": 0,
+       "title": "Original Length",
+       "type": "integer"
+      },
+      "source": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      },
+      "text": {
+       "maxLength": 4000,
+       "title": "Text",
+       "type": "string"
+      },
+      "truncated": {
+       "title": "Truncated",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "source",
+      "text",
+      "truncated",
+      "original_length"
+     ],
+     "title": "UntrustedContent",
+     "type": "object"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "check": {
+     "maxLength": 100,
+     "pattern": "^[a-z0-9_]+$",
+     "title": "Check",
+     "type": "string"
+    },
+    "data": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/DiffReport"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "evidence": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/Evidence"
+     },
+     "title": "Evidence",
+     "type": "array"
+    },
+    "findings": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/Finding"
+     },
+     "title": "Findings",
+     "type": "array"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    },
+    "status": {
+     "$ref": "#/$defs/CheckStatus"
+    }
+   },
+   "required": [
+    "check",
+    "status"
+   ],
+   "title": "CheckResult[DiffReport]",
+   "type": "object"
+  },
+  "static_scan": {
+   "$defs": {
+    "ArtifactInfo": {
+     "additionalProperties": false,
+     "description": "A release file that was downloaded and checked.",
+     "properties": {
+      "filename": {
+       "maxLength": 255,
+       "title": "Filename",
+       "type": "string"
+      },
+      "package_type": {
+       "enum": [
+        "wheel",
+        "sdist"
+       ],
+       "title": "Package Type",
+       "type": "string"
+      },
+      "sha256": {
+       "description": "Verified against PyPI.",
+       "pattern": "^[0-9a-f]{64}$",
+       "title": "Sha256",
+       "type": "string"
+      },
+      "size": {
+       "minimum": 0,
+       "title": "Size",
+       "type": "integer"
+      },
+      "url": {
+       "maxLength": 2048,
+       "title": "Url",
+       "type": "string"
+      },
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "version",
+      "filename",
+      "package_type",
+      "size",
+      "sha256",
+      "url"
+     ],
+     "title": "ArtifactInfo",
+     "type": "object"
+    },
+    "CheckStatus": {
+     "description": "Whether a check actually ran to the end. Only ``completed`` means \"we looked\".",
+     "enum": [
+      "completed",
+      "failed",
+      "skipped",
+      "inconclusive"
+     ],
+     "title": "CheckStatus",
+     "type": "string"
+    },
+    "Confidence": {
+     "description": "How sure we are that a finding is true. Kept separate from severity on purpose.",
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "title": "Confidence",
+     "type": "string"
+    },
+    "Evidence": {
+     "additionalProperties": false,
+     "description": "One observation that a finding or result rests on, and where it came from.",
+     "properties": {
+      "observation": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Observation",
+       "type": "string"
+      },
+      "retrieved_at": {
+       "format": "date-time",
+       "title": "Retrieved At",
+       "type": "string"
+      },
+      "source": {
+       "maxLength": 2048,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source",
+      "retrieved_at",
+      "observation"
+     ],
+     "title": "Evidence",
+     "type": "object"
+    },
+    "Finding": {
+     "additionalProperties": false,
+     "description": "Something a check noticed, with how serious it is, how sure we are, and why.",
+     "properties": {
+      "code": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*$",
+       "title": "Code",
+       "type": "string"
+      },
+      "confidence": {
+       "$ref": "#/$defs/Confidence"
+      },
+      "evidence": {
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "minItems": 1,
+       "title": "Evidence",
+       "type": "array"
+      },
+      "excerpt": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "title": {
+       "maxLength": 200,
+       "minLength": 1,
+       "title": "Title",
+       "type": "string"
+      }
+     },
+     "required": [
+      "code",
+      "title",
+      "severity",
+      "confidence",
+      "evidence"
+     ],
+     "title": "Finding",
+     "type": "object"
+    },
+    "ScanReport": {
+     "additionalProperties": false,
+     "properties": {
+      "artifacts": {
+       "description": "The files that were scanned.",
+       "items": {
+        "$ref": "#/$defs/ArtifactInfo"
+       },
+       "title": "Artifacts",
+       "type": "array"
+      },
+      "capabilities": {
+       "additionalProperties": {
+        "type": "integer"
+       },
+       "description": "Capability rules that matched, with counts. Normal on their own.",
+       "title": "Capabilities",
+       "type": "object"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "risk_label": {
+       "description": "GuardDog's overall label (worst file).",
+       "maxLength": 50,
+       "title": "Risk Label",
+       "type": "string"
+      },
+      "risk_score": {
+       "description": "GuardDog's 0-10 risk score (worst file).",
+       "minimum": 0,
+       "title": "Risk Score",
+       "type": "number"
+      },
+      "risks": {
+       "description": "Up to 50 risks, worst first.",
+       "items": {
+        "$ref": "#/$defs/ScanRisk"
+       },
+       "title": "Risks",
+       "type": "array"
+      },
+      "risks_truncated": {
+       "title": "Risks Truncated",
+       "type": "boolean"
+      },
+      "version": {
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "version",
+      "artifacts",
+      "risk_label",
+      "risk_score",
+      "risks",
+      "risks_truncated",
+      "capabilities"
+     ],
+     "title": "ScanReport",
+     "type": "object"
+    },
+    "ScanRisk": {
+     "additionalProperties": false,
+     "description": "One place where GuardDog found a capability together with a threat indicator.",
+     "properties": {
+      "artifact": {
+       "maxLength": 255,
+       "title": "Artifact",
+       "type": "string"
+      },
+      "code": {
+       "$ref": "#/$defs/UntrustedContent"
+      },
+      "counted": {
+       "description": "False for files in the sdist that are neither installed nor run at build time (tests, docs) when the release also has a wheel; such risks raise no finding.",
+       "title": "Counted",
+       "type": "boolean"
+      },
+      "file": {
+       "maxLength": 300,
+       "title": "File",
+       "type": "string"
+      },
+      "line": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Line"
+      },
+      "not_counted_reason": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "description": "Why the risk raised no finding (None if counted).",
+       "title": "Not Counted Reason"
+      },
+      "risk": {
+       "description": "GuardDog's risk category.",
+       "maxLength": 100,
+       "title": "Risk",
+       "type": "string"
+      },
+      "rule": {
+       "description": "GuardDog threat rule that matched.",
+       "maxLength": 100,
+       "title": "Rule",
+       "type": "string"
+      },
+      "severity": {
+       "$ref": "#/$defs/Severity"
+      },
+      "tactics": {
+       "description": "MITRE ATT&CK tactics GuardDog associates.",
+       "items": {
+        "type": "string"
+       },
+       "title": "Tactics",
+       "type": "array"
+      }
+     },
+     "required": [
+      "rule",
+      "risk",
+      "severity",
+      "tactics",
+      "artifact",
+      "file",
+      "line",
+      "code",
+      "counted"
+     ],
+     "title": "ScanRisk",
+     "type": "object"
+    },
+    "Severity": {
+     "description": "How bad a finding would be if it is true.",
+     "enum": [
+      "info",
+      "low",
+      "medium",
+      "high",
+      "critical"
+     ],
+     "title": "Severity",
+     "type": "string"
+    },
+    "UntrustedContent": {
+     "additionalProperties": false,
+     "description": "Text that came from a package or registry and must not be trusted.\n\nREADME text, descriptions, advisory text and code snippets are written by whoever\npublished the package, possibly an attacker. Wrapping them here labels them clearly for\nany LLM that reads our output, caps their length, and records whether they were cut.",
+     "properties": {
+      "kind": {
+       "const": "untrusted_content",
+       "default": "untrusted_content",
+       "title": "Kind",
+       "type": "string"
+      },
+      "original_length": {
+       "minimum": 0,
+       "title": "Original Length",
+       "type": "integer"
+      },
+      "source": {
+       "maxLength": 1000,
+       "minLength": 1,
+       "title": "Source",
+       "type": "string"
+      },
+      "text": {
+       "maxLength": 4000,
+       "title": "Text",
+       "type": "string"
+      },
+      "truncated": {
+       "title": "Truncated",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "source",
+      "text",
+      "truncated",
+      "original_length"
+     ],
+     "title": "UntrustedContent",
+     "type": "object"
+    }
+   },
+   "additionalProperties": false,
+   "properties": {
+    "check": {
+     "maxLength": 100,
+     "pattern": "^[a-z0-9_]+$",
+     "title": "Check",
+     "type": "string"
+    },
+    "data": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ScanReport"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "evidence": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/Evidence"
+     },
+     "title": "Evidence",
+     "type": "array"
+    },
+    "findings": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/Finding"
+     },
+     "title": "Findings",
+     "type": "array"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    },
+    "status": {
+     "$ref": "#/$defs/CheckStatus"
+    }
+   },
+   "required": [
+    "check",
+    "status"
+   ],
+   "title": "CheckResult[ScanReport]",
+   "type": "object"
+  }
+ },
  "prompts": [
   {
    "arguments": [

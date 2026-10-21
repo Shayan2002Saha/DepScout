@@ -1,8 +1,9 @@
 """Tool and prompt descriptions are a public contract: any change must be deliberate.
 
 tool_contract.json records every tool's name, description, annotations, scope tags and input
-and output schemas, and every prompt. If this test fails, the server's contract changed. If the
-change is intended, regenerate the file and review its diff:
+and output schemas, every prompt, and the schema of each job's result (the slow tools return a
+job, so their results arrive later through get_job_result). If this test fails, the server's
+contract changed. If the change is intended, regenerate the file and review its diff:
 
     DEPSCOUT_UPDATE_CONTRACT=1 uv run pytest packages/mcp-server/tests/test_contract.py
 """
@@ -14,12 +15,23 @@ from typing import Any
 
 import pytest
 from fastmcp import Client
+from pydantic import BaseModel
 
+from depscout_core.analysis.static_scan import ScanReport
+from depscout_core.assessment.assess import AssessmentReport
+from depscout_core.models import CheckResult
+from depscout_core.registry.diff import DiffReport
 from depscout_mcp.server import create_server
 
 pytestmark = pytest.mark.anyio
 
 CONTRACT = Path(__file__).with_name("tool_contract.json")
+# What get_job_result's ``result`` holds for each kind of job.
+JOB_RESULTS: dict[str, type[BaseModel]] = {
+    "diff_versions": CheckResult[DiffReport],
+    "static_scan": CheckResult[ScanReport],
+    "assess_package": AssessmentReport,
+}
 EXPECTED_TOOLS = {
     "get_package_metadata",
     "list_versions",
@@ -62,6 +74,10 @@ async def current_contract() -> dict[str, Any]:
             }
             for prompt in sorted(prompts, key=lambda p: p.name)
         ],
+        "job_results": {
+            kind: model.model_json_schema(mode="serialization")
+            for kind, model in sorted(JOB_RESULTS.items())
+        },
     }
 
 

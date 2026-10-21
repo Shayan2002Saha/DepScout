@@ -22,7 +22,7 @@ from depscout_core.assessment.assess import AssessRequest, assess_package
 from depscout_core.jobs import JobInfo, JobOutcome, JobRequest, JobsError
 from depscout_core.jobs import get_job_result as core_get_job_result
 from depscout_core.jobs import get_job_status as core_get_job_status
-from depscout_core.models import CheckResult, PackageName, PackageVersion
+from depscout_core.models import CheckResult, OptionalVersion, PackageName, PackageVersion
 from depscout_core.registry.diff import DiffRequest, diff_versions
 from depscout_core.registry.metadata import (
     MetadataRequest,
@@ -169,7 +169,7 @@ def register_tools(server: FastMCP[Any]) -> None:
         to_version: Version,
         ctx: Context,
         from_version: Annotated[
-            PackageVersion | None,
+            OptionalVersion,
             Field(description="Release to compare with. Default: the one uploaded just before."),
         ] = None,
     ) -> JobInfo:
@@ -211,10 +211,10 @@ def register_tools(server: FastMCP[Any]) -> None:
         name: Name,
         ctx: Context,
         version: Annotated[
-            PackageVersion | None, Field(description="Release to assess. Default: the latest.")
+            OptionalVersion, Field(description="Release to assess. Default: the latest.")
         ] = None,
         compare_to: Annotated[
-            PackageVersion | None,
+            OptionalVersion,
             Field(description="Release to diff against. Default: the one uploaded just before."),
         ] = None,
     ) -> JobInfo:

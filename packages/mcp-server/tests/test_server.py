@@ -104,10 +104,33 @@ async def test_assess_package_runs_as_a_job(server: Any) -> None:
     assert report["result"]["outcome"]["outcome"] == "no_blocking_findings"
 
 
+@pytest.mark.parametrize("blank", [None, "", "  "])
+async def test_empty_optional_versions_mean_not_given(server: Any, blank: str | None) -> None:
+    # The MCP Inspector sends "" for an optional field left empty.
+    async with Client(server) as client:
+        job = await client.call_tool(
+            "assess_package", {"name": "demo", "version": blank, "compare_to": blank}
+        )
+        assert job.structured_content is not None
+        await wait_for_job(client, job.structured_content["job_id"])
+        result = await client.call_tool(
+            "get_job_result", {"job_id": job.structured_content["job_id"]}
+        )
+    assert result.structured_content is not None
+    report = result.structured_content["result"]
+    assert report["version"] == "1.1" and report["compared_with"] == "1.0"  # the defaults
+
+
+async def test_a_required_version_cannot_be_empty(server: Any) -> None:
+    async with Client(server) as client:
+        with pytest.raises(ToolError, match="not a valid version"):
+            await client.call_tool("osv_lookup", {"name": "demo", "version": ""})
+
+
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
-        ("diff_versions", {"name": "demo", "to_version": "1.1"}),
+        ("diff_versions", {"name": "demo", "to_version": "1.1", "from_version": ""}),
         ("static_scan", {"name": "demo", "version": "1.1"}),
     ],
 )
