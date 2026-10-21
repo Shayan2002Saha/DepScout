@@ -11,6 +11,8 @@ Rules, strictest first:
 - ``malicious_advisory`` (avoid): OSV reports the version as malicious.
 - ``startup_hook`` (avoid): the release adds or changes code Python runs at every start-up,
   and it looks deliberate (high confidence).
+- ``malicious_code_added`` (avoid): code that a specific GuardDog rule flags (high or critical
+  severity) is new in this release.
 - ``critical_finding`` (avoid): any critical finding with high confidence.
 - ``suspicious_change_without_provenance`` (avoid): suspicious code new in this release *and*
   the release broke the project's own provenance pattern (a deviation of at least medium
@@ -20,18 +22,24 @@ Rules, strictest first:
 - ``risk_finding`` (adopt_with_caution): any finding of medium or higher severity with medium
   or higher confidence.
 
-``static_scan`` findings are weighed by ``diff_versions``: GuardDog's broad rules match ordinary
-code in popular packages, so a finding only in files *unchanged* since the previous release is
-weak on its own and counts with low confidence. In a new or modified file (or when we can't
-tell) it counts as reported.
+``static_scan`` findings are weighed by whether the code GuardDog matched is new in this
+release: its file was added, or the matched lines are not in the previous release's version of
+the file (``diff_versions`` supplies that text, never as output). GuardDog's rules also match
+ordinary code in popular packages, so:
+- matched code that was already there counts with low confidence (no effect on its own);
+- new code matched by a specific rule (reported with medium confidence) counts with high;
+- new code matched by a broad rule stays low: such code is normal in new features too;
+- when we can't tell (another file of the release was compared, a file too large to keep), the
+  finding counts as reported.
 """
 
+import unicodedata
 from collections.abc import Iterator
 from typing import Any, Literal
 
 from pydantic import Field
 
-from depscout_core.analysis.static_scan import ScanReport, finding_code
+from depscout_core.analysis.static_scan import ScanReport, ScanRisk, finding_code
 from depscout_core.analysis.typosquat import TyposquatReport
 from depscout_core.models import (
     MAX_TEXT_LENGTH,
@@ -43,12 +51,12 @@ from depscout_core.models import (
     Severity,
     StrictModel,
 )
-from depscout_core.registry.diff import DiffReport, comparable_path
+from depscout_core.registry.diff import DiffReport, OldSources, comparable_path
 from depscout_core.registry.metadata import PackageMetadata, VersionList
 from depscout_core.registry.provenance import DEVIATION_CODES, ProvenanceReport
 from depscout_core.vuln.osv import OsvReport
 
-RULES_VERSION = "1"
+RULES_VERSION = "2"
 ESSENTIAL_CHECKS = ("osv_lookup", "diff_versions", "static_scan")
 STRICTNESS = (
     Outcome.NO_BLOCKING_FINDINGS,
@@ -62,7 +70,8 @@ NOT_FOUND_CODES = frozenset({"registry.not_found", "registry.version_not_found"}
 # Diff findings about code that runs on install, at start-up or as a command.
 _RUNS_CODE_PREFIXES = ("startup.", "install.", "entry_points.")
 
-ChangeState = Literal["yes", "no", "unknown"]
+NewCode = Literal["yes", "no", "unknown"]
+_NO_CODE = "(no code shown)"  # what static_scan stores when GuardDog quotes no code
 
 
 class AssessmentChecks(StrictModel):
@@ -97,12 +106,15 @@ class WeighedFinding(StrictModel):
     severity: Severity
     confidence: Confidence = Field(description="As the check reported it.")
     weighed_confidence: Confidence = Field(
-        description="As the rules counted it (lower for static findings in unchanged files)."
-    )
-    in_changed_file: ChangeState | None = Field(
         description=(
-            "static_scan only: is the code in a file added or modified in this release, "
-            "according to diff_versions? 'unknown' counts like 'yes'."
+            "As the rules counted it: static findings in old code count low, specific ones "
+            "in new code high."
+        )
+    )
+    matched_code_new: NewCode | None = Field(
+        description=(
+            "static_scan only: is the code GuardDog matched new in this release (its file "
+            "added, or the lines not in the previous version)? 'unknown' counts as reported."
         )
     )
     effect: Outcome | None = Field(
@@ -129,9 +141,10 @@ class Decision(StrictModel):
     findings: tuple[WeighedFinding, ...]
 
 
-def decide(checks: AssessmentChecks) -> Decision:
-    """Apply the rules. The same check results always give the same decision."""
-    weighed = [_weigh(check, finding, checks) for check, finding in _findings(checks)]
+def decide(checks: AssessmentChecks, sources: OldSources | None = None) -> Decision:
+    """Apply the rules. The same check results (and old sources) give the same decision."""
+    old = sources or OldSources()
+    weighed = [_weigh(check, finding, checks, old) for check, finding in _findings(checks)]
     reasons: list[Reason] = []
     effects: list[Outcome | None] = []
     not_found_seen: set[str] = set()
@@ -219,6 +232,12 @@ def _finding_rule(item: WeighedFinding) -> tuple[str, Outcome, str] | None:
         return ("malicious_advisory", Outcome.AVOID, f"OSV: {item.title}")
     if item.code.startswith("startup.") and item.weighed_confidence is Confidence.HIGH:
         return ("startup_hook", Outcome.AVOID, item.title)
+    if (
+        item.matched_code_new == "yes"
+        and item.weighed_confidence is Confidence.HIGH
+        and severity >= _SEVERITY_RANK.index(Severity.HIGH)
+    ):
+        return ("malicious_code_added", Outcome.AVOID, f"New in this release: {item.title}")
     if item.severity is Severity.CRITICAL and item.weighed_confidence is Confidence.HIGH:
         return ("critical_finding", Outcome.AVOID, f"Critical: {item.title}")
     if severity >= _SEVERITY_RANK.index(Severity.MEDIUM) and confidence >= _CONFIDENCE_RANK.index(
@@ -236,7 +255,7 @@ def _is_suspicious_change(item: WeighedFinding) -> bool:
         return item.code.startswith(_RUNS_CODE_PREFIXES)
     return (
         item.check == "static_scan"
-        and item.in_changed_file == "yes"
+        and item.matched_code_new == "yes"
         and _SEVERITY_RANK.index(item.severity) >= _SEVERITY_RANK.index(Severity.HIGH)
     )
 
@@ -248,7 +267,7 @@ def _attach(reasons: list[Reason], rule: str, title: str, ref: str) -> None:
             return
 
 
-# --- Weighing static findings by the diff ---------------------------------------------------
+# --- Weighing static findings by whether their code is new ----------------------------------
 
 
 def _findings(checks: AssessmentChecks) -> Iterator[tuple[CheckResult[Any], Finding]]:
@@ -257,13 +276,17 @@ def _findings(checks: AssessmentChecks) -> Iterator[tuple[CheckResult[Any], Find
             yield result, finding
 
 
-def _weigh(result: CheckResult[Any], finding: Finding, checks: AssessmentChecks) -> WeighedFinding:
-    changed: ChangeState | None = None
+def _weigh(
+    result: CheckResult[Any], finding: Finding, checks: AssessmentChecks, sources: OldSources
+) -> WeighedFinding:
+    new: NewCode | None = None
     confidence = finding.confidence
     if result.check == "static_scan" and finding.code.startswith("static."):
-        changed = _change_state(finding.code, checks.static_scan.data, checks.diff.data)
-        if changed == "no":
+        new = _new_code(finding.code, checks.static_scan.data, checks.diff.data, sources)
+        if new == "no":
             confidence = Confidence.LOW
+        elif new == "yes" and finding.confidence is Confidence.MEDIUM:  # a specific rule
+            confidence = Confidence.HIGH
     return WeighedFinding(
         check=result.check,
         code=finding.code,
@@ -271,33 +294,56 @@ def _weigh(result: CheckResult[Any], finding: Finding, checks: AssessmentChecks)
         severity=finding.severity,
         confidence=finding.confidence,
         weighed_confidence=confidence,
-        in_changed_file=changed,
+        matched_code_new=new,
         effect=None,
     )
 
 
-def _change_state(code: str, scan: ScanReport | None, diff: DiffReport | None) -> ChangeState:
-    """Is any place this static finding was seen in a file new or modified in this release?"""
+def _new_code(
+    code: str, scan: ScanReport | None, diff: DiffReport | None, sources: OldSources
+) -> NewCode:
+    """Is the code matched in any place this static finding was seen new in this release?"""
     if scan is None or diff is None or diff.to_version != scan.version:
         return "unknown"
     places = [r for r in scan.risks if r.counted and finding_code(r.rule) == code]
     if not places:  # left out of the report by its size cap
         return "unknown"
-    changed = {c.path for c in diff.changes if c.change != "removed"}
-    states: set[ChangeState] = set()
-    for risk in places:
-        if risk.artifact != diff.to_artifact.filename:
-            states.add("unknown")  # the diff compared a different file of this release
-            continue
-        wheel = diff.to_artifact.package_type == "wheel"
-        # Both forms, so an archive with an unusual layout can't make a new file look old.
-        if {risk.file, comparable_path(risk.file, wheel=wheel)} & changed:
-            states.add("yes")
-        elif diff.changes_truncated:
-            states.add("unknown")
-        else:
-            states.add("no")
+    states = {_risk_is_new(risk, diff, sources) for risk in places}
     return "yes" if "yes" in states else "unknown" if "unknown" in states else "no"
+
+
+def _risk_is_new(risk: ScanRisk, diff: DiffReport, sources: OldSources) -> NewCode:
+    # Both path forms, so an archive with an unusual layout can't make a new file look old.
+    paths = {risk.file, comparable_path(risk.file, wheel=risk.artifact.endswith(".whl"))}
+    if risk.artifact == diff.to_artifact.filename:
+        change = next((c.change for c in diff.changes if c.path in paths), None)
+        if change == "added":
+            return "yes"
+        if change is None:  # not in the list of changes: unchanged, unless the list was cut
+            return "unknown" if diff.changes_truncated else "no"
+    old = next((sources.texts[path] for path in sorted(paths) if path in sources.texts), None)
+    if old is None:  # another file of the release was compared, or too large to keep
+        return "unknown"
+    return _lines_new(risk, old)
+
+
+def _lines_new(risk: ScanRisk, old: str) -> NewCode:
+    """Old only if every line GuardDog quotes is in the old file, ignoring whitespace. A changed
+    neighbouring line makes old code look new: an extra alarm, never a missed one."""
+    lines = [_squash(line) for line in risk.code.text.splitlines()]
+    if risk.code.truncated and lines:
+        lines.pop()  # the last line may be cut short
+    lines = [line for line in lines if line]
+    if not lines or risk.code.text == _NO_CODE:
+        return "unknown"
+    before = {_squash(line) for line in old.splitlines()}
+    return "no" if all(line in before for line in lines) else "yes"
+
+
+def _squash(text: str) -> str:
+    return "".join(
+        ch for ch in text if not ch.isspace() and unicodedata.category(ch) not in ("Cc", "Cf")
+    )
 
 
 # --- The summary ----------------------------------------------------------------------------

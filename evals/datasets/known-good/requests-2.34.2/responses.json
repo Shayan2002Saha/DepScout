@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "requests",
+  "version": "2.34.2",
+  "compare_to": "2.34.1",
+  "licence": "Apache-2.0",
+  "recorded_at": "2026-10-21T09:16:12+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/psf/requests/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "5bb471ba99cea507.body",
+   "bytes": 40076
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/15/5a/4a949d170476de3c04ac036b5466422fbcbf348a917d8042eedf2cac7d1b/requests-2.34.1-py3-none-any.whl": {
+   "status": 200,
+   "body": "1c35de10e3b380c9.body",
+   "bytes": 73085
+  },
+  "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl": {
+   "status": 200,
+   "body": "888162f453d7df80.body",
+   "bytes": 73075
+  },
+  "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz": {
+   "status": 200,
+   "body": "642854f44dc6d12a.body",
+   "bytes": 142856
+  },
+  "https://pypi.org/integrity/requests/2.34.1/requests-2.34.1-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "750ab57437619878.body",
+   "bytes": 9470
+  },
+  "https://pypi.org/integrity/requests/2.34.2/requests-2.34.2-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "97f2f7b918f5bd67.body",
+   "bytes": 9282
+  },
+  "https://pypi.org/pypi/requests/json": {
+   "status": 200,
+   "body": "dfc23fcb42e073cd.body",
+   "bytes": 192973
+  },
+  "https://pypi.org/simple/requests/": {
+   "status": 200,
+   "body": "17ac309bb6fefc21.body",
+   "bytes": 123104
+  }
+ }
+}

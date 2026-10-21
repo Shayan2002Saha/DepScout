@@ -96,6 +96,15 @@ def test_oversized_wanted_file_is_hashed_but_not_kept(tmp_path: Path) -> None:
     assert contents.members[0].size == 2000
 
 
+def test_kept_text_has_a_total_limit(tmp_path: Path) -> None:
+    archive = make_zip(tmp_path / "a.zip", {"a.py": b"a" * 600, "b.py": b"b" * 600})
+    contents = read_archive(
+        archive, "zip", keep_text=lambda _: True, limits=ArchiveLimits(max_kept_text_bytes=1000)
+    )
+    by_path = {m.path: m.text for m in contents.members}
+    assert by_path == {"a.py": "a" * 600, "b.py": None}  # b.py would exceed the total
+
+
 @pytest.mark.parametrize(
     ("filename", "kind"),
     [

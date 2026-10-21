@@ -1,0 +1,352 @@
+{
+ "info": {
+  "name": "litellm",
+  "summary": "Library to easily interface with LLM API providers",
+  "author": "BerriAI",
+  "license": null,
+  "home_page": null,
+  "project_urls": {
+   "Documentation": "https://docs.litellm.ai",
+   "Homepage": "https://litellm.ai",
+   "Repository": "https://github.com/BerriAI/litellm"
+  }
+ },
+ "releases": {
+  "1.82.0": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "15d2382e9c6e534431db69f29c16afd647d88f80657b94cfef2904e508737c9c"
+    },
+    "digests": {
+     "blake2b_256": "2889eb28bfcf97d6b045c400e72eb047c381594467048c237dbb6c227764084c",
+     "md5": "93417f21033d5831e1c9ac4de8a997b3",
+     "sha256": "5496b5d4532cccdc7a095c21cbac4042f7662021c57bc1d17be4e39838929e80"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.0-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "93417f21033d5831e1c9ac4de8a997b3",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 14911978,
+    "upload_time": "2026-03-01T02:35:26",
+    "upload_time_iso_8601": "2026-03-01T02:35:26.844876Z",
+    "url": "https://files.pythonhosted.org/packages/28/89/eb28bfcf97d6b045c400e72eb047c381594467048c237dbb6c227764084c/litellm-1.82.0-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "6c0049bb5c28e0dea0f5086229a2a08d5fdc6c8dc0d8e2acb2a2d1f7dd9f4b70",
+     "md5": "c661db27be228065a07b990fb257dcfc",
+     "sha256": "d388f52447daccbcaafa19a3e68d17b75f1374b5bf2cde680d65e1cd86e50d22"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.0.tar.gz",
+    "has_sig": false,
+    "md5_digest": "c661db27be228065a07b990fb257dcfc",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 16800355,
+    "upload_time": "2026-03-01T02:35:30",
+    "upload_time_iso_8601": "2026-03-01T02:35:30.363854Z",
+    "url": "https://files.pythonhosted.org/packages/6c/00/49bb5c28e0dea0f5086229a2a08d5fdc6c8dc0d8e2acb2a2d1f7dd9f4b70/litellm-1.82.0.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.1": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "12268027704bc8a6f2d982034c57b1e156c4ddd8844b2722a7da4c60620a4968"
+    },
+    "digests": {
+     "blake2b_256": "57770c6eca2cb049793ddf8ce9cdcd5123a35666c4962514788c4fc90edf1d3b",
+     "md5": "baa0e8b7ffdbdee4cd8642e3e74d3790",
+     "sha256": "a9ec3fe42eccb1611883caaf8b1bf33c9f4e12163f94c7d1004095b14c379eb2"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.1-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "baa0e8b7ffdbdee4cd8642e3e74d3790",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15341896,
+    "upload_time": "2026-03-10T09:10:00",
+    "upload_time_iso_8601": "2026-03-10T09:10:00.702127Z",
+    "url": "https://files.pythonhosted.org/packages/57/77/0c6eca2cb049793ddf8ce9cdcd5123a35666c4962514788c4fc90edf1d3b/litellm-1.82.1-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "34bd6251e9a965ae2d7bc3342ae6c1a2d25dd265d354c502e63225451b135016",
+     "md5": "201875f42b667fa674ac9a1670461609",
+     "sha256": "bc8427cdccc99e191e08e36fcd631c93b27328d1af789839eb3ac01a7d281890"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.1.tar.gz",
+    "has_sig": false,
+    "md5_digest": "201875f42b667fa674ac9a1670461609",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17197496,
+    "upload_time": "2026-03-10T09:10:04",
+    "upload_time_iso_8601": "2026-03-10T09:10:04.438064Z",
+    "url": "https://files.pythonhosted.org/packages/34/bd/6251e9a965ae2d7bc3342ae6c1a2d25dd265d354c502e63225451b135016/litellm-1.82.1.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.2": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "1b5e21a8f9da96ca3b93620700d1dc5bbdce8c9f8757a2f76704c0bf5779fd2f"
+    },
+    "digests": {
+     "blake2b_256": "96e487e3ca82a8bf6e6bfffb42a539a1350dd6ced1b7169397bd439ba56fde10",
+     "md5": "e509cfa636685789252ee0822929fc3b",
+     "sha256": "641ed024774fa3d5b4dd9347f0efb1e31fa422fba2a6500aabedee085d1194cb"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.2-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "e509cfa636685789252ee0822929fc3b",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15524224,
+    "upload_time": "2026-03-13T21:24:21",
+    "upload_time_iso_8601": "2026-03-13T21:24:21.288471Z",
+    "url": "https://files.pythonhosted.org/packages/96/e4/87e3ca82a8bf6e6bfffb42a539a1350dd6ced1b7169397bd439ba56fde10/litellm-1.82.2-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "6012010a86643f12ac0b004032d5927c260094299a84ed38b5ed20a8f8c7e3c4",
+     "md5": "87c472c98ec2929bb67c2eb33a291212",
+     "sha256": "f5f4c4049f344a88bf80b2e421bb927807687c99624515d7ff4152d533ec9dcb"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.2.tar.gz",
+    "has_sig": false,
+    "md5_digest": "87c472c98ec2929bb67c2eb33a291212",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17353218,
+    "upload_time": "2026-03-13T21:24:24",
+    "upload_time_iso_8601": "2026-03-13T21:24:24.500224Z",
+    "url": "https://files.pythonhosted.org/packages/60/12/010a86643f12ac0b004032d5927c260094299a84ed38b5ed20a8f8c7e3c4/litellm-1.82.2.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.3": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "711371037f671ba04912b7437daa8947cdf84313645a74df25adfc6dfb0bb5fa"
+    },
+    "digests": {
+     "blake2b_256": "5a3a590d58dee65a238f7f3d5c37f8f9f9021ecaf27fe379a393b4259324b56e",
+     "md5": "b699ecfef2dab98175b81c1bbf1c6b86",
+     "sha256": "609901f6c5a5cf8c24386e4e3f50738bb8a9db719709fd76b208c8ee6d00f7a7"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.3-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "b699ecfef2dab98175b81c1bbf1c6b86",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15551034,
+    "upload_time": "2026-03-16T21:51:26",
+    "upload_time_iso_8601": "2026-03-16T21:51:26.747375Z",
+    "url": "https://files.pythonhosted.org/packages/5a/3a/590d58dee65a238f7f3d5c37f8f9f9021ecaf27fe379a393b4259324b56e/litellm-1.82.3-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "530013993312e6d2fb29cd6d5ffceb293455ef747fe5675eaa9aa49b09184656",
+     "md5": "855a6e6283eb3705196728b1616b65d5",
+     "sha256": "7215b95e7cc38a52b5ae778d67e8829dec86594c8b05d8431294e95c7d59937c"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.3.tar.gz",
+    "has_sig": false,
+    "md5_digest": "855a6e6283eb3705196728b1616b65d5",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17368754,
+    "upload_time": "2026-03-16T21:51:30",
+    "upload_time_iso_8601": "2026-03-16T21:51:30.356870Z",
+    "url": "https://files.pythonhosted.org/packages/53/00/13993312e6d2fb29cd6d5ffceb293455ef747fe5675eaa9aa49b09184656/litellm-1.82.3.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.4": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "1575dab744791159d8254951963f31d4db3454bad9f9ec2f3e13fceccb673598"
+    },
+    "digests": {
+     "blake2b_256": "ecad7eaa1121c6b191f2f5f2e8c7379823ece6ec83741a4b3c81b82fe2832401",
+     "md5": "98facb23b411e87a830b3b47f47abca0",
+     "sha256": "d37c34a847e7952a146ed0e2888a24d3edec7787955c6826337395e755ad5c4b"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.4-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "98facb23b411e87a830b3b47f47abca0",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15559801,
+    "upload_time": "2026-03-18T01:18:02",
+    "upload_time_iso_8601": "2026-03-18T01:18:02.026068Z",
+    "url": "https://files.pythonhosted.org/packages/ec/ad/7eaa1121c6b191f2f5f2e8c7379823ece6ec83741a4b3c81b82fe2832401/litellm-1.82.4-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "e679b492be13542aebd62aafc0490e4d5d6e8e00ce54240bcabf5c3e46b1a49b",
+     "md5": "d82e8b1995107c077853043d1316e85b",
+     "sha256": "9c52b1c0762cb0593cdc97b26a8e05004e19b03f394ccd0f42fac82eff0d4980"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.4.tar.gz",
+    "has_sig": false,
+    "md5_digest": "d82e8b1995107c077853043d1316e85b",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17378196,
+    "upload_time": "2026-03-18T01:18:05",
+    "upload_time_iso_8601": "2026-03-18T01:18:05.378696Z",
+    "url": "https://files.pythonhosted.org/packages/e6/79/b492be13542aebd62aafc0490e4d5d6e8e00ce54240bcabf5c3e46b1a49b/litellm-1.82.4.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.5": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "e99dd23a6c87726a689e8740cecc25e6742f8e0df599a83cfd7df8c6f5b6d4cf"
+    },
+    "digests": {
+     "blake2b_256": "681fb6c8043eec81eade53a4d0e15a50b788ab0e82661e01a25e0b8536a4dca0",
+     "md5": "5194b59f22538c38aca812ab330fbfd0",
+     "sha256": "e1012ab816352215c4e00776dd48b0c68058b537888a8ff82cca62af19e6fb11"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.5-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "5194b59f22538c38aca812ab330fbfd0",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15589652,
+    "upload_time": "2026-03-21T00:03:48",
+    "upload_time_iso_8601": "2026-03-21T00:03:48.870520Z",
+    "url": "https://files.pythonhosted.org/packages/68/1f/b6c8043eec81eade53a4d0e15a50b788ab0e82661e01a25e0b8536a4dca0/litellm-1.82.5-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "d7f0ec42ee14b388ce1d08a1df638f894ed7f1e6ac35b9daf0588ff7f7d52262",
+     "md5": "0ac77318368ed8948cdd04b881136efe",
+     "sha256": "7988a9b48c8ccd9e5ebced80a4dfce9ce87083b303c3f67082450a4ad6dd312f"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.5.tar.gz",
+    "has_sig": false,
+    "md5_digest": "0ac77318368ed8948cdd04b881136efe",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17406156,
+    "upload_time": "2026-03-21T00:03:53",
+    "upload_time_iso_8601": "2026-03-21T00:03:53.239872Z",
+    "url": "https://files.pythonhosted.org/packages/d7/f0/ec42ee14b388ce1d08a1df638f894ed7f1e6ac35b9daf0588ff7f7d52262/litellm-1.82.5.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ],
+  "1.82.6": [
+   {
+    "comment_text": null,
+    "core-metadata": {
+     "sha256": "9cb150e2f85d5e2274ac230d2dfb4b4d3d9de93b55b828a9039cb736c5291470"
+    },
+    "digests": {
+     "blake2b_256": "026c5327667e6dbe9e98cbfbd4261c8e91386a52e38f41419575854248bbab6a",
+     "md5": "abdaa8d3c7ce15df894f720867778d37",
+     "sha256": "164a3ef3e19f309e3cabc199bef3d2045212712fefdfa25fc7f75884a5b5b205"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.6-py3-none-any.whl",
+    "has_sig": false,
+    "md5_digest": "abdaa8d3c7ce15df894f720867778d37",
+    "packagetype": "bdist_wheel",
+    "python_version": "py3",
+    "requires_python": "<4.0,>=3.9",
+    "size": 15591595,
+    "upload_time": "2026-03-22T06:35:56",
+    "upload_time_iso_8601": "2026-03-22T06:35:56.795579Z",
+    "url": "https://files.pythonhosted.org/packages/02/6c/5327667e6dbe9e98cbfbd4261c8e91386a52e38f41419575854248bbab6a/litellm-1.82.6-py3-none-any.whl",
+    "yanked": false,
+    "yanked_reason": null
+   },
+   {
+    "comment_text": null,
+    "core-metadata": false,
+    "digests": {
+     "blake2b_256": "29751c537aa458426a9127a92bc2273787b2f987f4e5044e21f01f2eed5244fd",
+     "md5": "7b146a6bee2d0695d4d3f066e46f0f0e",
+     "sha256": "2aa1c2da21fe940c33613aa447119674a3ad4d2ad5eb064e4d5ce5ee42420136"
+    },
+    "downloads": -1,
+    "filename": "litellm-1.82.6.tar.gz",
+    "has_sig": false,
+    "md5_digest": "7b146a6bee2d0695d4d3f066e46f0f0e",
+    "packagetype": "sdist",
+    "python_version": "source",
+    "requires_python": "<4.0,>=3.9",
+    "size": 17414147,
+    "upload_time": "2026-03-22T06:36:00",
+    "upload_time_iso_8601": "2026-03-22T06:36:00.452174Z",
+    "url": "https://files.pythonhosted.org/packages/29/75/1c537aa458426a9127a92bc2273787b2f987f4e5044e21f01f2eed5244fd/litellm-1.82.6.tar.gz",
+    "yanked": false,
+    "yanked_reason": null
+   }
+  ]
+ }
+}

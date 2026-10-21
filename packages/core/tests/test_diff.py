@@ -23,7 +23,12 @@ from core_testing import (
 
 from depscout_core.archive import ArchiveLimits
 from depscout_core.models import CheckResult, CheckStatus, Confidence, Severity
-from depscout_core.registry.diff import DiffReport, DiffRequest, diff_versions
+from depscout_core.registry.diff import (
+    DiffReport,
+    DiffRequest,
+    diff_versions,
+    diff_with_sources,
+)
 from depscout_core.registry.pypi import PyPIClient
 
 pytestmark = pytest.mark.anyio
@@ -65,6 +70,25 @@ def bump(version: str, extra: dict[str, bytes] | None = None, **kwargs: str) -> 
         **(extra or {}),
     }
     return Release(version, [Artifact(wheel(version, files, **kwargs))])
+
+
+# --- Old sources, for assess_package -------------------------------------------------------
+
+
+async def test_diff_with_sources_returns_old_text_of_modified_python_files_only() -> None:
+    scenario = Scenario(
+        [bump("1.0", {"demo/gone.py": b"x = 1\n"}), bump("1.1", {"demo/new.py": b"y = 2\n"})]
+    )
+    server = RoutedServer(scenario.routes())
+    request = DiffRequest(name="demo", to_version="1.1")
+    async with server.fetcher(FakeSleep()) as fetcher:
+        client = PyPIClient(fetcher)
+        result, sources = await diff_with_sources(client, request)
+        plain = await diff_versions(client, request)
+    # demo/core.py changed; __init__.py is unchanged, gone.py removed and new.py added.
+    assert dict(sources.texts) == {"demo/core.py": "def run():\n    return '1.0'\n"}
+    # The tool's own result is the same either way: no source text in it.
+    assert result.model_dump(exclude={"evidence"}) == plain.model_dump(exclude={"evidence"})
 
 
 # --- An ordinary release --------------------------------------------------------------------

@@ -3,14 +3,21 @@
 import hashlib
 import io
 import json
+import os
 import tarfile
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
+import pytest
 
+from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.http import HttpConfig, HttpFetcher
+
+# Where `uv sync --project tools/scanners` puts GuardDog in a checkout of this repository.
+REPO_GUARDDOG = Path(__file__).resolve().parents[3] / "tools/scanners/.venv/bin/guarddog"
 
 # A scripted step: a ready response, or a function that builds one (or raises) per request.
 Step = httpx.Response | Callable[[httpx.Request], httpx.Response]
@@ -79,23 +86,25 @@ PROJECT_URL = "https://pypi.org/pypi/demo/json"
 FILES = "https://files.pythonhosted.org/packages/demo"
 
 
-def wheel(version: str, files: dict[str, bytes], entry_points: str | None = None) -> bytes:
+def wheel(
+    version: str, files: dict[str, bytes], entry_points: str | None = None, *, name: str = "demo"
+) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path, data in files.items():
             zf.writestr(path, data)
-        info = f"demo-{version}.dist-info"
-        zf.writestr(f"{info}/METADATA", f"Name: demo\nVersion: {version}\n")
+        info = f"{name}-{version}.dist-info"
+        zf.writestr(f"{info}/METADATA", f"Name: {name}\nVersion: {version}\n")
         if entry_points is not None:
             zf.writestr(f"{info}/entry_points.txt", entry_points)
     return buffer.getvalue()
 
 
-def sdist(version: str, files: dict[str, bytes]) -> bytes:
+def sdist(version: str, files: dict[str, bytes], *, name: str = "demo") -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
         for path, data in {"PKG-INFO": f"Version: {version}\n".encode(), **files}.items():
-            info = tarfile.TarInfo(f"demo-{version}/{path}")
+            info = tarfile.TarInfo(f"{name}-{version}/{path}")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
@@ -109,9 +118,11 @@ class Artifact:
     declared_sha: str | None = None  # what PyPI claims, if different from the real digest
     declared_size: int | None = None
 
-    def filename(self, version: str) -> str:
+    def filename(self, version: str, name: str = "demo") -> str:
         return (
-            f"demo-{version}-{self.tag}.whl" if self.kind == "wheel" else f"demo-{version}.tar.gz"
+            f"{name}-{version}-{self.tag}.whl"
+            if self.kind == "wheel"
+            else f"{name}-{version}.tar.gz"
         )
 
 
@@ -126,6 +137,7 @@ class Release:
 class Scenario:
     releases: list[Release]
     overrides: dict[str, Step] = field(default_factory=dict)
+    name: str = "demo"
 
     def routes(self) -> dict[str, Step]:
         routes: dict[str, Step] = {}
@@ -133,11 +145,11 @@ class Scenario:
         for day, release in enumerate(self.releases, start=1):
             entries: list[dict[str, object]] = []
             for artifact in release.artifacts:
-                name = artifact.filename(release.version)
-                url = f"{FILES}/{name}"
+                filename = artifact.filename(release.version, self.name)
+                url = f"https://files.pythonhosted.org/packages/{self.name}/{filename}"
                 entries.append(
                     {
-                        "filename": name,
+                        "filename": filename,
                         "packagetype": "bdist_wheel" if artifact.kind == "wheel" else "sdist",
                         "size": artifact.declared_size or len(artifact.data),
                         "digests": {
@@ -152,9 +164,28 @@ class Scenario:
                 routes[url] = httpx.Response(200, content=artifact.data)
             releases[release.version] = entries
         project = {
-            "info": {"name": "demo", "version": self.releases[-1].version},
+            "info": {"name": self.name, "version": self.releases[-1].version},
             "releases": releases,
         }
-        routes[PROJECT_URL] = httpx.Response(200, content=json.dumps(project).encode())
+        routes[f"https://pypi.org/pypi/{self.name}/json"] = httpx.Response(
+            200, content=json.dumps(project).encode()
+        )
         routes.update(self.overrides)
         return routes
+
+
+def require_real_guarddog() -> GuardDogScanner:
+    """The real GuardDog scanner, for tests marked ``guarddog``.
+
+    Skips the test when it isn't installed, except where DEPSCOUT_REQUIRE_GUARDDOG=1 (as in
+    CI), where a missing scanner fails the test instead of silently skipping it.
+    """
+    scanner = GuardDogScanner.locate()
+    if scanner is None and REPO_GUARDDOG.is_file():
+        scanner = GuardDogScanner(executable=REPO_GUARDDOG)
+    if scanner is None:
+        message = "GuardDog not installed: run `uv sync --project tools/scanners`"
+        if os.environ.get("DEPSCOUT_REQUIRE_GUARDDOG") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    return scanner
