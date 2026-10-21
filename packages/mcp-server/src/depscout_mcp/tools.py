@@ -202,7 +202,9 @@ def register_tools(server: FastMCP[Any]) -> None:
             "to give an outcome: avoid, needs_review (an essential check could not finish), "
             "adopt_with_caution, or no_blocking_findings (not a safety guarantee). The report "
             "lists the rules that matched, every finding with its evidence and how it was "
-            "weighed, and each check's full result. Use this first." + JOB_NOTE
+            "weighed, and each check's result. The report summarizes releases and advisories; "
+            "for a release's files call list_versions, and for an advisory's full text call "
+            "osv_lookup. Use this first." + JOB_NOTE
         ),
         annotations=LOOKUP,
         tags=ASSESS,

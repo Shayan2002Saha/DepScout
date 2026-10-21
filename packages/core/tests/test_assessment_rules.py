@@ -486,6 +486,18 @@ def test_same_check_results_give_the_same_decision() -> None:
     assert decide(inputs) == decide(rebuilt)
 
 
+def test_findings_of_the_same_kind_share_one_reason() -> None:
+    vulns = [
+        finding("vuln.known_vulnerability", Severity.CRITICAL, Confidence.HIGH, f"GHSA-{n}")
+        for n in range(3)
+    ]
+    decision = decide(checks(osv=result("osv", *vulns)))
+    assert decision.outcome is Outcome.AVOID
+    assert len(decision.reasons) == 1
+    assert decision.reasons[0].explanation == "Critical: GHSA-0 (and 2 more like it)"
+    assert all(f.effect is Outcome.AVOID for f in decision.findings)  # each still counted
+
+
 def test_rationale_stays_within_its_limit() -> None:
     many = [finding(f"vuln.v{i}", Severity.CRITICAL, Confidence.HIGH, "x" * 190) for i in range(40)]
     decision = decide(checks(osv=result("osv", *many)))
