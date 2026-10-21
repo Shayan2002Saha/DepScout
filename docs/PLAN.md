@@ -390,7 +390,7 @@ Each guard returns a typed decision with a probability. Thresholds live in versi
 
 ## Authentication, RBAC and rate limiting
 
-The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization server; FastMCP 3.x provides the Keycloak provider, scope checks, `require_roles`, CIMD and audience validation, so the work is configuration and threat modelling rather than protocol code.
+The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization server; FastMCP provides the Keycloak provider, scope checks, `require_roles`, CIMD and audience validation, so the work is configuration and threat modelling rather than protocol code. (FastMCP 4 still ships the Keycloak provider and scope checks; the rest is to be confirmed against 4.x when Phase 2 starts.)
 
 ### OAuth flow for an external MCP client
 
@@ -445,7 +445,7 @@ Every transition is a row update in Postgres with a timestamp, so the UI, the AP
 
 ### MCP task compatibility
 
-The MCP tasks spec is still evolving (FastMCP 3 implemented SEP-1686; the FastMCP 4 beta moves to the SEP-2663 tasks extension). Task-specific code sits behind a small `JobRunner` interface, and the `get_job_status` / `get_job_result` tools remain as a fallback for every client.
+The MCP tasks spec is still evolving (FastMCP 3 implemented SEP-1686; FastMCP 4, which DepScout uses, implements the SEP-2663 tasks extension as the optional `fastmcp[tasks]`). Task-specific code sits behind a small `JobRunner` interface, and the `get_job_status` / `get_job_result` tools remain as a fallback for every client.
 
 ## Data model
 
@@ -492,7 +492,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 
 | Responsibility | Choice | Why | Wrapped by |
 | --- | --- | --- | --- |
-| MCP servers | FastMCP 3.x (stay off the 4.0 beta until stable) | Auth providers, scopes, `require_roles`, Redis-backed background tasks, OTEL spans | `mcp-server` package |
+| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, Redis-backed background tasks, OTEL spans | `mcp-server` package |
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | langchain-mcp-adapters | Loads MCP tools as LangChain tools over the network | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
@@ -666,7 +666,7 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Small local models call tools unreliably | Failed or low-quality assessments | Schema validation with one repair attempt, capability profiles, composite tool fallback, leaderboard to set expectations |
-| MCP tasks spec and FastMCP 4 keep changing | Rework of long-running tool code | `JobRunner` wrapper, job-ID fallback tools, pin FastMCP 3.x |
+| MCP tasks spec and FastMCP 4 keep changing | Rework of long-running tool code | `JobRunner` wrapper, job-ID fallback tools, FastMCP pinned to an exact 4.x version |
 | Sandbox escape or abuse | Host compromise, attacks on third parties | Hardened container, egress proxy, strict scope and quota, gVisor later |
 | Prompt injection via package content | Hijacked agent, misleading report | Server-side sanitization, tool-call guards, scope filtering, output grounding check |
 | Decision-model guards miscalibrated | Missed threats or too many false alarms | Hand-checked samples per eval run, thresholds in versioned policy, CI gate on false negatives |
