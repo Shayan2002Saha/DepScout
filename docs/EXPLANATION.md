@@ -20,6 +20,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    1. [Server wiring and transports](#51-server-wiring-and-transports)
    2. [Long-running tools and `JobRunner`](#52-long-running-tools-and-jobrunner)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
+   1. [The labelled set](#61-the-labelled-set)
 7. [Using DepScout from MCP clients](#7-using-depscout-from-mcp-clients)
 8. [Architecture decisions](#8-architecture-decisions)
 9. [Glossary](#9-glossary)
@@ -1080,6 +1081,7 @@ crashes (a bug), only that check is marked `failed`; the rest still report.
 | `not_on_pypi` | avoid | The package or version doesn't exist. Depending on a name that doesn't exist invites someone to register it ("slopsquatting") |
 | `malicious_advisory` | avoid | OSV has a malicious-package report for this version |
 | `startup_hook` | avoid | The release adds or changes a file Python runs at every start-up (`.pth`, `sitecustomize.py`), and it looks deliberate, e.g. its import line hides or fetches code. This is exactly the litellm 1.82.8 attack, and it's caught before any advisory exists |
+| `malicious_code_added` | avoid | Code that a specific GuardDog rule flags (high or critical severity) is new in this release (rules version 2, from the labelled set) |
 | `critical_finding` | avoid | Any critical finding with high confidence, e.g. a critical known vulnerability in this version |
 | `suspicious_change_without_provenance` | avoid | Two signals together: suspicious code that is **new** in this release, **and** the release didn't come through the project's usual publishing process |
 | `check_incomplete` | needs_review | An essential check (OSV, version diff, static scan) failed, was skipped or was inconclusive |
@@ -1091,22 +1093,43 @@ release always lands here: there's no earlier release to diff against, and brand
 also the riskiest. If a supporting check (metadata, versions, provenance, typosquat) doesn't
 finish, it's listed under `notes` but doesn't change the outcome.
 
-**Static findings are weighed by the diff.** GuardDog's broad rules also match ordinary code in
-popular packages (flask reading certificate files, setuptools downloading and running tools). So
-the static scan's findings are checked against the diff:
-- in a file **new or modified** in this release (or when we can't tell): counted as reported;
-- only in files **unchanged** since the previous release: counted as low confidence, which on its
-  own changes nothing.
+**Static findings are weighed by whether their code is new** (rules version 2). GuardDog's rules
+also match ordinary code in popular packages (flask reading certificate files, setuptools
+downloading and running tools, pillow's image decoding). What separates an attack is that the
+flagged code is **new in this release**. So for each GuardDog match, the assessment asks: was this
+exact code already in the previous release's version of the file?
 
-The litellm payload sat in a modified file (`proxy_server.py`), so it would still count; years-old
-code in flask doesn't. "Can't tell" includes a diff that compared a different file of the release
-(e.g. another platform's wheel), a diff whose list of changed files was cut short, and an archive
-with an unusual layout. Those count in full, so an attacker can't make new code look old.
+- **The file was added:** the code is new.
+- **The file was modified:** compare the lines GuardDog quotes (the match and a line or two
+  around it) with the old version of the file, ignoring whitespace. The code is old only if every
+  quoted line was already there.
+- **The file is unchanged:** the code is old.
+
+Then:
+- **old code** counts as low confidence, which on its own changes nothing;
+- **new code matched by a specific rule** (hidden code, download-and-run, reverse shells, ...)
+  counts as high confidence, and at high or critical severity gives `avoid` (`malicious_code_added`);
+- **new code matched by a broad rule** (reading files, ...) stays low: new features use those too;
+- **when we can't tell** (the diff compared another file of the release, the list of changed files
+  was cut short, the old file was too large to keep, or GuardDog quoted no code), the finding counts
+  as reported.
+
+The old file text comes from the version diff, which already reads both releases. It is kept in
+memory only for the assessment (`diff_with_sources`): the `diff_versions` and `static_scan` tools
+return exactly what they did before, and package code never appears in any output. A changed line
+next to old code makes it look new: that can only cause an extra alarm, never a missed one. An
+attacker can't make new code look old, because the previous release is already published. An
+archive with an unusual layout can't hide a file either: paths are looked up in both forms.
+
+Version 1 of the rules only asked whether the *file* had changed, and only used that to lower
+findings in unchanged files. The labelled set (§6) showed why that wasn't enough: it let a
+credential stealer added to an existing module through as `adopt_with_caution`, while a file that
+changes every release (pillow's `Image.py`) would have looked suspicious forever.
 
 **What the report contains:** the package and version assessed, the release it was compared with,
 the outcome with a short rationale, the rules that matched (strictest first, each naming the
 findings it rests on), notes, every finding with how it was weighed (its reported and weighed
-confidence, whether it was in a changed file, and what it did to the outcome), every check's full
+confidence, whether the matched code is new, and what it did to the outcome), every check's full
 result and evidence, and `rules_version`, so a result can always be traced to the rules that
 produced it.
 
@@ -1114,11 +1137,10 @@ produced it.
 `no_blocking_findings` and 2 `adopt_with_caution`. Both were provenance false alarms: pluggy
 renamed its publishing workflow in the same repository, and numpy publishes from a separate
 repository of its own (`numpy/numpy-release`). Both cases now count as low confidence, and all 40
-come out `no_blocking_findings`. One known false positive remains: pillow gets
-`adopt_with_caution` because GuardDog's steganography rule matches old code in `PIL/Image.py`,
-which counts as "changed" because that file changes in almost every release. Scanning the previous
-release too, and counting only findings that are new, would fix this at twice the scan time; the
-labelled set (DS-28) will show whether that's needed.
+come out `no_blocking_findings`. Pillow got `adopt_with_caution` under rules version 1, because
+GuardDog's steganography rule matches code in `PIL/Image.py`, a file that changes in almost every
+release. Under version 2 that code is recognised as old and pillow comes out
+`no_blocking_findings`; the top 40 still all come out `no_blocking_findings`.
 
 **Fixed along the way:** PEP 440 treats `3.2` and `3.2.0` as the same version, but PyPI lists only
 the spelling that was uploaded. Provenance, diff and static scan compared version strings, so
@@ -1128,9 +1150,11 @@ the spelling that was uploaded. Provenance, diff and static scan compared versio
 **Not yet:** the MCP tool itself. `assess_package` will be registered in DS-24 as a job (via
 `JobRunner`, §5.2) with the `assess:run` scope, together with the other tools.
 
-**Tests:** 34 tests of the rules on hand-built check results (every rule, each essential check in
-each incomplete state, the diff weighting in every case including the ones where we can't tell,
-determinism, and the rationale's length limit), and 9 end-to-end tests with real wheels and sdists
+**Tests:** 43 tests of the rules on hand-built check results (every rule, each essential check in
+each incomplete state, old and new code in every case including reindented code, a new line among
+old ones, sdist paths, unusual layouts and the cases where we can't tell, determinism, and the
+rationale's length limit), tests that `diff_with_sources` returns only old text of modified
+Python files and leaves the tool's result unchanged, and 9 end-to-end tests with real wheels and sdists
 against a fake PyPI, OSV and GuardDog: a clean update, a litellm-style start-up hook (`avoid`
 with no advisory), a malicious advisory, chosen versions, a first release, no GuardDog, PyPI down,
 a crashing check, and the assessment run as a job. Plus tests for the provenance confidence
@@ -1200,7 +1224,63 @@ Stress-run 30 times with no failures.
 
 ## 6. Testing and labelled packages
 
-_(not started)_
+### 6.1 The labelled set
+
+*Built in DS-28* (`evals/`). Unit tests check that the code does what it says; the labelled set
+checks that DepScout reaches the **right answer for the right reasons** on packages where we know
+the answer. This is the Phase 1 feasibility test.
+
+Each case states the right outcome and the evidence that must appear: findings (e.g.
+`diff_versions: startup.pth_import`), rules that must match (e.g. `startup_hook`), and checks that
+must be reported as incomplete. A case passes only if both the outcome and the evidence are right.
+The expected outcomes were set by judgement (what a security reviewer would say), not copied from
+what the rules happened to output, so the set can catch a gap in the rules, and it did (see
+below).
+
+| Group | Cases | Expected |
+| --- | --- | --- |
+| Known-good | requests 2.34.2, six 1.17.0, pluggy 1.7.0 (renamed its publishing workflow), iniconfig 2.3.1, idna 3.20 (unicode tables match broad GuardDog rules) | `no_blocking_findings` |
+| Synthetic | a `.pth` start-up hook added; a credential stealer added (hidden code, reads SSH and AWS keys, uploads them); `reqeusts`, a typosquat of requests on its first release | `avoid`, `avoid`, `needs_review` |
+| Incident | litellm 1.82.8 and 1.82.7 on 24 March 2026 before any advisory; litellm 1.82.8 once OSV published MAL-2026-2144 | `avoid` (all three) |
+| Failure | requests with OSV timing out, with GuardDog crashing, with its wheel missing | `needs_review` |
+
+**How it runs without the internet.** The known-good packages were recorded once, live: every
+answer PyPI, GitHub and OSV gave during a real `assess_package` run, including the release files
+(about 1.75 MB; `scripts/record_known_good.py`). The tests replay those answers through a fake
+network, and any request that wasn't recorded fails the test, so CI never touches the internet.
+The real GuardDog scans the replayed files. Failure cases break one recorded answer (OSV times
+out, the wheel is gone) or swap in a scanner that crashes.
+
+**No malware is stored.** The suspicious packages are built at test time with harmless payloads:
+the "hidden code" decodes to `print(1)`, and the upload address is a reserved `.example` domain.
+Nothing is ever run; GuardDog and the diff only read them.
+
+**The litellm replay** uses only what was knowable on 24 March 2026. The malicious files were
+deleted from PyPI, so the replay combines real data that still exists (PyPI metadata of 1.82.0 to
+1.82.6, litellm's Git tags up to 1.82.6, the absence of attestations) with small stand-in files:
+1.82.7 adds a payload to `proxy_server.py`, 1.82.8 also adds `litellm_init.pth`. OSV returns
+nothing for the day-one cases; the advisory case returns the real MAL-2026-2144 record, which OSV
+imported about 11.5 hours after the upload. DepScout says `avoid` in all three: for 1.82.8 because
+of the start-up hook, for 1.82.7 because of the new payload code (and, separately, the payload
+plus the missing Git tag), and later because of the advisory. See
+`evals/datasets/README.md` for where each file came from.
+
+**The results table.** `uv run pytest evals` runs one test per case and prints a table at the end
+(case, group, expected, got, evidence, pass or fail). It takes about 9 seconds and runs in CI with
+every other test.
+
+**What the set found.** The first run gave 13 of 14. The credential-stealer case came out
+`adopt_with_caution`: GuardDog found the code, and the diff showed its file was modified, but
+rules version 1 only *lowered* findings in unchanged files and never *raised* findings in changed
+ones, and "file modified" was too coarse to raise on (pillow's `Image.py` changes in every
+release, while the code GuardDog matches in it is old). This led to rules version 2, which asks
+whether the matched *code* is new rather than whether its *file* changed (§4.5). With it: 14 of
+14, all top-40 packages still `no_blocking_findings`, and pillow's false alarm gone.
+
+**Limits.** Five controls and three synthetic attacks are a small sample. The synthetic attacks
+use techniques GuardDog knows; a payload GuardDog has no rule for would only be caught if it adds
+a start-up hook, an install hook or a new command. The failure cases cover one broken upstream at
+a time.
 
 ## 7. Using DepScout from MCP clients
 

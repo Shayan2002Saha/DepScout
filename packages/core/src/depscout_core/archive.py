@@ -43,6 +43,7 @@ class ArchiveLimits:
     max_total_bytes: int = 512 * 1024 * 1024  # uncompressed, across all files
     max_member_bytes: int = 100 * 1024 * 1024
     max_text_bytes: int = 1024 * 1024  # files whose contents we keep, e.g. setup.py
+    max_kept_text_bytes: int = 32 * 1024 * 1024  # all kept text together
 
 
 class ArchiveError(Exception):
@@ -126,6 +127,7 @@ def read_archive(
     members: list[Member] = []
     links: list[str] = []
     digests: dict[str, str] = {}
+    kept_total = 0
     with _archive_errors(include_os_errors=True):
         for path, stream in _entries(archive, kind, limits, links):
             digest = hashlib.sha256()
@@ -136,13 +138,17 @@ def read_archive(
                 budget.spend(path, len(chunk), size)
                 digest.update(chunk)
                 if kept is not None:
-                    if size > limits.max_text_bytes:
+                    if (
+                        size > limits.max_text_bytes
+                        or kept_total + size > limits.max_kept_text_bytes
+                    ):
                         kept = None  # too big to keep; still hashed and counted
                     else:
                         kept.append(chunk)
             if _is_repeat(path, digest.hexdigest(), digests):
                 continue  # the same file stored twice with identical contents
             text = b"".join(kept).decode("utf-8", errors="replace") if kept is not None else None
+            kept_total += size if kept is not None else 0
             members.append(Member(path=path, size=size, sha256=digest.hexdigest(), text=text))
     return ArchiveContents(kind=kind, members=tuple(members), links=tuple(links))
 

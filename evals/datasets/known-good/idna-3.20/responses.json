@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "idna",
+  "version": "3.20",
+  "compare_to": "3.19",
+  "licence": "BSD-3-Clause",
+  "recorded_at": "2026-10-21T09:16:16+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/kjd/idna/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "f639cb57fd7ce534.body",
+   "bytes": 16291
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/57/b0/0e52c878c53f245edd3a11020f20979b3f490f245af532c7cae3027754b5/idna-3.19-py3-none-any.whl": {
+   "status": 200,
+   "body": "14964fb04bc5edbb.body",
+   "bytes": 68550
+  },
+  "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl": {
+   "status": 200,
+   "body": "9081fd468785f830.body",
+   "bytes": 69583
+  },
+  "https://files.pythonhosted.org/packages/f5/08/8eea9d4b8302028f3abb2c0813953f7aec26d33b7a8960ed760e65ff29fa/idna-3.20.tar.gz": {
+   "status": 200,
+   "body": "01815920af66c3a5.body",
+   "bytes": 216463
+  },
+  "https://pypi.org/integrity/idna/3.19/idna-3.19-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "7b359d3749f6c104.body",
+   "bytes": 9039
+  },
+  "https://pypi.org/integrity/idna/3.20/idna-3.20-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "9d4ca944680a8627.body",
+   "bytes": 9133
+  },
+  "https://pypi.org/pypi/idna/json": {
+   "status": 200,
+   "body": "83fcbc257689b13d.body",
+   "bytes": 65706
+  },
+  "https://pypi.org/simple/idna/": {
+   "status": 200,
+   "body": "ae9cfc0952813f9d.body",
+   "bytes": 38802
+  }
+ }
+}

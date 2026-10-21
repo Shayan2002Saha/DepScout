@@ -14,6 +14,8 @@ import configparser
 import re
 import tempfile
 import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -147,6 +149,16 @@ class DiffReport(StrictModel):
     )
 
 
+@dataclass(frozen=True)
+class OldSources:
+    """The previous release's text of the Python files that changed, by the path
+    ``diff_versions`` reports. In memory only, for ``assess_package`` to tell whether code a
+    scanner flagged was already there: it is package-controlled text and never part of any
+    output. A file is missing if it was too large to keep."""
+
+    texts: Mapping[str, str] = field(default_factory=dict)
+
+
 # --- The check ------------------------------------------------------------------------------
 
 
@@ -156,6 +168,30 @@ async def diff_versions(
     *,
     limits: ArchiveLimits | None = None,
     max_artifact_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
+) -> CheckResult[DiffReport]:
+    """The ``diff_versions`` tool."""
+    return await _diff(client, request, limits, max_artifact_bytes, None)
+
+
+async def diff_with_sources(
+    client: PyPIClient,
+    request: DiffRequest,
+    *,
+    limits: ArchiveLimits | None = None,
+    max_artifact_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
+) -> tuple[CheckResult[DiffReport], OldSources]:
+    """``diff_versions``, plus the old text of changed Python files (not a tool)."""
+    sources: dict[str, str] = {}
+    result = await _diff(client, request, limits, max_artifact_bytes, sources)
+    return result, OldSources(sources)
+
+
+async def _diff(
+    client: PyPIClient,
+    request: DiffRequest,
+    limits: ArchiveLimits | None,
+    max_artifact_bytes: int,
+    sources: dict[str, str] | None,
 ) -> CheckResult[DiffReport]:
     name = request.name
     try:
@@ -228,11 +264,12 @@ async def diff_versions(
                 )
             )
             try:
+                keep_python = sources is not None and label == "from"
                 contents[label] = await asyncio.to_thread(
                     read_archive,
                     dest,
                     archive_kind(artifact.filename),
-                    keep_text=_keep,
+                    keep_text=_keep_with_python if keep_python else _keep,
                     limits=limits,
                 )
             except UnsafeArchiveError as error:
@@ -255,6 +292,8 @@ async def diff_versions(
         contents["to"],
         evidence[-1],
     )
+    if sources is not None:
+        sources.update(_old_python(contents["from"], contents["to"], to_artifact))
     return CheckResult(
         check=CHECK,
         status=CheckStatus.COMPLETED,
@@ -620,6 +659,26 @@ def _inconclusive(reason: str) -> CheckResult[DiffReport]:
 def _keep(path: str) -> bool:
     name = PurePosixPath(path).name
     return name.endswith(".pth") or name in KEPT_FILES or name in CUSTOMIZE_MODULES
+
+
+def _keep_with_python(path: str) -> bool:
+    return _keep(path) or path.endswith(".py")
+
+
+def _old_python(
+    old: ArchiveContents, new: ArchiveContents, to_artifact: ArtifactInfo
+) -> dict[str, str]:
+    """Old text of the Python files that are in both releases but differ."""
+    wheel = to_artifact.package_type == "wheel"
+    before, after = _manifest(old, wheel), _manifest(new, wheel)
+    return {
+        _clean(path): member.text
+        for path, member in before.items()
+        if path.endswith(".py")
+        and member.text is not None
+        and path in after
+        and after[path].sha256 != member.sha256
+    }
 
 
 def _suspicious(code: str) -> list[str]:

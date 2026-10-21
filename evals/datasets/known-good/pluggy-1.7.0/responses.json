@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "pluggy",
+  "version": "1.7.0",
+  "compare_to": "1.6.0",
+  "licence": "MIT",
+  "recorded_at": "2026-10-21T09:16:14+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/pytest-dev/pluggy/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "0cf90aa9ab7a57f6.body",
+   "bytes": 10667
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl": {
+   "status": 200,
+   "body": "df90ff2edcd4a323.body",
+   "bytes": 27082
+  },
+  "https://files.pythonhosted.org/packages/54/20/4d324d65cc6d9205fabedc306948156824eb9f0ee1633355a8f7ec5c66bf/pluggy-1.6.0-py3-none-any.whl": {
+   "status": 200,
+   "body": "113264b1ba29dc39.body",
+   "bytes": 20538
+  },
+  "https://files.pythonhosted.org/packages/bf/db/7fc19e6f2dc92a966727031389fc2e08b558f0f25eb7403c1119ad4713cd/pluggy-1.7.0.tar.gz": {
+   "status": 200,
+   "body": "39b7a6eef5b3e23c.body",
+   "bytes": 123304
+  },
+  "https://pypi.org/integrity/pluggy/1.6.0/pluggy-1.6.0-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "47b95b47141c0ebb.body",
+   "bytes": 9137
+  },
+  "https://pypi.org/integrity/pluggy/1.7.0/pluggy-1.7.0-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "4c6d952d276ae76c.body",
+   "bytes": 9752
+  },
+  "https://pypi.org/pypi/pluggy/json": {
+   "status": 200,
+   "body": "4b49c9db98e82ddb.body",
+   "bytes": 46575
+  },
+  "https://pypi.org/simple/pluggy/": {
+   "status": 200,
+   "body": "9bb71fc433c78729.body",
+   "bytes": 27175
+  }
+ }
+}

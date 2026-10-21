@@ -112,7 +112,7 @@ async def test_clean_update_has_no_blocking_findings(tmp_path: Path) -> None:
     assert report.version == "1.1" and report.compared_with == "1.0"  # defaults
     assert set(statuses(report).values()) == {CheckStatus.COMPLETED}
     assert report.outcome.outcome is Outcome.NO_BLOCKING_FINDINGS
-    assert report.rules_version == "1"
+    assert report.rules_version == "2"
 
 
 async def test_litellm_style_startup_hook_is_avoid_before_any_advisory(tmp_path: Path) -> None:

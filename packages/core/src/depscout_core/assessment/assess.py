@@ -34,7 +34,7 @@ from depscout_core.models import (
     StrictModel,
     normalize_version,
 )
-from depscout_core.registry.diff import DiffRequest, diff_versions
+from depscout_core.registry.diff import DiffReport, DiffRequest, OldSources, diff_with_sources
 from depscout_core.registry.metadata import (
     CHECK_METADATA,
     CHECK_VERSIONS,
@@ -114,6 +114,7 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
     version, unresolved = request.version, None
     if version is None:
         version, unresolved = _latest(metadata)
+    sources = OldSources()  # the old text of changed files, once the diff has run
 
     if version is None:
         reason = unresolved or "the version to assess could not be determined"
@@ -128,6 +129,13 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
             static_scan=_skipped("static_scan", reason),
         )
     else:
+        diff_request = DiffRequest(name=name, to_version=version, from_version=request.compare_to)
+
+        async def diff() -> CheckResult[DiffReport]:
+            nonlocal sources
+            result, sources = await diff_with_sources(checkers.pypi, diff_request)
+            return result
+
         (
             typosquat_result,
             versions_result,
@@ -147,13 +155,7 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
                     checkers.pypi, checkers.github, ProvenanceRequest(name=name, version=version)
                 ),
             ),
-            _guarded(
-                "diff_versions",
-                diff_versions(
-                    checkers.pypi,
-                    DiffRequest(name=name, to_version=version, from_version=request.compare_to),
-                ),
-            ),
+            _guarded("diff_versions", diff()),
             _guarded(
                 "static_scan",
                 static_scan(
@@ -170,12 +172,14 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
             diff=diff_result,
             static_scan=scan_result,
         )
-    return report(name, version, checks)
+    return report(name, version, checks, sources)
 
 
-def report(name: str, version: str | None, checks: AssessmentChecks) -> AssessmentReport:
-    """Apply the rules to finished checks. Pure: the same checks give the same report."""
-    decision: Decision = decide(checks)
+def report(
+    name: str, version: str | None, checks: AssessmentChecks, sources: OldSources | None = None
+) -> AssessmentReport:
+    """Apply the rules to finished checks. Pure: the same inputs give the same report."""
+    decision: Decision = decide(checks, sources)
     diff = checks.diff.data
     return AssessmentReport(
         name=name,

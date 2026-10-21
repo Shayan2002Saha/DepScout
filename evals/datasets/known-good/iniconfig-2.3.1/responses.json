@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "iniconfig",
+  "version": "2.3.1",
+  "compare_to": "2.3.0",
+  "licence": "MIT",
+  "recorded_at": "2026-10-21T09:16:16+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/pytest-dev/iniconfig/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "7a9692774ed6e940.body",
+   "bytes": 4228
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz": {
+   "status": 200,
+   "body": "c75ebcd24265763e.body",
+   "bytes": 21209
+  },
+  "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl": {
+   "status": 200,
+   "body": "e0a041f83e8585cc.body",
+   "bytes": 7552
+  },
+  "https://files.pythonhosted.org/packages/cb/b1/3846dd7f199d53cb17f49cba7e651e9ce294d8497c8c150530ed11865bb8/iniconfig-2.3.0-py3-none-any.whl": {
+   "status": 200,
+   "body": "1becb1b5bf576198.body",
+   "bytes": 7484
+  },
+  "https://pypi.org/integrity/iniconfig/2.3.0/iniconfig-2.3.0-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "cf80d93909bae71f.body",
+   "bytes": 9201
+  },
+  "https://pypi.org/integrity/iniconfig/2.3.1/iniconfig-2.3.1-py3-none-any.whl/provenance": {
+   "status": 200,
+   "body": "d89ef2c79e698260.body",
+   "bytes": 9782
+  },
+  "https://pypi.org/pypi/iniconfig/json": {
+   "status": 200,
+   "body": "751e854556531d85.body",
+   "bytes": 18682
+  },
+  "https://pypi.org/simple/iniconfig/": {
+   "status": 200,
+   "body": "458d4dfeae1742c5.body",
+   "bytes": 9616
+  }
+ }
+}
