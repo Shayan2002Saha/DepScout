@@ -41,6 +41,7 @@ from pydantic import Field
 
 from depscout_core.analysis.static_scan import ScanReport, ScanRisk, finding_code
 from depscout_core.analysis.typosquat import TyposquatReport
+from depscout_core.assessment.compact import AdvisoryList, ReleaseHistory
 from depscout_core.models import (
     MAX_TEXT_LENGTH,
     CheckResult,
@@ -52,9 +53,8 @@ from depscout_core.models import (
     StrictModel,
 )
 from depscout_core.registry.diff import DiffReport, OldSources, comparable_path
-from depscout_core.registry.metadata import PackageMetadata, VersionList
+from depscout_core.registry.metadata import PackageMetadata
 from depscout_core.registry.provenance import DEVIATION_CODES, ProvenanceReport
-from depscout_core.vuln.osv import OsvReport
 
 RULES_VERSION = "2"
 ESSENTIAL_CHECKS = ("osv_lookup", "diff_versions", "static_scan")
@@ -75,12 +75,13 @@ _NO_CODE = "(no code shown)"  # what static_scan stores when GuardDog quotes no 
 
 
 class AssessmentChecks(StrictModel):
-    """Every check's full result, in the order they are weighed."""
+    """Every check's result, in the order they are weighed. The release list and advisories are
+    in compact form (``assessment.compact``); everything else is in full."""
 
     metadata: CheckResult[PackageMetadata]
-    versions: CheckResult[VersionList]
+    versions: CheckResult[ReleaseHistory]
     typosquat: CheckResult[TyposquatReport]
-    osv: CheckResult[OsvReport]
+    osv: CheckResult[AdvisoryList]
     provenance: CheckResult[ProvenanceReport]
     diff: CheckResult[DiffReport]
     static_scan: CheckResult[ScanReport]
@@ -149,6 +150,8 @@ def decide(checks: AssessmentChecks, sources: OldSources | None = None) -> Decis
     effects: list[Outcome | None] = []
     not_found_seen: set[str] = set()
 
+    first: dict[tuple[str, str], int] = {}  # (rule, finding) -> its reason's index
+    more: dict[int, int] = {}  # reason index -> further findings of the same kind
     for item in weighed:
         ref = f"{item.check}: {item.code}"
         rule = _finding_rule(item)
@@ -162,7 +165,16 @@ def decide(checks: AssessmentChecks, sources: OldSources | None = None) -> Decis
                 _attach(reasons, name, item.title, ref)
                 continue
             not_found_seen.add(item.title)
+        elif (name, ref) in first:  # e.g. one release with 60 known vulnerabilities: one reason
+            index = first[(name, ref)]
+            more[index] = more.get(index, 0) + 1
+            continue
+        first[(name, ref)] = len(reasons)
         reasons.append(Reason(rule=name, outcome=outcome, explanation=explanation, findings=(ref,)))
+    for index, count in more.items():
+        reason = reasons[index]
+        explanation = f"{reason.explanation} (and {count} more like it)"
+        reasons[index] = reason.model_copy(update={"explanation": explanation[:MAX_TEXT_LENGTH]})
 
     suspicious = [f"{item.check}: {item.code}" for item in weighed if _is_suspicious_change(item)]
     deviations = [

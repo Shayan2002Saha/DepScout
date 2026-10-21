@@ -19,11 +19,13 @@ from depscout_core.assessment.assess import (
     Checkers,
     assess_package,
 )
+from depscout_core.assessment.compact import compact_advisories, compact_versions
 from depscout_core.github import GitHubClient
 from depscout_core.jobs import InMemoryJobRunner, JobState
-from depscout_core.models import CheckStatus, Outcome
+from depscout_core.models import CheckResult, CheckStatus, Outcome, Severity, UntrustedContent
+from depscout_core.registry.metadata import ReleaseFile, VersionInfo, VersionList
 from depscout_core.registry.pypi import PyPIClient
-from depscout_core.vuln.osv import QUERY_URL, OsvClient
+from depscout_core.vuln.osv import QUERY_URL, Advisory, AffectedRange, OsvClient, OsvReport
 
 pytestmark = pytest.mark.anyio
 
@@ -216,3 +218,73 @@ async def test_assessment_runs_as_a_job(tmp_path: Path) -> None:
     outcome = await runner.result(job.job_id)
     assert outcome.result is not None
     assert outcome.result["outcome"]["outcome"] == "no_blocking_findings"
+
+
+# --- Report size ----------------------------------------------------------------------------
+
+
+def test_a_pillow_sized_history_gives_a_compact_report() -> None:
+    # pillow publishes about 75 files per release, and an old pillow has 60 advisories.
+    now = datetime(2026, 10, 21, tzinfo=UTC)
+    files = tuple(
+        ReleaseFile(
+            filename=f"pillow-1.0-cp3{i}-manylinux_x86_64.whl",
+            package_type="bdist_wheel",
+            size=1_000_000,
+            sha256="a" * 64,
+            uploaded_at=now,
+            url=f"https://files.pythonhosted.org/packages/{'ab' * 30}/pillow-{i}.whl",
+            yanked=False,
+        )
+        for i in range(75)
+    )
+    history = VersionList(
+        name="pillow",
+        total_versions=120,
+        versions=tuple(
+            VersionInfo(
+                version=f"1.{n}", uploaded_at=now, yanked=False, yanked_reason=None, files=files
+            )
+            for n in range(20)
+        ),
+        truncated=True,
+    )
+    advisories = tuple(
+        Advisory(
+            id=f"GHSA-{n:04d}",
+            aliases=(f"CVE-2016-{n:04d}",),
+            kind="vulnerability",
+            severity=Severity.HIGH,
+            severity_source="GitHub advisory rating: HIGH",
+            summary=UntrustedContent.wrap("Buffer overflow in an image decoder", source="osv"),
+            details=UntrustedContent.wrap("x" * 1000, source="osv", max_chars=1000),
+            affected_ranges=(AffectedRange(introduced="0", fixed="3.1.1"),),
+            fixed_versions=("3.1.1",),
+            references=tuple(f"https://example.test/ref/{n}/{r}" for r in range(10)),
+            published=now,
+            url=f"https://osv.dev/vulnerability/GHSA-{n:04d}",
+        )
+        for n in range(60)
+    )
+    full_versions = CheckResult(check="list_versions", status=CheckStatus.COMPLETED, data=history)
+    full_osv = CheckResult(
+        check="osv_lookup",
+        status=CheckStatus.COMPLETED,
+        data=OsvReport(name="pillow", version="1.19", advisories=advisories, malicious=False),
+    )
+    before = len(full_versions.model_dump_json()) + len(full_osv.model_dump_json())
+
+    versions, osv = compact_versions(full_versions), compact_advisories(full_osv)
+    after = len(versions.model_dump_json()) + len(osv.model_dump_json())
+
+    assert before > 500_000 and after < 30_000
+    assert versions.data is not None and versions.data.versions[0].files == 75
+    assert osv.data is not None and len(osv.data.advisories) == 60
+    assert osv.data.advisories[0].fixed_versions == ("3.1.1",)  # what to upgrade to stays
+
+
+def test_compacting_keeps_status_reason_findings_and_evidence() -> None:
+    failed: CheckResult[OsvReport] = CheckResult(
+        check="osv_lookup", status=CheckStatus.FAILED, reason="OSV timed out"
+    )
+    assert compact_advisories(failed).model_dump() == failed.model_dump()

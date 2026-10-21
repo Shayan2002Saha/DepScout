@@ -16,6 +16,7 @@ from pydantic import Field
 from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.analysis.static_scan import ScanRequest, static_scan
 from depscout_core.analysis.typosquat import PopularProjects, TyposquatRequest, typosquat_check
+from depscout_core.assessment.compact import compact_advisories, compact_versions
 from depscout_core.assessment.rules import (
     RULES_VERSION,
     AssessmentChecks,
@@ -121,7 +122,7 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
         typosquat_result, versions_result = await asyncio.gather(typosquat, versions)
         checks = AssessmentChecks(
             metadata=metadata,
-            versions=versions_result,
+            versions=compact_versions(versions_result),
             typosquat=typosquat_result,
             osv=_skipped("osv_lookup", reason),
             provenance=_skipped("check_provenance", reason),
@@ -165,9 +166,9 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
         )
         checks = AssessmentChecks(
             metadata=metadata,
-            versions=versions_result,
+            versions=compact_versions(versions_result),
             typosquat=typosquat_result,
-            osv=osv_result,
+            osv=compact_advisories(osv_result),
             provenance=provenance_result,
             diff=diff_result,
             static_scan=scan_result,

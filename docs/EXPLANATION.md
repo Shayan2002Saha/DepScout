@@ -1131,9 +1131,25 @@ changes every release (pillow's `Image.py`) would have looked suspicious forever
 **What the report contains:** the package and version assessed, the release it was compared with,
 the outcome with a short rationale, the rules that matched (strictest first, each naming the
 findings it rests on), notes, every finding with how it was weighed (its reported and weighed
-confidence, whether the matched code is new, and what it did to the outcome), every check's full
+confidence, whether the matched code is new, and what it did to the outcome), every check's
 result and evidence, and `rules_version`, so a result can always be traced to the rules that
 produced it.
+
+**Kept small enough for a model to read.** A report goes into an AI model's context, so it can't be
+arbitrarily large. Two parts used to dominate: the release list (pillow publishes about 75 files
+per release, each with a digest and link) and the full text of every advisory (an old pillow
+release has more than 60). For pillow 2.2.1 that made an 806 KB report. The rules use neither, so
+the report now carries a compact form of both: each release with its upload time, yank status and
+number of files; each advisory with its ID, aliases, severity, the releases that fix it, its date
+and link (its summary is already quoted by its finding). The full detail is one call away:
+`list_versions` (a release's files, digests and links) and `osv_lookup` (each advisory's full
+description, affected ranges and references) return it unchanged, and `assess_package`'s
+description tells the model so. A follow-up call asks PyPI or OSV again, so it shows their answer
+at that moment (cached for 5 and 10 minutes); each check's evidence records when its data was
+retrieved. Findings of the same kind from the same rule also share one reason ("Critical: GHSA-…:
+known vulnerability affecting pillow 2.2.1 (and 10 more like it)") instead of one reason each;
+every finding is still listed and counted. Pillow 2.2.1's report is now 86 KB, and a recent
+release of requests or flask about 15 KB, with every outcome unchanged.
 
 **Measured on real packages** (2026-10-21): of the 40 most-downloaded PyPI packages, 38 came out
 `no_blocking_findings` and 2 `adopt_with_caution`. Both were provenance false alarms: pluggy

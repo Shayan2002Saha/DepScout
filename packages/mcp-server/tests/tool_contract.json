@@ -2,16 +2,45 @@
  "job_results": {
   "assess_package": {
    "$defs": {
-    "Advisory": {
+    "AdvisoryList": {
      "additionalProperties": false,
+     "description": "OSV's advisories without their long descriptions (see ``osv_lookup`` for them).",
      "properties": {
-      "affected_ranges": {
+      "advisories": {
+       "description": "Advisories affecting this version. Empty means none known.",
        "items": {
-        "$ref": "#/$defs/AffectedRange"
+        "$ref": "#/$defs/AdvisorySummary"
        },
-       "title": "Affected Ranges",
+       "title": "Advisories",
        "type": "array"
       },
+      "malicious": {
+       "description": "True if any advisory reports malicious code.",
+       "title": "Malicious",
+       "type": "boolean"
+      },
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "version": {
+       "title": "Version",
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "version",
+      "advisories",
+      "malicious"
+     ],
+     "title": "AdvisoryList",
+     "type": "object"
+    },
+    "AdvisorySummary": {
+     "additionalProperties": false,
+     "description": "One advisory, without its text: each advisory's finding quotes its summary.",
+     "properties": {
       "aliases": {
        "items": {
         "type": "string"
@@ -19,17 +48,8 @@
        "title": "Aliases",
        "type": "array"
       },
-      "details": {
-       "anyOf": [
-        {
-         "$ref": "#/$defs/UntrustedContent"
-        },
-        {
-         "type": "null"
-        }
-       ]
-      },
       "fixed_versions": {
+       "description": "Releases that fix it: what to upgrade to.",
        "items": {
         "type": "string"
        },
@@ -61,30 +81,8 @@
        ],
        "title": "Published"
       },
-      "references": {
-       "items": {
-        "type": "string"
-       },
-       "title": "References",
-       "type": "array"
-      },
       "severity": {
        "$ref": "#/$defs/Severity"
-      },
-      "severity_source": {
-       "maxLength": 200,
-       "title": "Severity Source",
-       "type": "string"
-      },
-      "summary": {
-       "anyOf": [
-        {
-         "$ref": "#/$defs/UntrustedContent"
-        },
-        {
-         "type": "null"
-        }
-       ]
       },
       "url": {
        "maxLength": 2048,
@@ -97,63 +95,11 @@
       "aliases",
       "kind",
       "severity",
-      "severity_source",
-      "summary",
-      "details",
-      "affected_ranges",
       "fixed_versions",
-      "references",
       "published",
       "url"
      ],
-     "title": "Advisory",
-     "type": "object"
-    },
-    "AffectedRange": {
-     "additionalProperties": false,
-     "description": "One affected range: from ``introduced`` up to (not including) ``fixed``.",
-     "properties": {
-      "fixed": {
-       "anyOf": [
-        {
-         "maxLength": 100,
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Fixed"
-      },
-      "introduced": {
-       "anyOf": [
-        {
-         "maxLength": 100,
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Introduced"
-      },
-      "last_affected": {
-       "anyOf": [
-        {
-         "maxLength": 100,
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Last Affected"
-      }
-     },
-     "title": "AffectedRange",
+     "title": "AdvisorySummary",
      "type": "object"
     },
     "ArtifactInfo": {
@@ -208,7 +154,7 @@
     },
     "AssessmentChecks": {
      "additionalProperties": false,
-     "description": "Every check's full result, in the order they are weighed.",
+     "description": "Every check's result, in the order they are weighed. The release list and advisories are\nin compact form (``assessment.compact``); everything else is in full.",
      "properties": {
       "diff": {
        "$ref": "#/$defs/CheckResult_DiffReport_"
@@ -217,7 +163,7 @@
        "$ref": "#/$defs/CheckResult_PackageMetadata_"
       },
       "osv": {
-       "$ref": "#/$defs/CheckResult_OsvReport_"
+       "$ref": "#/$defs/CheckResult_AdvisoryList_"
       },
       "provenance": {
        "$ref": "#/$defs/CheckResult_ProvenanceReport_"
@@ -229,7 +175,7 @@
        "$ref": "#/$defs/CheckResult_TyposquatReport_"
       },
       "versions": {
-       "$ref": "#/$defs/CheckResult_VersionList_"
+       "$ref": "#/$defs/CheckResult_ReleaseHistory_"
       }
      },
      "required": [
@@ -263,6 +209,67 @@
       "rationale"
      ],
      "title": "AssessmentOutcome",
+     "type": "object"
+    },
+    "CheckResult_AdvisoryList_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AdvisoryList"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[AdvisoryList]",
      "type": "object"
     },
     "CheckResult_DiffReport_": {
@@ -324,67 +331,6 @@
       "status"
      ],
      "title": "CheckResult[DiffReport]",
-     "type": "object"
-    },
-    "CheckResult_OsvReport_": {
-     "additionalProperties": false,
-     "properties": {
-      "check": {
-       "maxLength": 100,
-       "pattern": "^[a-z0-9_]+$",
-       "title": "Check",
-       "type": "string"
-      },
-      "data": {
-       "anyOf": [
-        {
-         "$ref": "#/$defs/OsvReport"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null
-      },
-      "evidence": {
-       "default": [],
-       "items": {
-        "$ref": "#/$defs/Evidence"
-       },
-       "title": "Evidence",
-       "type": "array"
-      },
-      "findings": {
-       "default": [],
-       "items": {
-        "$ref": "#/$defs/Finding"
-       },
-       "title": "Findings",
-       "type": "array"
-      },
-      "reason": {
-       "anyOf": [
-        {
-         "maxLength": 1000,
-         "minLength": 1,
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Reason"
-      },
-      "status": {
-       "$ref": "#/$defs/CheckStatus"
-      }
-     },
-     "required": [
-      "check",
-      "status"
-     ],
-     "title": "CheckResult[OsvReport]",
      "type": "object"
     },
     "CheckResult_PackageMetadata_": {
@@ -509,6 +455,67 @@
      "title": "CheckResult[ProvenanceReport]",
      "type": "object"
     },
+    "CheckResult_ReleaseHistory_": {
+     "additionalProperties": false,
+     "properties": {
+      "check": {
+       "maxLength": 100,
+       "pattern": "^[a-z0-9_]+$",
+       "title": "Check",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReleaseHistory"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "evidence": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Evidence"
+       },
+       "title": "Evidence",
+       "type": "array"
+      },
+      "findings": {
+       "default": [],
+       "items": {
+        "$ref": "#/$defs/Finding"
+       },
+       "title": "Findings",
+       "type": "array"
+      },
+      "reason": {
+       "anyOf": [
+        {
+         "maxLength": 1000,
+         "minLength": 1,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reason"
+      },
+      "status": {
+       "$ref": "#/$defs/CheckStatus"
+      }
+     },
+     "required": [
+      "check",
+      "status"
+     ],
+     "title": "CheckResult[ReleaseHistory]",
+     "type": "object"
+    },
     "CheckResult_ScanReport_": {
      "additionalProperties": false,
      "properties": {
@@ -629,67 +636,6 @@
       "status"
      ],
      "title": "CheckResult[TyposquatReport]",
-     "type": "object"
-    },
-    "CheckResult_VersionList_": {
-     "additionalProperties": false,
-     "properties": {
-      "check": {
-       "maxLength": 100,
-       "pattern": "^[a-z0-9_]+$",
-       "title": "Check",
-       "type": "string"
-      },
-      "data": {
-       "anyOf": [
-        {
-         "$ref": "#/$defs/VersionList"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null
-      },
-      "evidence": {
-       "default": [],
-       "items": {
-        "$ref": "#/$defs/Evidence"
-       },
-       "title": "Evidence",
-       "type": "array"
-      },
-      "findings": {
-       "default": [],
-       "items": {
-        "$ref": "#/$defs/Finding"
-       },
-       "title": "Findings",
-       "type": "array"
-      },
-      "reason": {
-       "anyOf": [
-        {
-         "maxLength": 1000,
-         "minLength": 1,
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Reason"
-      },
-      "status": {
-       "$ref": "#/$defs/CheckStatus"
-      }
-     },
-     "required": [
-      "check",
-      "status"
-     ],
-     "title": "CheckResult[VersionList]",
      "type": "object"
     },
     "CheckStatus": {
@@ -930,40 +876,6 @@
       "evidence"
      ],
      "title": "Finding",
-     "type": "object"
-    },
-    "OsvReport": {
-     "additionalProperties": false,
-     "properties": {
-      "advisories": {
-       "description": "Advisories affecting this version, aliases merged. Empty means none known.",
-       "items": {
-        "$ref": "#/$defs/Advisory"
-       },
-       "title": "Advisories",
-       "type": "array"
-      },
-      "malicious": {
-       "description": "True if any advisory reports malicious code.",
-       "title": "Malicious",
-       "type": "boolean"
-      },
-      "name": {
-       "title": "Name",
-       "type": "string"
-      },
-      "version": {
-       "title": "Version",
-       "type": "string"
-      }
-     },
-     "required": [
-      "name",
-      "version",
-      "advisories",
-      "malicious"
-     ],
-     "title": "OsvReport",
      "type": "object"
     },
     "Outcome": {
@@ -1258,54 +1170,91 @@
      "title": "Reason",
      "type": "object"
     },
-    "ReleaseFile": {
+    "ReleaseHistory": {
+     "additionalProperties": false,
+     "description": "The release list without its files (see ``list_versions`` for them).",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "total_versions": {
+       "minimum": 0,
+       "title": "Total Versions",
+       "type": "integer"
+      },
+      "truncated": {
+       "description": "True if older releases were left out.",
+       "title": "Truncated",
+       "type": "boolean"
+      },
+      "versions": {
+       "description": "The most recent releases, oldest first.",
+       "items": {
+        "$ref": "#/$defs/ReleaseSummary"
+       },
+       "title": "Versions",
+       "type": "array"
+      }
+     },
+     "required": [
+      "name",
+      "total_versions",
+      "versions",
+      "truncated"
+     ],
+     "title": "ReleaseHistory",
+     "type": "object"
+    },
+    "ReleaseSummary": {
      "additionalProperties": false,
      "properties": {
-      "filename": {
-       "maxLength": 255,
-       "title": "Filename",
-       "type": "string"
-      },
-      "package_type": {
-       "maxLength": 50,
-       "title": "Package Type",
-       "type": "string"
-      },
-      "sha256": {
-       "pattern": "^[0-9a-f]{64}$",
-       "title": "Sha256",
-       "type": "string"
-      },
-      "size": {
+      "files": {
+       "description": "Number of files (wheels and sdists) in the release.",
        "minimum": 0,
-       "title": "Size",
+       "title": "Files",
        "type": "integer"
       },
       "uploaded_at": {
-       "format": "date-time",
-       "title": "Uploaded At",
-       "type": "string"
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Uploaded At"
       },
-      "url": {
-       "maxLength": 2048,
-       "title": "Url",
+      "version": {
+       "maxLength": 100,
+       "title": "Version",
        "type": "string"
       },
       "yanked": {
        "title": "Yanked",
        "type": "boolean"
+      },
+      "yanked_reason": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/UntrustedContent"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
-      "filename",
-      "package_type",
-      "size",
-      "sha256",
+      "version",
       "uploaded_at",
-      "url",
-      "yanked"
+      "yanked",
+      "yanked_reason",
+      "files"
      ],
-     "title": "ReleaseFile",
+     "title": "ReleaseSummary",
      "type": "object"
     },
     "ScanReport": {
@@ -1638,94 +1587,6 @@
       "original_length"
      ],
      "title": "UntrustedContent",
-     "type": "object"
-    },
-    "VersionInfo": {
-     "additionalProperties": false,
-     "properties": {
-      "files": {
-       "items": {
-        "$ref": "#/$defs/ReleaseFile"
-       },
-       "title": "Files",
-       "type": "array"
-      },
-      "uploaded_at": {
-       "anyOf": [
-        {
-         "format": "date-time",
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "description": "Earliest upload time of the version's files; None if it has no files.",
-       "title": "Uploaded At"
-      },
-      "version": {
-       "maxLength": 100,
-       "title": "Version",
-       "type": "string"
-      },
-      "yanked": {
-       "title": "Yanked",
-       "type": "boolean"
-      },
-      "yanked_reason": {
-       "anyOf": [
-        {
-         "$ref": "#/$defs/UntrustedContent"
-        },
-        {
-         "type": "null"
-        }
-       ]
-      }
-     },
-     "required": [
-      "version",
-      "uploaded_at",
-      "yanked",
-      "yanked_reason",
-      "files"
-     ],
-     "title": "VersionInfo",
-     "type": "object"
-    },
-    "VersionList": {
-     "additionalProperties": false,
-     "properties": {
-      "name": {
-       "title": "Name",
-       "type": "string"
-      },
-      "total_versions": {
-       "minimum": 0,
-       "title": "Total Versions",
-       "type": "integer"
-      },
-      "truncated": {
-       "description": "True if older versions were left out by the limit.",
-       "title": "Truncated",
-       "type": "boolean"
-      },
-      "versions": {
-       "description": "The most recent versions, oldest first. Versions without files sort first.",
-       "items": {
-        "$ref": "#/$defs/VersionInfo"
-       },
-       "title": "Versions",
-       "type": "array"
-      }
-     },
-     "required": [
-      "name",
-      "total_versions",
-      "versions",
-      "truncated"
-     ],
-     "title": "VersionList",
      "type": "object"
     },
     "VersionProvenance": {
@@ -2855,7 +2716,7 @@
     "open_world_hint": true,
     "read_only_hint": true
    },
-   "description": "The full assessment of one release: runs every check and applies fixed rules (no AI) to give an outcome: avoid, needs_review (an essential check could not finish), adopt_with_caution, or no_blocking_findings (not a safety guarantee). The report lists the rules that matched, every finding with its evidence and how it was weighed, and each check's full result. Use this first. Slow: returns a job at once. Poll get_job_status with its job_id until the state is succeeded or failed, then call get_job_result.",
+   "description": "The full assessment of one release: runs every check and applies fixed rules (no AI) to give an outcome: avoid, needs_review (an essential check could not finish), adopt_with_caution, or no_blocking_findings (not a safety guarantee). The report lists the rules that matched, every finding with its evidence and how it was weighed, and each check's result. The report summarizes releases and advisories; for a release's files call list_versions, and for an advisory's full text call osv_lookup. Use this first. Slow: returns a job at once. Poll get_job_status with its job_id until the state is succeeded or failed, then call get_job_result.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {
