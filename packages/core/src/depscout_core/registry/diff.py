@@ -42,7 +42,7 @@ from depscout_core.models import (
     Severity,
     StrictModel,
     UntrustedContent,
-    normalize_version,
+    version_key,
 )
 from depscout_core.registry.artifacts import (
     ArtifactInfo,
@@ -173,12 +173,12 @@ async def diff_versions(
         return unexpected_format_check(CHECK, "PyPI")
 
     # Which two releases?
-    by_version = {_normalized(v.version): v for v in history if v.files}
-    to_info = by_version.get(request.to_version)
+    by_version = {version_key(v.version): v for v in history if v.files}
+    to_info = by_version.get(version_key(request.to_version))
     if to_info is None:
         return version_not_found_result(CHECK, name, request.to_version, document.url)
     if request.from_version is not None:
-        from_info = by_version.get(request.from_version)
+        from_info = by_version.get(version_key(request.from_version))
         if from_info is None:
             return version_not_found_result(CHECK, name, request.from_version, document.url)
     else:
@@ -385,16 +385,23 @@ def _manifest(contents: ArchiveContents, wheel: bool) -> dict[str, Member]:
     strip_root = not wheel and len(roots) == 1 and all("/" in m.path for m in members)
     manifest: dict[str, Member] = {}
     for member in members:
-        parts = member.path.split("/")
-        if strip_root:
-            parts = parts[1:]
-        elif wheel and parts:
-            if _DIST_INFO.match(parts[0]):
-                parts[0] = "{dist-info}"
-            elif _WHEEL_DATA.match(parts[0]):
-                parts[0] = "{data}"
-        manifest.setdefault("/".join(parts), member)
+        path = comparable_path(member.path, wheel=wheel) if wheel or strip_root else member.path
+        manifest.setdefault(path, member)
     return manifest
+
+
+def comparable_path(path: str, *, wheel: bool) -> str:
+    """A file's path without the version in it, as ``diff_versions`` reports it: a wheel's
+    ``.dist-info`` and ``.data`` folders get placeholders, an sdist loses its top folder."""
+    parts = path.split("/")
+    if wheel:
+        if _DIST_INFO.match(parts[0]):
+            parts[0] = "{dist-info}"
+        elif _WHEEL_DATA.match(parts[0]):
+            parts[0] = "{data}"
+    elif len(parts) > 1:
+        parts = parts[1:]
+    return "/".join(parts)
 
 
 def _site_packages_path(path: str) -> str | None:
@@ -626,10 +633,3 @@ def _text(member: Member | None) -> str | None:
 def _clean(path: str) -> str:
     # Paths are chosen by the package author: drop control and formatting characters, cap length.
     return UntrustedContent.wrap(path, source="path", max_chars=PATH_CHARS).text
-
-
-def _normalized(version: str) -> str | None:
-    try:
-        return normalize_version(version)
-    except ValueError:
-        return None

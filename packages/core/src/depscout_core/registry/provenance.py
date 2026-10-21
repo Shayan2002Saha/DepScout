@@ -31,6 +31,7 @@ from depscout_core.models import (
     Severity,
     StrictModel,
     normalize_version,
+    version_key,
 )
 from depscout_core.registry.metadata import (
     RawProject,
@@ -144,7 +145,8 @@ async def check_provenance(
     evidence.append(document_evidence(document, f"PyPI release history for {name}"))
 
     position = next(
-        (i for i, info in enumerate(history) if _normalized(info.version) == version), None
+        (i for i, info in enumerate(history) if version_key(info.version) == version_key(version)),
+        None,
     )
     if position is None or not history[position].files:
         return version_not_found_result(CHECK, name, version, evidence[0].source)
@@ -185,7 +187,7 @@ async def check_provenance(
     tags_complete = False
     if tag_repo is not None:
         owner, repo = tag_repo.split("/", 1)
-        wanted = {version} | {_normalized(v.version) for v in previous_infos} - {None}
+        wanted = {version_key(version)} | {version_key(v.version) for v in previous_infos} - {None}
         try:
             listing = await github.list_tags(
                 owner, repo, enough=lambda names: wanted <= set(_tag_versions(names))
@@ -205,7 +207,7 @@ async def check_provenance(
             problems.append(f"GitHub tags unavailable: {error.reason}")
 
     def signals(info: VersionInfo, publisher: Publisher | None = None) -> VersionProvenance:
-        key = _normalized(info.version)
+        key = version_key(info.version)
         tag = tags.get(key) if tags is not None and key is not None else None
         tagged = None if tags is None else (True if tag else (False if tags_complete else None))
         return VersionProvenance(
@@ -277,11 +279,20 @@ def _findings(
         and previous_publisher
         and _publisher_key(target.publisher) != _publisher_key(previous_publisher)
     ):
+        same_repository = (
+            _publisher_key(target.publisher)[0] == _publisher_key(previous_publisher)[0]
+        )
         add(
             "provenance.publisher_changed",
-            f"{target.version} was published by a different repository or workflow than before",
+            (
+                f"{target.version} was published by a different workflow in the same repository"
+                if same_repository
+                else f"{target.version} was published by a different repository than before"
+            ),
             Severity.HIGH,
-            Confidence.MEDIUM,  # workflows do get renamed legitimately
+            # Renaming a workflow file is routine (pluggy: main.yml -> deploy.yml); only someone
+            # with write access to the repository can do it, so on its own it says little.
+            Confidence.LOW if same_repository else Confidence.MEDIUM,
         )
 
     known_tagged = [p.tagged for p in previous if p.tagged is not None]
@@ -299,11 +310,18 @@ def _findings(
 
     claimed_repo = _github_repo_from_url(claimed)
     if claimed_repo and attested_repo and claimed_repo.lower() != attested_repo.lower():
+        same_owner = claimed_repo.split("/")[0].lower() == attested_repo.split("/")[0].lower()
         add(
             "provenance.repository_mismatch",
-            "The repository the package links to is not the one that published it",
+            (
+                "The package is published from another repository of the same GitHub owner"
+                if same_owner
+                else "The repository the package links to is not the one that published it"
+            ),
             Severity.MEDIUM,
-            Confidence.MEDIUM,
+            # Projects publish from a separate release repository of their own (numpy:
+            # numpy/numpy-release), so a mismatch within one owner is weak evidence.
+            Confidence.LOW if same_owner else Confidence.MEDIUM,
         )
     return found
 
@@ -424,6 +442,7 @@ def _tag_versions(names: Sequence[str]) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for name in names:
         version = tag_version(name)
-        if version is not None and version not in mapping:
-            mapping[version] = name
+        key = version_key(version) if version is not None else None
+        if key is not None and key not in mapping:
+            mapping[key] = name
     return mapping

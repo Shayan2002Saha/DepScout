@@ -9,6 +9,7 @@ import unicodedata
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
+from packaging.utils import canonicalize_version
 from packaging.version import InvalidVersion, Version
 from pydantic import (
     AfterValidator,
@@ -64,6 +65,18 @@ def normalize_version(version: str) -> str:
         return str(Version(version))
     except InvalidVersion as exc:
         raise ValueError(f"not a valid PEP 440 version: {version!r}") from exc
+
+
+def version_key(version: str) -> str | None:
+    """A key under which equal versions match, or None if ``version`` is not valid.
+
+    PEP 440 treats ``3.2`` and ``3.2.0`` as the same version, but PyPI lists only the spelling
+    the project uploaded, so versions must be compared by this key, not as strings.
+    """
+    try:
+        return canonicalize_version(Version(version))
+    except InvalidVersion:
+        return None
 
 
 PackageName = Annotated[str, AfterValidator(normalize_name)]
