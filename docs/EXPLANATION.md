@@ -20,6 +20,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    1. [Server wiring and transports](#51-server-wiring-and-transports)
    2. [Long-running tools and `JobRunner`](#52-long-running-tools-and-jobrunner)
    3. [Looking ahead: jobs on Redis (Phase 2)](#53-looking-ahead-jobs-on-redis-phase-2)
+   4. [Looking ahead: the app backend and durable agent runs (Phase 3)](#54-looking-ahead-the-app-backend-and-durable-agent-runs-phase-3)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1448,6 +1449,383 @@ The likely Phase 2 design is A, perhaps with B added later for clients that supp
 same Docket and Redis underneath. This describes Docket's design as understood in October 2026;
 its exact API, and how the pinned FastMCP version wires it, are to be checked when Phase 2 starts,
 as FastMCP was before ADR-0002.
+
+#### Where the worker code lives
+
+Workers are not part of the MCP server's code. PLAN.md's layout already has a place for them:
+
+```
+packages/
+  core/          # the check functions (assess_package, diff_versions, ...): shared by everyone
+  mcp-server/    # the FastMCP layer: answers clients, submits jobs, never runs slow checks
+apps/
+  workers/       # "pipeline workers and tool workers entry points"
+```
+
+- The check functions stay in `packages/core`, which knows nothing about MCP or jobs.
+- The table of slow tasks (`TASKS` above) also goes in core, for example `depscout_core/jobs/tasks.py`,
+  because both sides import it: the server to submit a job by name and validate its arguments, the
+  worker to find the function and run it.
+- The MCP server only submits: its `assess_package` tool validates the arguments, writes
+  `{task, args}` to Redis through its job runner, and returns the job ID.
+- The worker is its own small program, for example `apps/workers/tool_worker.py`, started as
+  `uv run depscout-worker`, normally in its own container. It imports core and the task table,
+  connects to Redis, sets up its own clients (PyPI, OSV, GitHub, GuardDog) and runs the loop. With
+  Docket, the loop itself is Docket's worker.
+
+So it's the same code installed in two kinds of process, started separately. That is what lets the
+system scale "by adding workers rather than rewriting code" (PLAN.md). Locally, over stdio, nothing
+changes: no Redis and no worker process; the in-memory runner runs jobs inside the server.
+
+#### Libraries for workers, and embedded or separate workers
+
+Running jobs from a Redis queue is a well-served problem in Python:
+
+| Library | Style | Notes |
+| --- | --- | --- |
+| Celery | Classic, mostly synchronous | The oldest and biggest; many brokers; heavy for a small project |
+| RQ | Simple, synchronous | Redis only; easy, but blocks per job |
+| Dramatiq, Huey | Synchronous, lighter than Celery | Redis or RabbitMQ |
+| arq, SAQ, Taskiq | asyncio | Fit async code like DepScout's checks |
+| Docket | asyncio, on Redis Streams | What FastMCP uses for its background tasks |
+| Temporal | Durable workflows | Not Redis-based; needs its own server cluster; far more than needed |
+
+Docket is the natural choice for DepScout: it is asyncio like our checks, and because FastMCP builds
+on it, options A and B above would share one queue and one set of workers.
+
+A worker doesn't have to be a separate program: it can run inside the server process as a
+background task that takes jobs from Redis while the server answers clients (an *embedded*
+worker). The trade-off:
+
+| | Embedded (inside the server) | Separate worker processes |
+| --- | --- | --- |
+| Setup | Nothing extra to run | A second program to run and deploy |
+| Scaling | Each server copy is also a worker: they scale together | Add workers without adding servers, or the reverse |
+| Isolation | A burst of slow scans uses the CPU and memory that answers quick lookups | Heavy work can't slow the server down |
+| Crashes | A worker crash (GuardDog using too much memory) can take the server with it | Only the worker restarts |
+| Good for | Local use, development, small teams | Production at any real load |
+
+The isolation row matters for DepScout: workers download and unpack hostile archives and run
+GuardDog on them, which belongs away from the server holding logins and job records (a Phase 2
+blocker in the feasibility report). So: embedded locally, separate workers in production.
+
+**How FastMCP's native tasks run workers** (option B; from FastMCP's documentation for the 4.1
+line, October 2026, to be checked against the version we pin). Every server with task-enabled tools
+starts an embedded worker automatically, so no separate program is needed. More workers are
+separate processes started from the same server file, which they load to get the tool functions:
+`python -m fastmcp_tasks.worker_cli worker server.py`. `FASTMCP_DOCKET_URL` chooses the backend
+(`memory://` by default, or `redis://host:port/db`), servers and workers sharing
+`FASTMCP_DOCKET_NAME` and that URL share a queue, and `FASTMCP_DOCKET_CONCURRENCY` sets tasks per
+worker (default 10). Extra workers need Redis or Valkey. The documentation lists no setting to turn
+the embedded worker off, so every server copy would also run tasks. With option A (Docket behind
+our own runner) we decide: the server only submits, separate `depscout-worker` processes run the
+jobs, and an embedded worker is used only locally. Another reason A looks like the better main path.
+
+#### What "asyncio-based checks" means
+
+Almost everything a check does is waiting: for PyPI to answer, for a 15 MB file to download, for
+GuardDog to finish. Ordinary (synchronous) Python waits by blocking: `httpx.get(url)` stops the
+whole thread until the answer arrives. asyncio code waits without blocking: functions are
+`async def`, every wait is an `await`, and while one function waits, the *event loop* runs others
+whose answers have arrived. One thread keeps many downloads and lookups in flight.
+
+DepScout's checks are all written this way. `assess_package` starts its checks together and waits
+for all of them:
+
+```python
+results = await asyncio.gather(
+    osv_lookup(checkers.osv, ...),  # waits on OSV
+    check_provenance(checkers.pypi, ...),  # waits on PyPI and GitHub
+    diff_with_sources(checkers.pypi, ...),  # waits on two downloads
+    static_scan(checkers.pypi, ...),  # waits on a download, then on GuardDog
+)
+```
+
+That's why assessing requests takes about 2 seconds rather than the sum of every lookup. HTTP uses
+`httpx`'s async client with one shared connection pool; GuardDog is started as an awaited
+subprocess; CPU-heavy work (reading archives, comparing names) is handed to a thread with
+`asyncio.to_thread` so it can't freeze the loop. FastMCP is asyncio too, which is how it answers
+`get_job_status` instantly while an assessment runs.
+
+For a worker library this matters. A synchronous library calls a plain function per job, so each
+job would need `asyncio.run(...)`: a new event loop per job, losing the shared connection pool, and
+one job at a time per worker unless you add threads or processes. An asyncio library (Docket, arq,
+Taskiq) runs each job as one more awaited function inside its event loop, so one worker runs several
+assessments at once, sharing one connection pool, with the checks exactly as written.
+
+#### How a worker gets its jobs: the pull model
+
+The server never contacts a worker, and doesn't know how many there are or where they run:
+
+```
+server ──writes job──► Redis ◄──"give me the next job"── worker 1
+                              ◄──"give me the next job"── worker 2
+                              ◄──"give me the next job"── worker 3
+```
+
+The server only adds jobs to the queue. Each worker keeps asking Redis for the next job; whichever
+asks first gets it, and no two get the same one. Workers join and leave freely: a new worker simply
+starts asking, and the server is never told. "Keeps asking" is not busy polling: a worker makes a
+*blocking read* ("give me the next job; if there is none, keep this request open for a while"), and
+Redis hands over a job the moment one arrives. Pickup is near-instant, and idle workers cost almost
+nothing.
+
+As we understand Docket's design, it builds this on **Redis Streams with consumer groups**:
+submitting a task appends an entry (task name and arguments) to a stream; each worker is a consumer
+reading with a blocking `XREADGROUP`, and Redis delivers each entry to one consumer only; when the
+task finishes, the worker acknowledges it (`XACK`); until then the entry stays on Redis's pending
+list against that worker, so if the worker dies, another worker claims it after a timeout
+(`XAUTOCLAIM`) and runs it again: the lease, built into Redis. Scheduled jobs ("retry in 30
+seconds") wait in a separate sorted list and are moved onto the stream when due.
+
+#### What the `DocketJobRunner` does in the server
+
+The tools only ever call the `JobRunner` interface (`submit`, `status`, `result`). In production the
+server would be given a `DocketJobRunner`: an adapter between those calls and Docket that doesn't
+run jobs itself.
+
+- **`submit`** adds the task to Docket by name, with the request's JSON and our job ID as the key;
+  records what Docket doesn't track (the owner, the task, when, the DepScout version); enforces our
+  limits first (unfinished jobs per user, quotas); and returns our `JobInfo` at once.
+- **`status`** checks the caller owns the job (otherwise "no job with this ID"), reads Docket's
+  record of the execution and maps it to our states (`queued`, `running`, `succeeded`, `failed`),
+  turning failures into our `JobError` kinds with masked messages so package text can't leak.
+- **`result`** checks ownership and the one-hour expiry, then returns the stored result as our
+  `JobOutcome`, the shape the contract test records.
+
+Why not call Docket from the tools directly: the contract stays fixed (clients get the same answers
+whether the server runs in memory locally or on Docket remotely, and only the runner given at
+startup changes); one module knows about Docket (PLAN.md: every framework "wrapped at its boundary,
+so an upgrade touches one module"); DepScout's own rules (ownership, quotas, job IDs, expiry,
+masking) have a home; and the tools stay testable with the in-memory runner.
+
+**Docket is a library, not a service.** There is no Docket server. Docket is Python code installed
+in both processes: in the server, its client functions turn "add this task" or "what state is this
+job in?" into Redis commands; in the worker, its loop turns into Redis commands too (the blocking
+read, the acknowledgement, the claiming of abandoned jobs). The only service is Redis. So "the
+server only writes to and reads from Redis" and "the server uses a `DocketJobRunner`" are the same
+statement at two levels: the runner holds DepScout's rules, the Docket library knows how to store
+tasks and states in Redis, and Redis stores them. None of these layers ever contacts a worker.
+
+```
+DepScout server process
+┌──────────────────────────────────────────────────────────────┐
+│ tools.py:        get_job_status(job_id)                       │
+│                        │                                      │
+│ DocketJobRunner: check owner → read job state → map to ours   │
+│                        │                                      │
+│ Docket library:  turns that into Redis commands               │
+└────────────────────────┼─────────────────────────────────────┘
+                         │  Redis protocol (network)
+                         ▼
+                       Redis   ◄──── worker processes (Docket library, worker side)
+```
+
+#### Why Docket, and not Redis's own client alone
+
+Redis's official Python client, redis-py (`redis.asyncio`), gives the commands (`XADD`,
+`XREADGROUP`, `XACK`, `XAUTOCLAIM`, `SET … EX`) one at a time; Docket itself uses it underneath. A
+job queue built directly on it would have to handle, and test, all of this:
+
+| Job-system piece | What it involves in Redis |
+| --- | --- |
+| Registering tasks; storing name and arguments | Serialising arguments, a naming scheme, version checks |
+| Consumer group setup | Creating the stream and group once, safely, when several workers start at once |
+| Acknowledge only after success | Never losing a job between "taken" and "done" |
+| Rescuing jobs from crashed workers | Claiming pending entries after a timeout, without two workers rescuing the same one |
+| Retries with back-off and a limit | Counting attempts, delaying the next, failing for good after N |
+| Per-task timeouts | Cancelling a stuck job and recording it as failed |
+| Scheduled and delayed jobs | A sorted set of due times, moved onto the stream atomically (a Lua script), so a job is neither lost nor queued twice |
+| Deduplication | The same job key submitted twice runs once |
+| Job state and results with expiry | What `status` and `result` read |
+| Concurrency within a worker, clean shutdown | At most N at once; on shutdown, finish or hand back current jobs and take no new ones |
+
+That's a few hundred lines whose hard part is the edge cases (two workers racing for a job, a crash
+between finishing and acknowledging, retries piling up), already found and fixed in Docket by its
+users, FastMCP included. So the likely split: **Docket for the job queue**, where a mistake loses
+jobs or runs them twice; **redis-py directly for simple things**: rate-limit counters (a counter
+with an expiry per user per minute) and caching PyPI and OSV answers or release files across server
+copies. Two counterpoints for the Phase 2 ADR: the project's primary goal is learning production
+system design, so writing a small queue on redis-py once, as an exercise, is worthwhile, but not as
+shipped code in a security tool; and Docket is one more dependency to check before adopting it
+(what it pulls in, release age under our two-week rule, maintenance).
+
+### 5.4 Looking ahead: the app backend and durable agent runs (Phase 3)
+
+*Planned, not built.* Written during DS-32 (2026-10-22) from PLAN.md's Phase 3 design.
+
+**The app backend uses the same pattern.** The React app talks to an App API (FastAPI), never to
+Redis. PLAN.md: "A query enters through the App API, which records the job in Postgres and enqueues
+it on Redis. An agent worker picks it up, … and calls MCP tools over HTTP."
+
+```
+React app ──POST /assessments──► App API (FastAPI)
+                                   │ 1. save the job in Postgres (state: queued)
+                                   │ 2. put it on a Redis queue
+◄── 202 Accepted {job_id} ─────────┘ 3. answer at once
+       │
+       │  later: GET /assessments/{job_id}   (or a live stream of updates)
+       ▼
+   shows "queued" → "running: diffing versions…" → the report
+                                   ▲
+            Agent worker ──────────┘ takes the job from Redis, runs the pipeline,
+                                     calls the MCP tools, updates Postgres as it goes
+```
+
+The API never holds a request open while an assessment runs. The browser follows the job by polling
+(TanStack Query re-fetching every few seconds, the simple start) or through a live stream
+(Server-Sent Events or a WebSocket). A browser wouldn't literally freeze while waiting; the reasons
+are on the server: long requests hit proxy and browser timeouts, tie up server resources, and lose
+their work if the API restarts. There are two kinds of worker on separate queues: agent workers run
+the LLM pipeline, tool workers run slow checks for the MCP servers; agent queues are also separated
+per kind of LLM provider, so a slow local model or a burst of scans can't delay everyone (PLAN.md
+plans an ADR on "why two queues").
+
+**Redis and Postgres do different jobs.**
+
+| | Redis | Postgres |
+| --- | --- | --- |
+| Built for | Fast, short-lived data in memory | Durable records on disk |
+| In DepScout | The queue, leases, rate-limit counters, optionally "now running step 3" for the UI | The job record, its checkpoints, the final report |
+| If it restarts | May lose recent data, depending on persistence settings | Keeps every committed write |
+| How long data lives | Minutes to hours | Months: users reopen old reports |
+
+What must not be lost goes to Postgres: it confirms a write only once it is on disk (its write-ahead
+log), whereas Redis saves to disk periodically, can lose the last second or so on a crash, and may
+evict data when short of memory; reports are kept and queried ("my reports for requests"), which is
+a database's job; "step 4 is finished, with these results" must be saved all-or-nothing, which
+transactions guarantee; and the checkpoints are the audit trail of which tool results led to a
+report. A worker may still write *live* progress to Redis for the UI.
+
+**How a killed worker's job continues.** An assessment is a loop of steps (LangGraph nodes):
+
+```
+input guard → [ plan next step → tool-call guard → execute via MCP → sanitize → more steps? ] → report → output guard
+                     ▲                                                             │ yes
+                     └─────────────────────────────────────────────────────────────┘
+```
+
+After each step the worker saves a **checkpoint** in Postgres, keyed by the job ID (PLAN.md:
+`thread_id = job_id`): the question, every decision the model made, every tool result, and where
+in the loop the job is. If the worker is killed:
+
+```
+plan: "call assess_package"            ✓ checkpoint 1 (decision saved)
+execute: assess_package → report      ✓ checkpoint 2 (result saved)
+plan: "call check_provenance on 2.0"   ✓ checkpoint 3 (decision saved)
+execute: check_provenance …            ✗ worker killed
+
+Redis:     the dead worker's lease runs out → the job is free again
+worker B:  takes the job → loads checkpoint 3 from Postgres → runs check_provenance → continues
+```
+
+Redis notices the crash and hands the job on (the lease); Postgres remembers how far it got, so
+worker B repeats none of the saved steps: PLAN.md's Phase 3 test, "a killed worker resumes the job
+with no duplicate tool runs". The step that was running when the worker died does run again, so
+resuming is at least once per step: harmless for DepScout, whose tools only read data; a step that
+changed something (sending an email, charging money) would need an idempotency key. This matters
+more for the agent than for Phase 2's tool jobs: an agent run takes minutes and every step costs an
+LLM call, whereas a tool job is short and read-only, so rerunning it whole after a crash is fine and
+needs only Redis.
+
+**Decisions are made step by step, not planned upfront.** "Plan next step" means "given what I've
+learnt so far, which tool next?", not a plan for the whole job: the model may start with
+`assess_package`, see a provenance deviation, decide to look closer with `check_provenance` on the
+previous release, then decide it has enough evidence. The loop repeats until the model says "no
+more steps" or a step, time or token budget runs out. A checkpoint stores the decisions already made
+and the results already collected, never a plan for the future. If a worker dies while waiting for
+the model's next decision, the new worker asks the model again from the last checkpoint; it may
+choose differently, which is fine, because no tool has run yet. That's why PLAN.md calls the agent
+"an explicit LangGraph graph, not a prebuilt agent loop": the shape of the loop, with its guards in a
+fixed order around every step, is fixed; what happens inside it is the model's choice.
+
+#### How the agent's steps get saved (LangGraph checkpointing)
+
+The state does include the messages: the `HumanMessage` (the question), each `AIMessage` (the
+model's reply, with its `tool_calls`) and each `ToolMessage` (a tool's result, tied to its call by
+`tool_call_id`). But nothing collects and saves them by hand: **LangGraph saves the whole graph
+state itself, once it is given a checkpointer.**
+
+**The state is defined once, and messages are part of it.**
+
+```python
+from typing import Annotated, TypedDict
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
+
+class AssessmentState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]  # Human, AI (with tool_calls), Tool
+    job_id: str
+    rule_floor: str | None  # the assess_package outcome the LLM may not go below
+    steps_used: int  # for the step budget
+```
+
+`add_messages` tells LangGraph to append new messages rather than replace the list. Each node returns
+only what it adds (the `execute` node returns `{"messages": [ToolMessage(...)]}`), and LangGraph
+merges it into the state.
+
+**A checkpointer saves the state after every step, automatically.**
+
+```python
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+async with AsyncPostgresSaver.from_conn_string(DATABASE_URL) as checkpointer:
+    await checkpointer.setup()  # creates LangGraph's own tables, once
+    graph = builder.compile(checkpointer=checkpointer)
+
+    config = {"configurable": {"thread_id": job_id}}  # PLAN.md: thread_id = job_id
+    await graph.ainvoke({"messages": [HumanMessage(question)], "job_id": job_id}, config)
+```
+
+After each step, LangGraph writes a checkpoint for that `thread_id`: a snapshot of the whole state
+(every message, the other fields, which node runs next) and some metadata (the step number, which
+node wrote what), in its own tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`), kept in
+a separate schema. No node says "save this message"; every `AIMessage` and `ToolMessage` is captured
+as part of the state.
+
+**Reading the steps back, resuming, and showing progress.**
+
+```python
+snapshot = await graph.aget_state(config)  # the latest state
+snapshot.values["messages"]  # every Human, AI and Tool message so far
+snapshot.next  # which node runs next, e.g. ("execute",)
+
+async for past in graph.aget_state_history(config):  # every checkpoint, newest first
+    print(past.metadata["step"], past.values["messages"][-1])
+
+await graph.ainvoke(None, config)  # resume a killed worker's job from the last checkpoint
+```
+
+Resuming uses the same key: the new worker calls the graph with the same `thread_id` and no new
+input, and LangGraph carries on from the next node. Live progress for the UI comes from streaming,
+not from Postgres: `graph.astream(..., stream_mode="updates")` yields each node's output as it
+finishes, which the worker can push to Redis for the browser.
+
+**Why PLAN.md also has its own tables** (`job_steps`, `tool_results`, `guard_decisions`, `reports`).
+LangGraph's checkpoints are its internal format (serialised blobs), made for resuming, not for
+queries like "every tool this job ran, and how long each took", for evals, or for the report's
+evidence links. So our nodes write those records deliberately, in a schema we control:
+
+- The `execute` node writes a `job_steps` row (job, step, tool, arguments hash, status, timing) and
+  stores the result in `tool_results`. That row's key `(job_id, step, tool, args_hash)` is also the
+  idempotency key: before calling a tool, `execute` checks whether that exact call already has a
+  stored result and reuses it. That covers the gap checkpoints leave, a tool that finished but whose
+  checkpoint wasn't written yet because the worker died in between.
+- Guard nodes write `guard_decisions`; the last node writes `reports`, with each claim pointing to
+  the `job_steps` it rests on.
+
+| | LangGraph checkpoints | Our tables |
+| --- | --- | --- |
+| Written by | The checkpointer, automatically, after every step | Our nodes, deliberately |
+| Holds | The full state (all messages and fields), serialised | Selected facts: steps, results, guard decisions, reports |
+| Used for | Resuming a job; inspecting its history | The UI, evals, audits, idempotency, report evidence |
+
+`ToolMessage` contents include package text written by attackers, so the `sanitize` node wraps it
+(`untrusted_content`) before it enters the state: what is checkpointed, and what the model reads on
+later steps, is already labelled as data. These are LangGraph's APIs as we know them
+(`langgraph-checkpoint-postgres`, `AsyncPostgresSaver`, `aget_state_history`); the exact names are to
+be checked against the version pinned when Phase 3 starts.
 
 ## 6. Testing and labelled packages
 
