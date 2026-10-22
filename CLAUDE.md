@@ -26,20 +26,24 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 1 (epic DS-1): a short feasibility check. Can DepScout reliably assess one PyPI package
-and explain its findings with evidence? Keep it small; if the signals don't hold up, we revisit
-the plan before building infrastructure.
+Phase 2 (epic DS-2): remote MCP. The same tools as a remote, multi-user server: Streamable HTTP,
+Keycloak OAuth with enforced scopes, jobs on Redis with separate workers, rate limits and isolated
+workers. Gate: an OAuth client sees only the tools its scopes allow. Phase 1's results and the
+decision to proceed are in docs/phase1-feasibility.md.
 
 - PyPI only. npm is out of the project entirely.
-- In scope: `get_package_metadata`, `list_versions`, `check_provenance`, `osv_lookup`,
-  `typosquat_check`, `diff_versions`, `static_scan`, deterministic `assess_package` (no LLM),
-  `get_job_status` / `get_job_result`, FastMCP server over stdio, labelled test packages.
-- Deferred to Phase 2 (label `deferred`, may be dropped): `check_advisories`, `repo_activity`,
-  `maintainer_changes`, `resolve_tree`.
-- Not yet: Redis, Keycloak, Postgres, web app, LLM agent, sandbox.
-- Slow tools (`diff_versions`, `static_scan`, `assess_package`) go through a minimal in-memory
-  `JobRunner`; job-ID polling is the main path. Quick lookups are ordinary calls.
-- stdio mode has no OAuth (per the MCP spec): local single-user mode.
+- One MCP server process; tools are never split into separate servers. Scale with replicas.
+- Local stdio mode stays: single user, no OAuth (per the MCP spec), in-memory `JobRunner`.
+- Remote mode: every tool requires its scope; `tools/list` is filtered by scope; a job is
+  readable only by its owner or a team admin.
+- Slow tools run as jobs: Docket behind our `JobRunner`, separate `depscout-worker` processes
+  (also in the local dev stack). Jobs are submitted as data (`submit(task, request)`), not as
+  Python functions. Tool-job records live in Redis only; Postgres arrives with the app in Phase 3.
+- Job-ID polling stays the main path; native MCP tasks only once a target client advertises them.
+- Not yet: Postgres, web app, LLM agent, sandbox. `resolve_tree` comes with the sandbox (Phase 5);
+  `check_advisories`, `repo_activity` and `maintainer_changes` were dropped.
+- Backlog: DS-33..DS-47 in five slices (decisions and dev stack; login and permissions; jobs on
+  Redis; limits and isolation; carry-overs and validation).
 
 ## Assessment rules
 - Every check returns a status: `completed | failed | skipped | inconclusive`, with a reason.

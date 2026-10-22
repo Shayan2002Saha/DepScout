@@ -130,7 +130,6 @@ Keycloak is the single source of truth: roles live in the identity provider, map
 | --- | --- | --- |
 | `registry:read` | metadata, versions, provenance, dependency tree | user, admin, superadmin |
 | `vuln:read` | advisory and OSV lookups | user, admin, superadmin |
-| `repo:read` | repository activity, maintainer changes | user, admin, superadmin |
 | `analysis:static` | version diff, static scan, typosquat check | user (verified tier), admin, superadmin |
 | `analysis:sandbox` | sandboxed install | admin, superadmin; users only with approval |
 | `assess:run` | composite `run_assessment` tool | user, admin, superadmin |
@@ -182,13 +181,13 @@ flowchart TB
 
 *System architecture · 12 components*
 
-A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers via Redis-backed tasks and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
+A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers through a Redis-backed job queue (Docket behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
 
 | Component | Stateless | Scales independently | Talks to |
 | --- | --- | --- | --- |
 | Web app | Yes | Yes (static, CDN) | App API, Keycloak |
 | App API | Yes | Yes | Postgres, Redis, Keycloak |
-| MCP servers | Yes | Yes, per server | Redis, Postgres, Keycloak, decision model, upstream registries |
+| MCP servers | Yes | Yes (replicas) | Redis, Postgres, Keycloak, decision model, upstream registries |
 | Agent workers | Yes | Yes, per provider class | Redis, Postgres, MCP servers, LLM, decision model |
 | Tool workers | Yes | Yes, per tool class | Redis, MinIO, upstream registries, sandbox runtime |
 | Decision model | Yes | Yes | (none) |
@@ -266,25 +265,24 @@ Query: "Is it safe to upgrade litellm from 1.82.6 to 1.82.8?"
 
 ## MCP servers and tools catalogue
 
-Four domain servers plus one composite server, each a separate FastMCP process with its own scopes, rate limits and scaling profile; all share one tool core library.
+One MCP server process exposes every tool, each with its own scope; tools are grouped by area below. All share one tool core library. Scaling is by running more replicas of the same server (see Scaling path), not by splitting it into separate servers.
 
-| Server | Tool | Scope | Long-running | Notes |
+| Area | Tool | Scope | Long-running | Notes |
 | --- | --- | --- | --- | --- |
 | registry | `get_package_metadata` | `registry:read` | No | Name, maintainers, release history, downloads |
 | registry | `list_versions` | `registry:read` | No | With publish timestamps and uploader where available |
 | registry | `check_provenance` | `registry:read` | No | Matches release to source tag, CI run, attestations |
-| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph |
+| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; Phase 5, with the sandbox |
 | registry | `diff_versions` | `analysis:static` | Yes | Downloads two artifacts, diffs files and install hooks |
 | vuln | `osv_lookup` | `vuln:read` | No | OSV.dev advisories for a package and version |
-| vuln | `check_advisories` | `vuln:read` | No | Ecosystem advisory feeds |
-| repo | `repo_activity` | `repo:read` | No | Commit cadence, open issues, release cadence |
-| repo | `maintainer_changes` | `repo:read` | No | New maintainers or publishers near a release |
 | analysis | `typosquat_check` | `analysis:static` | No | Edit distance against popular package names |
 | analysis | `static_scan` | `analysis:static` | Yes | GuardDog source-code rules (YARA) over the artifact |
 | analysis | `sandbox_install` | `analysis:sandbox` | Yes | Isolated install with honeytokens, network and process capture |
 | assess | `assess_package` | `assess:run` | Yes | Deterministic composite (no LLM): runs the checks and applies fixed outcome rules; Phase 1 baseline and small-model fallback |
 | assess | `run_assessment` | `assess:run` | Yes | Runs the full server-side pipeline with the user's configured model |
 | all | `get_job_status`, `get_job_result` | `jobs:read` | No | Fallback for clients without MCP task support |
+
+Dropped after Phase 1: `check_advisories` (OSV already aggregates those feeds), `repo_activity` (a weak security signal) and `maintainer_changes` (PyPI doesn't publish uploader history).
 
 ### Beyond tools
 
@@ -420,12 +418,12 @@ FastAPI dependencies check role claims per route (`require_role("admin")`) and o
 
 ## Queues, jobs and failure handling
 
-Redis is the transport and Postgres is the source of truth: a job's state is never known only to Redis. Two queue systems, each with one clear job, avoid building a second custom queue on top of what FastMCP already provides.
+Redis is the transport. For assessment runs (Phase 3), Postgres is the source of truth: their state is never known only to Redis. Tool jobs (Phase 2) are short, read-only and safe to rerun, so their records live in Redis alone, with persistence on. Two queue systems, each with one clear job, and neither of them custom-built.
 
 | Queue | Technology | Carries | Consumers |
 | --- | --- | --- | --- |
 | Pipeline queue | arq or Taskiq on Redis | Assessment runs (one per user query) | Agent workers, split by provider class |
-| Tool task queue | FastMCP background tasks (Docket on Redis) | Long-running tool executions | Tool workers, split by tool class (diff, scan, sandbox) |
+| Tool task queue | Docket on Redis, behind our `JobRunner` | Long-running tool executions | Separate `depscout-worker` processes, split by tool class later if needed |
 
 ### Job lifecycle
 
@@ -446,6 +444,8 @@ Every transition is a row update in Postgres with a timestamp, so the UI, the AP
 ### MCP task compatibility
 
 The MCP tasks spec is still evolving (FastMCP 3 implemented SEP-1686; FastMCP 4, which DepScout uses, implements the SEP-2663 tasks extension as the optional `fastmcp[tasks]`). Task-specific code sits behind a small `JobRunner` interface, and the `get_job_status` / `get_job_result` tools remain as a fallback for every client.
+
+Claude Desktop speaks the 2025-11-25 protocol and does not advertise the tasks extension (measured in Phase 1), so job-ID polling is the main path; native tasks are added only as an extra, once a target client advertises them. Because workers run in other processes, jobs are submitted as data (`submit(task, request)`, with a task table in the tool core), never as Python functions.
 
 ## Data model
 
@@ -471,7 +471,7 @@ Six pieces are designed to be used without the rest of DepScout, each published 
 
 | Component | Used standalone as | Install | Depends on |
 | --- | --- | --- | --- |
-| `depscout-mcp` (all servers) | MCP server for Claude Desktop, Cursor or any client | `uvx depscout-mcp`, Docker image | Tool core; Redis only for remote mode |
+| `depscout-mcp` (the MCP server) | MCP server for Claude Desktop, Cursor or any client | `uvx depscout-mcp`, Docker image | Tool core; Redis only for remote mode |
 | `depscout-core` | Python library for package checks inside scripts or CI | `pip install depscout-core` | Nothing project-specific |
 | `depscout-sandbox` | Isolated installer that reports file, network and process behaviour | Docker image | Container runtime |
 | `depscout-guards` | Guardrail and eval library over any Jev-style decision model | `pip install depscout-guards` | A decision-model endpoint |
@@ -480,8 +480,8 @@ Six pieces are designed to be used without the rest of DepScout, each published 
 
 ### Modes for the MCP server
 
-- **Local stdio, single user:** runs entirely on the developer's machine. Read-only lookups need no backend; static scans run locally; sandbox runs if Docker is available.
-- **Remote, multi-user:** Streamable HTTP with Keycloak OAuth, Redis-backed tasks and rate limits. A team runs one instance and everyone connects.
+- **Local stdio, single user:** runs entirely on the developer's machine. Read-only lookups need no backend; static scans run locally; sandbox runs if Docker is available. Jobs run in an in-memory runner inside the server; no Redis or worker needed.
+- **Remote, multi-user:** Streamable HTTP with Keycloak OAuth, Redis-backed jobs with separate workers, and rate limits. A team runs one instance and everyone connects.
 - **Bridge:** stdio-only hosts reach a remote instance via `fastmcp-remote`.
 
 The README ships copy-paste config snippets for Claude Desktop, Cursor and Claude Code, and the server is listed in the official MCP Registry.
@@ -492,7 +492,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 
 | Responsibility | Choice | Why | Wrapped by |
 | --- | --- | --- | --- |
-| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, Redis-backed background tasks, OTEL spans | `mcp-server` package |
+| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, Docket-backed jobs via `JobRunner`, OTEL spans | `mcp-server` package |
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | langchain-mcp-adapters | Loads MCP tools as LangChain tools over the network | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
@@ -519,15 +519,14 @@ depscout/
 ├── packages/
 │   ├── core/                  # tool logic; no MCP, HTTP or LLM imports
 │   │   ├── registry/          # pypi.py, provenance.py, diff.py, tree.py
-│   │   ├── vuln/              # osv.py, advisories.py
-│   │   ├── repo/              # activity.py, maintainers.py
+│   │   ├── vuln/              # osv.py
 │   │   ├── analysis/          # typosquat.py, static_scan.py
 │   │   └── models.py          # Pydantic inputs and outputs shared by all tools
 │   ├── mcp-server/            # FastMCP layer
-│   │   ├── servers/           # registry.py, vuln.py, repo.py, analysis.py, assess.py
+│   │   ├── tools.py           # every tool, grouped by area
 │   │   ├── auth/              # keycloak provider, scope map, require_roles
 │   │   ├── middleware/        # rate_limit.py, sanitize.py, abuse.py, telemetry.py
-│   │   ├── tasks/             # JobRunner over FastMCP background tasks
+│   │   ├── tasks/             # DocketJobRunner (Docket on Redis); exact home settled in ADR-0003
 │   │   ├── resources.py       # report:// and evidence://
 │   │   ├── prompts.py         # assess-dependency
 │   │   └── __main__.py        # stdio and http entry points
@@ -547,7 +546,7 @@ depscout/
 │   │   ├── rbac.py
 │   │   ├── secrets.py         # envelope encryption
 │   │   └── migrations/        # Alembic
-│   ├── workers/               # pipeline workers and tool workers entry points
+│   ├── workers/               # pipeline workers and tool workers entry points (depscout-worker)
 │   └── web/                   # React SPA
 ├── deploy/
 │   ├── compose/               # docker-compose.yml, keycloak realm export, .env.example
@@ -564,7 +563,7 @@ depscout/
 └── uv.lock                    # hashes for every dependency
 ```
 
-Architecture decisions are recorded as short ADRs in `docs/adr/`, one per choice (why FastMCP background tasks, why no LiteLLM, why two queues). They are part of the learning record and the most useful thing in the repo for readers.
+Architecture decisions are recorded as short ADRs in `docs/adr/`, one per choice (why Docket behind our own `JobRunner`, why no LiteLLM, why two queues). They are part of the learning record and the most useful thing in the repo for readers.
 
 ## Security and supply-chain hygiene
 
@@ -614,7 +613,7 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 | Component | Scales by | Signal | First bottleneck to expect |
 | --- | --- | --- | --- |
 | API | Replicas behind a load balancer | Request rate, p95 latency | Database connections (add PgBouncer) |
-| MCP servers | Replicas per server; Redis-backed tasks avoid sticky sessions | Request rate | Rate-limit Redis round trips |
+| MCP servers | Replicas; Redis-backed jobs avoid sticky sessions | Request rate | Rate-limit Redis round trips |
 | Agent workers | Replicas per provider class | Pipeline queue depth (KEDA) | LLM throughput, not CPU |
 | Tool workers | Replicas per tool class | Tool queue depth (KEDA) | Sandbox node capacity |
 | Local LLM | vLLM replicas with GPU | Pending requests | GPU memory and cost |
@@ -640,7 +639,7 @@ flowchart LR
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, BYO LLM<br/>FastAPI, job queue, React UI<br/>Postgres checkpointing<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
     p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>CI gate on false negatives<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
-    p5["<b>5. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
+    p5["<b>5. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
     p6["<b>6. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, evals reproduce</i>"]
 
     p1 --> p2 --> p3 --> p4 --> p5 --> p6
@@ -651,15 +650,15 @@ flowchart LR
 | Phase | Scope | Gate |
 | --- | --- | --- |
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
-| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; tasks move to Redis backend; deferred Phase 1 tools reconsidered | OAuth client sees only the tools its scopes allow |
+| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on Docket with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 5) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline, BYO LLM; FastAPI, job queue, React UI; Postgres checkpointing | Killed worker resumes job with no duplicate tool runs |
 | 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives | litellm 1.82.8 flagged using day-one data only |
-| 5. Scale and harden | Sandbox, hardened + opt-in; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
+| 5. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
 | 6. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, evals reproduce |
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
-Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI package and explain its findings with evidence? It covers only what that question needs: metadata, versions, provenance, OSV, a typosquat heuristic, `diff_versions`, `static_scan`, and a deterministic `assess_package` that combines them with fixed outcome rules and no LLM. A small labelled set (synthetic suspicious packages, known-good controls and a litellm 1.82.8 metadata replay) tests the outcomes, not just the code. If the signals prove too weak or noisy, the plan is revisited before any infrastructure is built. `resolve_tree`, `repo_activity`, `maintainer_changes` and `check_advisories` are deferred to Phase 2 and may be dropped. Slow tools use a minimal in-memory `JobRunner` with `get_job_status` / `get_job_result` polling as the main path, since client support for MCP tasks varies; Phase 2 swaps that backend for Redis without changing tool code. The sandbox waits for Phase 5 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
+Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI package and explain its findings with evidence? It covers only what that question needs: metadata, versions, provenance, OSV, a typosquat heuristic, `diff_versions`, `static_scan`, and a deterministic `assess_package` that combines them with fixed outcome rules and no LLM. A small labelled set (synthetic suspicious packages, known-good controls and a litellm 1.82.8 metadata replay) tests the outcomes, not just the code. If the signals prove too weak or noisy, the plan is revisited before any infrastructure is built. `resolve_tree`, `repo_activity`, `maintainer_changes` and `check_advisories` were deferred; in Phase 2 planning, `resolve_tree` moved to Phase 5 and the other three were dropped. Slow tools use a minimal in-memory `JobRunner` with `get_job_status` / `get_job_result` polling as the main path, since client support for MCP tasks varies; Phase 2 swaps that backend for Redis without changing tool code. The sandbox waits for Phase 5 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
 
 ## Risks and open questions
 
