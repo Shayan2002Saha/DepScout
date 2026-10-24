@@ -2005,6 +2005,77 @@ secret, not the repository; the admin console stays off the public internet (pri
 VPN); admins use two-factor authentication; Keycloak's audit log records every role change; and
 "can manage Keycloak" is kept separate from DepScout's `superadmin`.
 
+#### Where each client's ID and secret come from
+
+Every client Keycloak issues tokens to has a **client ID**; some also have a **client secret**, a
+password for the app itself. Which ones get a secret, and how they are registered, depends on where
+the client runs:
+
+1. **MCP clients (Claude Desktop, Claude Code, the Inspector): automatic, and no secret.** They run
+   on people's own machines, where anything built in can be read, so a secret would be public in
+   effect. OAuth calls them *public clients*: they get only a client ID, and **PKCE** does the job a
+   secret would. They get the ID by themselves, in one of two ways:
+   - **Dynamic Client Registration** (DCR, RFC 7591): on first connect the client sends Keycloak its
+     name and callback address and receives a new client ID. This is step 2 in the list above.
+     FastMCP's documentation says MCP clients need Keycloak 26.6 or later for this (ADR-0003).
+   - **Client ID Metadata Documents** (CIMD): the client ID is a URL where the client publishes its
+     own description, which the authorization server fetches, so nothing is registered or stored
+     per client. Newer MCP spec versions prefer it; whether our Keycloak version supports it is
+     checked in DS-36.
+
+   DCR's endpoint is open to anyone who can reach it, so its limits matter: Keycloak's **client
+   registration policies** allow only expected callback addresses (such as `localhost`), limit the
+   scopes a registered client may ask for and cap the number of clients; the proxy rate-limits the
+   endpoint; and the **consent screen** stays on, showing the client's name. A registered client has
+   no power of its own: it gets a token only after a real user logs in and approves it, with that
+   user's scopes. A rogue client can still call itself "Claude", so the consent screen and short
+   token lifetimes carry most of the weight.
+2. **DepScout's own services (the agent worker and, in Phase 3, the web app and App API): set up at
+   install, with generated secrets.** They run on our servers, where a secret can be kept
+   (*confidential clients*). Their client IDs are fixed names in the realm file DS-34 ships (for
+   example `depscout-agent`); their secrets are generated into `.env` by the setup command and reach
+   Keycloak through the realm import (see "Generating the `.env` secrets" below). The MCP server
+   itself (`depscout-mcp`) is mainly an **audience name**: it checks tokens locally with Keycloak's
+   public keys and never logs in, so it needs no secret unless we later ask Keycloak to check tokens
+   for us (*token introspection*).
+3. **Outside sign-in providers (Entra ID, Google, GitHub): manual, by the installer.** Here
+   DepScout's Keycloak is the client; the installer registers it with their provider and copies the
+   client ID and secret into Keycloak (see "Setting up Keycloak for an installation" below).
+
+| Client | Secret? | How it's registered |
+| --- | --- | --- |
+| Claude Desktop, Claude Code, the Inspector | No (PKCE instead) | Automatically: DCR (Keycloak 26.6+), or CIMD if supported |
+| Agent worker; in Phase 3 the web app and App API | Yes | Realm file at install; secret generated into `.env` |
+| `depscout-mcp` (the server) | No | Realm file; only an audience name |
+| Entra ID, Google, GitHub | Yes | Manually, by the installer |
+
+#### When a token expires partway through
+
+**A token is checked when a request arrives, not while the work runs.** A request accepted with a
+valid token finishes even if the token expires a second later; expiry only matters for the next
+request. What that means for each part:
+
+- **MCP server, quick tools:** a call that was accepted finishes normally.
+- **MCP server, job tools** (`diff_versions`, `static_scan`, `assess_package`): the token is checked
+  once, when the job is submitted. The workers run the job with no token at all; the job record
+  holds its owner.
+- **An MCP client polling a job:** its next `get_job_status` call gets HTTP 401, and the client uses
+  its refresh token to get a new access token without bothering the user. The job stays readable,
+  because ownership is keyed by the user's ID (the token's subject), which is the same in the new
+  token; this is why ADR-0003 keys anything that must persist by subject, never by session or
+  token. If the user's Keycloak sign-in session has also ended, they log in again; the job is not
+  affected.
+- **The web app (Phase 3):** its backend holds the user's refresh token and renews quietly. If the
+  Keycloak session has ended, the user is sent to log in again; their jobs keep running on the
+  server, and the results wait under their user ID.
+- **The agent worker (Phase 3):** the one real problem. It calls the MCP server many times in one
+  run, so a token that expires partway through makes the next call fail. See "Open for Phase 3: a
+  token that represents the user" below.
+
+**A token can't be withdrawn early.** The MCP server checks tokens itself (signature and expiry,
+with Keycloak's public keys) instead of asking Keycloak each time, so if an admin removes someone's
+access, a token they already hold keeps working until it expires. Short lifetimes are the control.
+
 #### Roles, scopes and which tools a caller gets
 
 Each side decides one link in the chain:
@@ -2130,7 +2201,8 @@ logs in as itself with a client ID and secret, the *client credentials* flow) th
 Shayan", which the server must trust; or **token exchange** (RFC 8693, supported by Keycloak): the
 backend swaps the user's token for a new short-lived one for the MCP server, on the user's behalf and
 with limited scopes, so the server sees both who the user is and that the agent acts for them, all
-signed by Keycloak. Token exchange is cleaner and is the likely proposal.
+signed by Keycloak. Token exchange is cleaner and is the likely proposal (see "Open for Phase 3: a
+token that represents the user" below).
 
 It is one **login system** with different **tokens**: one Keycloak, one set of accounts and roles for
 the web app, the App API and the MCP server; each client gets a token for its own service (the web
@@ -2139,6 +2211,66 @@ exchanged one). You still log in only once: Keycloak keeps a sign-in session in 
 another client sends you there it recognises you and at most asks you to approve the new client's
 scopes (single sign-on). One account and one password; each service gets its own key card, valid
 only at its own door.
+
+#### Open for Phase 3: a token that represents the user
+
+This is an open question for the Phase 3 spike, written down now so the Phase 2 setup leaves room
+for it.
+
+**A service account alone can't represent a user.** When the agent worker logs in with its own
+client ID and secret, Keycloak issues a token whose subject is the agent itself. To get a token whose
+subject is the user, someone has to show Keycloak proof that the user is involved, and that proof is
+the user's own token. That is **token exchange**:
+
+1. The user logs in to the web app, which gets a token for the App API (subject: the user).
+2. The App API checks it and creates the job. It never passes this token on to the MCP server: that
+   would be token passthrough, and the MCP server would refuse it anyway, since it is addressed to
+   the App API.
+3. A DepScout client calls Keycloak's token endpoint, authenticating with its own ID and secret:
+   "here is this user's token; give me one for `depscout-mcp`, with only these scopes." Keycloak
+   exchanges only a token that was issued to the client asking, so the App API, which already holds
+   the user's token, is the natural one to ask.
+4. Keycloak returns a new short-lived token: the subject is still the user, the audience is
+   `depscout-mcp`, the scopes are only those both the user and the client are allowed, and it names
+   the client that asked for it (the `azp` claim).
+5. The agent calls the MCP server with it, and the server checks it like any other token. The
+   subject drives ownership and quotas; the scopes limit the agent even if the user could do more.
+
+**The hard part is timing.** A job runs later, maybe after a wait in the queue, and tokens last
+minutes. Whatever is chosen, some credential is stored between submitting the job and running it:
+work done after the user has clicked "submit" needs either a stored credential or a trusted part
+of the system saying "this is Shayan's job". The choice is which credential, and how to make it
+useless if stolen:
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| A. The App API exchanges when the job is submitted and stores the exchanged token with the job | Simple; the stored token works only at the MCP server, with limited scopes, for one job | Still a usable token at rest; it can expire before a queued job runs |
+| B. Also get a refresh token from the exchange, so the worker can renew | Survives long jobs | A renewable credential at rest, worth much more to an attacker |
+| C. Store the user's original token for the worker to exchange later | Late exchange | The user's general token sits in storage, and it still expires |
+| D. Keycloak impersonation: the service account asks for a token as any user, with no user token | No timing problem | One leaked secret means acting as anyone; avoid |
+
+The likely proposal is **A**, made safer in three ways, strongest first:
+
+1. **Bind the token to the worker (DPoP, RFC 9449).** Keycloak issues a token tied to a key pair the
+   worker holds; every request must be signed with the private key, so a token copied out of storage
+   is useless on its own. The MCP server must check that signature, which FastMCP may not do yet
+   (not checked).
+2. **Keep the token out of the queue.** The queue message carries only the job ID; the token sits in
+   the job's Postgres row, encrypted with a key the App API and the agent worker hold and the
+   databases don't, so stealing the database or the queue alone isn't enough.
+3. **Keep it short, narrow and deleted:** a lifetime of about the job's timeout, only the MCP server
+   as its audience, the fewest scopes, never logged, and deleted when the job ends.
+
+**If the agent's token still expires mid-run:** set its lifetime to the job's timeout plus a margin,
+so a job is stopped before its token runs out; if it expires anyway (for example after a long wait
+in the queue), the step fails with status `failed` and the reason "authorization expired", never a
+clean result; and after the user authorises again, the run resumes from its last checkpoint (§5.4)
+rather than starting over.
+
+To confirm in the spike: what Keycloak's standard token exchange (Keycloak 26.2 and later) puts in
+the new token, since as documented it only narrows audience and scopes and adds no "acting party"
+(`act`) claim; whether it can return a refresh token (off by default); DPoP support in Keycloak and
+FastMCP; and how long Phase 3 jobs really wait and run.
 
 #### Setting up Keycloak for an installation
 
