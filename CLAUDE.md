@@ -36,7 +36,7 @@ decision to proceed are in docs/phase1-feasibility.md.
 - Local stdio mode stays: single user, no OAuth (per the MCP spec), in-memory `JobRunner`.
 - Remote mode: every tool requires its scope; `tools/list` is filtered by scope; a job is
   readable only by its owner or a team admin.
-- Slow tools run as jobs: Docket behind our `JobRunner`, separate `depscout-worker` processes
+- Slow tools run as jobs: arq (JSON only, ADR-0003) behind our `JobRunner`, separate `depscout-worker` processes
   (also in the local dev stack). Jobs are submitted as data (`submit(task, request)`), not as
   Python functions. Tool-job records live in Redis only; Postgres arrives with the app in Phase 3.
 - Job-ID polling stays the main path; native MCP tasks only once a target client advertises them.

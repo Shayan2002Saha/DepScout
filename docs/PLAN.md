@@ -181,7 +181,7 @@ flowchart TB
 
 *System architecture · 12 components*
 
-A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers through a Redis-backed job queue (Docket behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
+A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers through a Redis-backed job queue (arq, JSON only, behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
 
 | Component | Stateless | Scales independently | Talks to |
 | --- | --- | --- | --- |
@@ -423,7 +423,7 @@ Redis is the transport. For assessment runs (Phase 3), Postgres is the source of
 | Queue | Technology | Carries | Consumers |
 | --- | --- | --- | --- |
 | Pipeline queue | arq or Taskiq on Redis | Assessment runs (one per user query) | Agent workers, split by provider class |
-| Tool task queue | Docket on Redis, behind our `JobRunner` | Long-running tool executions | Separate `depscout-worker` processes, split by tool class later if needed |
+| Tool task queue | arq on Redis, JSON only, behind our `JobRunner` (ADR-0003) | Long-running tool executions | Separate `depscout-worker` processes, split by tool class later if needed |
 
 ### Job lifecycle
 
@@ -445,7 +445,7 @@ Every transition is a row update in Postgres with a timestamp, so the UI, the AP
 
 The MCP tasks spec is still evolving (FastMCP 3 implemented SEP-1686; FastMCP 4, which DepScout uses, implements the SEP-2663 tasks extension as the optional `fastmcp[tasks]`). Task-specific code sits behind a small `JobRunner` interface, and the `get_job_status` / `get_job_result` tools remain as a fallback for every client.
 
-Claude Desktop speaks the 2025-11-25 protocol and does not advertise the tasks extension (measured in Phase 1), so job-ID polling is the main path; native tasks are added only as an extra, once a target client advertises them. Because workers run in other processes, jobs are submitted as data (`submit(task, request)`, with a task table in the tool core), never as Python functions.
+Claude Desktop speaks the 2025-11-25 protocol and does not advertise the tasks extension (measured in Phase 1), so job-ID polling is the main path; native tasks are added only as an extra, once a target client advertises them. FastMCP's native tasks are built on Docket, which ADR-0003 rejected (it pickles job data), so adding them would mean revisiting that decision. Because workers run in other processes, jobs are submitted as data (`submit(task, request)`, with a task table in the tool core), never as Python functions.
 
 ## Data model
 
@@ -492,7 +492,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 
 | Responsibility | Choice | Why | Wrapped by |
 | --- | --- | --- | --- |
-| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, Docket-backed jobs via `JobRunner`, OTEL spans | `mcp-server` package |
+| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, arq-backed jobs via `JobRunner`, OTEL spans | `mcp-server` package |
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | langchain-mcp-adapters | Loads MCP tools as LangChain tools over the network | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
@@ -526,7 +526,7 @@ depscout/
 │   │   ├── tools.py           # every tool, grouped by area
 │   │   ├── auth/              # keycloak provider, scope map, require_roles
 │   │   ├── middleware/        # rate_limit.py, sanitize.py, abuse.py, telemetry.py
-│   │   ├── tasks/             # DocketJobRunner (Docket on Redis); exact home settled in ADR-0003
+│   │   ├── tasks/             # arq-based JobRunner (arq on Redis, JSON only; ADR-0003)
 │   │   ├── resources.py       # report:// and evidence://
 │   │   ├── prompts.py         # assess-dependency
 │   │   └── __main__.py        # stdio and http entry points
@@ -563,7 +563,7 @@ depscout/
 └── uv.lock                    # hashes for every dependency
 ```
 
-Architecture decisions are recorded as short ADRs in `docs/adr/`, one per choice (why Docket behind our own `JobRunner`, why no LiteLLM, why two queues). They are part of the learning record and the most useful thing in the repo for readers.
+Architecture decisions are recorded as short ADRs in `docs/adr/`, one per choice (why arq behind our own `JobRunner`, why no LiteLLM, why two queues). They are part of the learning record and the most useful thing in the repo for readers.
 
 ## Security and supply-chain hygiene
 
@@ -650,7 +650,7 @@ flowchart LR
 | Phase | Scope | Gate |
 | --- | --- | --- |
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
-| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on Docket with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 5) | OAuth client sees only the tools its scopes allow |
+| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 5) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline, BYO LLM; FastAPI, job queue, React UI; Postgres checkpointing | Killed worker resumes job with no duplicate tool runs |
 | 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives | litellm 1.82.8 flagged using day-one data only |
 | 5. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
