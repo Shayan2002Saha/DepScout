@@ -21,6 +21,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    2. [Long-running tools and `JobRunner`](#52-long-running-tools-and-jobrunner)
    3. [Looking ahead: jobs on Redis (Phase 2)](#53-looking-ahead-jobs-on-redis-phase-2)
    4. [Looking ahead: the app backend and durable agent runs (Phase 3)](#54-looking-ahead-the-app-backend-and-durable-agent-runs-phase-3)
+   5. [Looking ahead: running remotely, logging in and permissions (Phase 2)](#55-looking-ahead-running-remotely-logging-in-and-permissions-phase-2)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1317,6 +1318,14 @@ Stress-run 30 times with no failures.
 *Planned, not built.* Written during DS-25 to explain how the in-memory job runner (§5.2) will grow
 for the remote, multi-user server.
 
+> **Update 2026-10-24 (DS-33): the job library is arq, not Docket.** The DS-33 spike found that Docket
+> stores job arguments and results with pickle, with no way to change it, so anyone who can write to
+> Redis can run code on the workers and the MCP server (explained at the end of this section). arq,
+> configured for JSON, was the pickle-free option that fit best. The general design below (Redis,
+> separate workers, the pull model, a runner adapter behind `JobRunner`, jobs as data) is unchanged;
+> where it names Docket or a `DocketJobRunner`, read arq and the arq-based runner. ADR-0003 records
+> the decision.
+
 **Why jobs don't survive a restart today.** `InMemoryJobRunner` keeps each job in a Python
 dictionary inside the `depscout-mcp` process: its state, its result and the running `asyncio`
 task doing the work. When the process stops (the client restarts it, it crashes, DepScout is
@@ -1650,6 +1659,60 @@ system design, so writing a small queue on redis-py once, as an exercise, is wor
 shipped code in a security tool; and Docket is one more dependency to check before adopting it
 (what it pulls in, release age under our two-week rule, maintenance).
 
+#### Why not Docket: how pickle let a crafted message run code
+
+Docket stores each task's arguments (and results) with **pickle**, Python's built-in way of turning
+objects into bytes and back (through `cloudpickle`). A pickle is not a passive description like
+JSON: it is a small program telling Python how to rebuild an object, and one of its instructions is
+"call this function with these arguments". Any class chooses that call with `__reduce__`:
+
+```python
+import os, pickle
+
+
+class Payload:
+    def __reduce__(self):
+        # "To rebuild me, call os.system with this argument."
+        return (os.system, ("echo hello from inside the worker > marker",))
+
+
+data = pickle.dumps(Payload())  # just bytes; nothing has run yet
+pickle.loads(data)  # unpickling *calls* os.system(...): the command runs
+```
+
+Whoever creates the bytes decides what runs when they are loaded; Python's own documentation warns
+never to unpickle data from an untrusted source.
+
+A Docket job travels through Redis as a stream message with a `function` field (plain text: which
+task) and `args`/`kwargs` fields (pickled). The worker (`execution.py`, lines 390–395) first looks the
+name up among its registered tasks and then unpickles `args` and `kwargs` whatever the name was. The
+spike wrote one message straight into Redis, as anyone with write access could, with
+`function = does_not_exist` and a pickled argument whose "rebuild" step ran a harmless shell command
+writing a marker file:
+
+```
+Unknown task 'does_not_exist' received - dropping. ...
+marker exists: True
+```
+
+The worker refused the unknown task, but only after unpickling its arguments, which is what ran the
+command; a valid name wouldn't have helped, since arguments are unpickled before any task runs.
+
+Who could do this: anyone who can write to that Redis, whether through a Redis exposed by mistake or a
+stolen password, another service sharing it, or a compromised DepScout worker. The last is the case
+specific to DepScout: workers unpack hostile packages, so a bug in archive handling could hand an
+attacker a worker. It also works in the other direction: Docket stores results pickled and the MCP
+server unpickles them when a client asks for a job's status or result, so a compromised worker could
+plant a booby-trapped "result" that the server, which holds the logins and talks to every client,
+would run. The chain is hostile package → worker → Redis → server.
+
+JSON can only describe data (text, numbers, true/false, lists and key-value maps) and has no
+instruction for "call a function", so decoding untrusted JSON can produce wrong data but can't run
+anything, and Pydantic then checks the data's shape. arq and Taskiq configured for JSON rejected the
+same kind of crafted message: the pickle bytes weren't valid JSON, so they were dropped without
+running. With a pickle-free queue a compromised worker can only send wrong answers, which validation
+catches; it can't take over the server.
+
 ### 5.4 Looking ahead: the app backend and durable agent runs (Phase 3)
 
 *Planned, not built.* Written during DS-32 (2026-10-22) from PLAN.md's Phase 3 design.
@@ -1827,6 +1890,417 @@ later steps, is already labelled as data. These are LangGraph's APIs as we know 
 (`langgraph-checkpoint-postgres`, `AsyncPostgresSaver`, `aget_state_history`); the exact names are to
 be checked against the version pinned when Phase 3 starts.
 
+### 5.5 Looking ahead: running remotely, logging in and permissions (Phase 2)
+
+*Planned, not built.* Written during DS-33 (2026-10-24) from design discussions; details are to be
+checked against the versions pinned in Phase 2.
+
+#### The containers, and one Compose file
+
+By the end of Phase 2, `docker compose up` (DS-34) starts the whole remote setup on one machine:
+
+| Container | What it is |
+| --- | --- |
+| `keycloak` | The login server (below) |
+| `redis` | The job queue and job records, with persistence on; also rate-limit counters |
+| `mcp-server` | DepScout over Streamable HTTP (DS-35) |
+| `worker` | `depscout-worker`, running the slow checks, with GuardDog installed |
+| `proxy` | The one public entry point (below) |
+
+Passwords and addresses come from a `.env` file (an example committed, the real one ignored by git).
+For development Keycloak can use its built-in database; in production it gets its own Postgres
+(Phase 5 or 6). Local stdio mode is not part of Compose: Claude Desktop still starts `depscout-mcp`
+directly, with no containers.
+
+**One image, two roles.** A container image is a packaged filesystem (Python, the DepScout code, its
+dependencies, GuardDog); it holds programs but doesn't decide which one runs. The command a
+container is started with does. Because `depscout-mcp` and `depscout-worker` come from the same
+code, one image can contain both, and Compose starts it twice with different commands:
+
+```yaml
+services:
+  mcp-server:
+    image: depscout:dev
+    command: ["depscout-mcp", "--http", "--port", "8000"]
+  worker:
+    image: depscout:dev
+    command: ["depscout-worker"]
+```
+
+That guarantees the server and the worker run the same version (which a job's version stamp relies
+on) and means one build. A refinement to decide in DS-34: the server never runs GuardDog in remote
+mode, so one Dockerfile can produce two variants (multi-stage targets), a slim server image and a
+worker image with GuardDog. Same code, but the server, which faces the network, carries less
+software that could be attacked.
+
+#### A reverse proxy in front of the server
+
+A proxy (Caddy is the simplest; Traefik and nginx also fit) is the one public entry point. It does
+three jobs:
+
+1. **HTTPS.** OAuth requires HTTPS for anything that isn't `localhost`. The proxy holds the
+   certificate; DepScout speaks plain HTTP on the private network.
+2. **Load balancing.** With several server copies (DS-41), the proxy spreads requests across them,
+   so clients see one address.
+3. **A safety layer:** request-size limits, timeouts, and later some rate limiting at the edge.
+
+**The session catch.** Clients on the handshake-era protocol (Claude Desktop among them) open a
+session that the server remembers, identified by an `Mcp-Session-Id` header. If the proxy sends a
+client's next request to another server copy, that copy doesn't know the session. Two fixes: sticky
+sessions (the proxy routes a session ID to the same copy), or FastMCP's stateless HTTP mode (no
+server-side session state; the 2026-07-28 protocol is sessionless anyway). Jobs are already safe
+across copies because they live in Redis; only the session needs this care. To settle in DS-33 and
+DS-34. In Kubernetes (Phase 5) the cluster's ingress controller does the proxy's job.
+
+#### Building images in CI
+
+Publishing images is Phase 6 ("Ship it"), with base images pinned by digest. In Phase 2, Compose
+builds the images locally and nothing is published. A useful middle step: a CI job that only builds
+the image, to catch a broken Dockerfile early, run only when the Dockerfile or dependency files
+change, to stay within the Actions-minutes budget.
+
+#### Keycloak and OAuth, simply
+
+Remote DepScout has many users. It must know who is calling and what each caller may do, without
+handling passwords itself. Think of a hotel: you are the guest; the DepScout server is a room with a
+card reader (it holds the tools); Claude Code or the Inspector is your assistant, using the room on
+your behalf; and **Keycloak** is the front desk, which checks who you are once and issues key cards.
+**OAuth** is the set of rules for how the assistant gets a card, uses it, and how the room checks it
+(MCP uses OAuth 2.1, a tidied-up OAuth 2.0 with the risky older options removed).
+
+1. The client calls a tool without a card. DepScout answers "401: not logged in" and points to a
+   small public document naming the desk that issues its cards: Keycloak.
+2. The client introduces itself to Keycloak ("I'm Claude Code"): client registration, automatic.
+3. Your browser opens Keycloak's login page. You log in there, never at DepScout, and approve what
+   the client asks for, for example "read package data" and "run assessments". These permissions
+   are **scopes**.
+4. Keycloak gives the client an **access token**, the key card: a short signed text saying, in
+   effect, "this is Shayan · may use `registry:read`, `assess:run`, `jobs:read` · only for the
+   DepScout server · valid until 10:45 · signed: Keycloak".
+5. The client sends the token with every call, and DepScout checks it each time: the signature (was
+   it really issued by Keycloak? checked with Keycloak's public key, without asking Keycloak every
+   time), the expiry, the audience (issued for DepScout? a token meant for another service is
+   refused) and the scopes (do they allow this tool?). It also lists only the tools the scopes allow
+   (the Phase 2 gate).
+
+Why it's safe: DepScout never sees your password; tokens are short-lived (minutes to an hour) and the
+client quietly gets fresh ones with a refresh token, so a stolen token soon expires; **PKCE**
+("pixie") makes the client prove it's the one that started the login, so an intercepted login code is
+useless to anyone else; and **no passthrough**: your token is for DepScout only, and DepScout uses its
+own credentials for GitHub and PyPI. Keycloak itself is free, open-source software for this
+front-desk job, running as one container; DepScout's part is mostly configuration (a *realm*, a
+separate space for DepScout, with its roles and scopes) plus FastMCP's Keycloak support doing the
+token checks.
+
+**How someone gets a role, and why they can't make themselves admin.** Roles are given, not chosen:
+at login, Keycloak writes the roles your account has been assigned into your token. New accounts get
+only the default role, `user`; an admin assigns anything more in Keycloak's admin console, often
+through groups (put someone in "depscout-admins" and they get the admin role). Self-registration can
+be switched off, or only ever grant `user`. In a company, Keycloak can take users and groups from an
+existing directory (LDAP or Active Directory, or another sign-on system). A user can't forge a role:
+the token is signed with Keycloak's private key, which never leaves Keycloak, so an edited token
+fails the signature check; and the records live only in Keycloak. What must be protected is
+Keycloak's own administration: the first admin account is created at setup with a password from a
+secret, not the repository; the admin console stays off the public internet (private network or
+VPN); admins use two-factor authentication; Keycloak's audit log records every role change; and
+"can manage Keycloak" is kept separate from DepScout's `superadmin`.
+
+#### Roles, scopes and which tools a caller gets
+
+Each side decides one link in the chain:
+
+```
+role ──(Keycloak decides)──► scopes in the token ──(MCP server decides)──► tools allowed
+```
+
+**Keycloak decides which scopes a person gets, from their role.** The role-to-scope mapping lives only
+in Keycloak (PLAN.md: "the same role-to-scope mapping configured in Keycloak drives both layers").
+When a client logs in it asks for scopes; Keycloak grants only those the person's role allows and
+writes them into the token, with the roles:
+
+```
+{
+  "sub": "f3a1…",                                    who: Shayan
+  "aud": "depscout-mcp",                             for which service
+  "scope": "registry:read vuln:read assess:run jobs:read",
+  "realm_access": { "roles": ["user"] },
+  "exp": 1793875500
+}
+```
+
+**The MCP server decides which tools each scope opens.** The scope-to-tool mapping lives in DepScout's
+code, because it is part of each tool's definition (today the scope tag in `tools.py`; DS-37 makes it
+enforced): `registry:read` for metadata, versions and provenance; `vuln:read` for `osv_lookup`;
+`analysis:static` for typosquat, diff and static scan; `assess:run` for `assess_package`; `jobs:read`
+for the job tools. On `tools/list` the server checks the token (signature, expiry, audience), reads
+its `scope` list (it does not look at the role to work out scopes; Keycloak already did) and lists
+only the tools whose scope is in it. The token above sees everything except the three
+`analysis:static` tools, which PLAN.md gives to "verified" users.
+
+**Hiding a tool is not the protection; checking every call is.** MCP is plain JSON messages over HTTP:
+`tools/list` and `tools/call` are separate requests, and nothing makes a client list before calling.
+Anyone with a valid token can call a tool directly by name (the names are in the open-source code and
+the README, and easy to guess):
+
+```bash
+curl https://depscout.yourcompany.com/mcp \
+  -H "Authorization: Bearer <their token>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"static_scan","arguments":{"name":"requests","version":"2.32.3"}}}'
+```
+
+So the server checks the tool's scope on every call and refuses without it; filtering the list only
+spares models tools they can't use. Whether FastMCP's mechanism also blocks calls to a tool hidden by
+scope, or only filters the list, is for DS-33's spike to check against the pinned version; DS-37's
+tests check both (not listed, and a direct call refused).
+
+**Roles in the code: whole tools versus individual jobs.** FastMCP's `require_roles` answers a yes-or-no
+question about a whole tool: may someone with this role use this tool at all (for example a future
+admin-only `list_all_jobs`)? It does not decide whether an admin may read another user's job, because
+that answer depends on the job. That is an ownership check in DepScout's job code, run when a job is
+looked up (DS-38):
+
+```python
+job = await runner.find(job_id)  # the job record from Redis
+caller = token.subject  # who is asking (from the verified token)
+
+if job is None:
+    refuse("no job with this ID")
+elif job.owner == caller:
+    allow()  # your own job
+elif "admin" in token.roles and job.team == token.team:
+    allow()  # an admin of the same team
+elif "superadmin" in token.roles:
+    allow()  # instance-wide
+else:
+    refuse("no job with this ID")  # same answer as "doesn't exist"
+```
+
+The job stores its owner and team when submitted, taken from the submitter's verified token, never
+from the request. The caller's roles and team come from the token (Keycloak can add the team as a
+claim from the person's group; in Phase 2 there's no Postgres, so the token is the source; PLAN.md's
+`memberships` table arrives in Phase 3). A refusal says "no job with this ID" whether or not the job
+exists, so nobody can probe which IDs are real, and admins' reads of others' jobs are worth logging
+(who, which job, when). So `require_roles` gates whole tools by role, and the ownership check gates
+individual jobs by owner, team and role; both read roles from the same token.
+
+**Why the code checks scopes, not roles.** A role says who someone is in the organisation; a scope says
+what this particular token may do. Checking scopes in code, with roles mapped to scopes in Keycloak:
+
+1. **Changing permissions needs no code change.** Role checks ("only `admin` and `analyst` may scan")
+   mean editing code, redeploying and knowing each installation's role names; with scopes it's one
+   Keycloak setting (give the role `analysis:static`).
+2. **Scopes limit the client, not only the person.** An admin can grant a quick experiment, or a model
+   they don't fully trust, only read scopes; with role checks every client an admin uses carries full
+   admin power, a leaked token included. That's why OAuth's consent step is about scopes.
+3. **Machines have scopes, not job titles:** Phase 3's agent service account just gets the scopes it
+   needs.
+4. **MCP is designed around scopes:** a token lacking one gets an "insufficient scope" answer naming it,
+   and the client can ask the user to approve more (*step-up*).
+
+Scopes can be as fine-grained as wanted: today they are per area (`analysis:static` covers three tools),
+but each tool could have its own (`tool:static_scan`), bundled into roles in Keycloak however an
+installation likes, giving per-tool control with all four benefits. The cost is a longer consent screen
+and Keycloak setup; a middle path is area scopes with the expensive or sensitive tools split out
+(`analysis:static` now, `analysis:sandbox` later). Roles belong in the code only for rules about data,
+such as job ownership above, and for the rare admin-only tool.
+
+#### Rate limits cover every tool
+
+Rate limiting applies to all tools, not only the slow ones. Redis is only where the counters live;
+the checks run in the MCP server, in middleware on every call. The counters are in Redis because
+there can be several server copies: counting per copy would let a user get twice the limit by being
+spread across two copies, and Redis increments a counter and sets its expiry in one safe step. Each
+kind of tool gets its own limits (PLAN.md): a generous moving window for quick lookups
+(`user:{sub}:tool:{name}`), one for each user overall (`user:{sub}:global`), tighter quotas plus a cap
+on unfinished jobs per user for expensive work, and later shared capacity per team for the sandbox
+(`team:{id}:sandbox`). A limit hit returns a structured error with "retry after N seconds". Limits are
+keyed by user, not by client, so calls from Claude Desktop and from the web app share one budget.
+
+#### Machine logins, and one login system for everything
+
+Phase 3's agent workers call the MCP server too, but they can't reuse the user's token: each token
+names the one service it's for (PLAN.md: "Tokens minted for the app API are rejected by MCP servers
+and vice versa"); jobs run later, after a short-lived token has expired or the user has left;
+storing users' tokens in Redis for workers would turn Redis into a box of usable credentials; and the
+agent should hold only the scopes it needs. The MCP server still needs to know whose job it is, for
+quotas and ownership. Two ways, to decide when Phase 3 starts: a **service account** (the worker
+logs in as itself with a client ID and secret, the *client credentials* flow) that states "acting for
+Shayan", which the server must trust; or **token exchange** (RFC 8693, supported by Keycloak): the
+backend swaps the user's token for a new short-lived one for the MCP server, on the user's behalf and
+with limited scopes, so the server sees both who the user is and that the agent acts for them, all
+signed by Keycloak. Token exchange is cleaner and is the likely proposal.
+
+It is one **login system** with different **tokens**: one Keycloak, one set of accounts and roles for
+the web app, the App API and the MCP server; each client gets a token for its own service (the web
+app for the App API, Claude Desktop or Claude Code for the MCP server, the agent its own or an
+exchanged one). You still log in only once: Keycloak keeps a sign-in session in your browser, so when
+another client sends you there it recognises you and at most asks you to approve the new client's
+scopes (single sign-on). One account and one password; each service gets its own key card, valid
+only at its own door.
+
+#### Setting up Keycloak for an installation
+
+DepScout ships most of the Keycloak setup, so a team hosting it doesn't build it from scratch. The
+same for everyone:
+
+1. Start Keycloak with the rest of the stack; the first Keycloak admin account comes from a secret in
+   `.env`.
+2. Keycloak imports DepScout's **realm** (a separate space for one application) from a file shipped
+   with DepScout (DS-34): the roles (`user`, `admin`, `superadmin`), the scopes and which roles grant
+   them, the clients (the MCP server; in Phase 3 the web app and the agent's service account), and
+   defaults: new accounts get only `user`, tokens are short-lived.
+3. Set the public address (for example `https://login.yourcompany.com`, behind the proxy, with
+   HTTPS), and point DepScout at it (the *issuer*) so the server knows whose key cards to trust.
+4. Give the first person `superadmin`; admins manage everyone else's roles from then on.
+
+What differs is where the people and their passwords come from.
+
+**A company that already signs in with Microsoft (Entra ID).** (Microsoft Authenticator is the phone
+app for the second sign-in step; the sign-in system behind it is Microsoft Entra ID, formerly Azure
+AD.) Keycloak stores no passwords here: it hands the login to Microsoft (*identity brokering*) and
+keeps only DepScout's roles. An IT admin, once, and by hand following the setup guide (not
+automated): registers DepScout in Entra ID (an "app registration", giving a client ID, a secret and
+Keycloak's return address); adds Microsoft in DepScout's realm (*Identity providers → OpenID
+Connect*, optionally as the only option, so everyone goes straight to Microsoft); and adds mappers
+that turn company groups into DepScout roles ("Security-Team" → `admin`, "All-Engineers" → `user`).
+On first login Keycloak creates the account automatically and gives roles from the groups;
+two-factor sign-in stays Microsoft's job (the Authenticator push, the company's policies); someone
+who leaves is disabled in Entra ID and can no longer sign in; and only someone the company puts in
+the right group becomes admin. Keycloak stays in the middle, rather than connecting DepScout to
+Entra ID directly, so DepScout's roles and scopes look the same in every installation and only
+"where people sign in" changes.
+
+**A team with no sign-in system.** Keycloak is the user directory itself, storing accounts and
+passwords securely. Whoever runs DepScout chooses invite-only (an admin creates each account and
+Keycloak emails a "set your password" link; the safer default) or self-registration (people sign up,
+get only `user`, and confirm their email first); either needs an email server (SMTP) configured.
+They set a password policy, switch on two-factor sign-in (one-time codes from any authenticator app,
+Microsoft and Google Authenticator included, or passkeys; required at least for admins), and give
+out roles through groups. Adding Google, GitHub or Entra ID sign-in later is the same identity-provider
+step as above, with no change to DepScout.
+
+For a user, both look the same: add DepScout's address in Claude Desktop or Claude Code; the first
+time, a browser window opens on the sign-in page (Microsoft's, or Keycloak's) and they approve the
+permissions; from then on the client refreshes its key card quietly and the tools their role allows
+appear.
+
+**The web app has no sign-in page of its own.** Its "Sign in" button sends people to the Keycloak
+page (or on to Microsoft's) and back again, signed in (PLAN.md: "React SPA, OIDC login"; OpenID
+Connect is the sign-in layer on top of OAuth). That keeps passwords out of the app entirely, gives
+two-factor sign-in, password resets, lock-out after repeated wrong passwords and company sign-in for
+free, and keeps single sign-on across the web app and the MCP server. The old shortcut of an in-app
+form that sends the password to Keycloak (the *password grant*) was removed in OAuth 2.1 because it
+gives passwords to the app and breaks two-factor sign-in and single sign-on. Keycloak's page can be
+branded with themes (logo, colours, wording, its own address such as `login.depscout.example`, or a
+full redesign, for example in React with Keycloakify), so to users it looks like the app's own.
+
+**What DepScout ships, and what each installation provides.**
+
+| Shipped in DepScout's repository (same everywhere) | Provided by whoever sets it up (theirs, often secret) |
+| --- | --- |
+| The realm file: roles, scopes, clients, defaults (DS-34) | Their Entra ID app registration, tenant ID and client secret |
+| The Compose file and `.env.example` (DS-34) | Which of their groups map to which DepScout role |
+| Token, scope and role checks, and the filtered tool list, in the server's code (DS-36, DS-37) | Their public address and HTTPS certificate, email server, optional branding |
+| The setup guide for both cases (DS-47) | Their people: the first `superadmin`, who's invited, who's in which group |
+
+The secrets themselves live in their `.env` file or a secret store, never in the repository.
+Connecting Entra ID is a manual, documented step, kept deliberately simple. Larger teams may want
+their Keycloak changes recorded as code (tools such as keycloak-config-cli or Terraform's Keycloak
+provider) instead of clicks in the admin console, which a rebuilt Keycloak would forget; that's
+beyond Phase 2, but worth a line in the guide.
+
+#### Adding Google or GitHub sign-in
+
+Keycloak supports Google and GitHub sign-in out of the box, as identity providers like Microsoft's.
+Each is registered once with the provider, two values are pasted into Keycloak, and the sign-in page
+shows "Sign in with Google" and "Sign in with GitHub" next to the email-and-password form. No
+DepScout code changes: the server still receives Keycloak's tokens, with the same roles and scopes,
+whichever way someone signed in.
+
+- **Google:** in the Google Cloud Console, create an OAuth client of type "Web application"; set its
+  authorised redirect URI to Keycloak's return address for Google (shown by Keycloak, like
+  `https://login.yourcompany.com/realms/depscout/broker/google/endpoint`); fill in the consent screen
+  (app name, support email; in "testing" mode only listed users can sign in, so it is published to
+  allow everyone); copy the client ID and secret into DepScout's realm (*Identity providers →
+  Google*).
+- **GitHub:** under *Settings → Developer settings → OAuth Apps* (it can belong to the organisation),
+  create an app with Keycloak's callback URL (`…/broker/github/endpoint`), and copy its client ID and
+  secret into *Identity providers → GitHub*.
+
+The secrets go in `.env` as placeholders the installer fills in. The redirect address must match
+exactly what is registered, over HTTPS: the most common setup mistake.
+
+Decisions that affect security:
+
+1. **Who may sign in.** "Sign in with Google" means anyone with a Google account unless restricted:
+   Keycloak's Google provider can limit sign-in to a Google Workspace domain ("hosted domain"). A
+   GitHub OAuth app can't by itself limit sign-in to an organisation's members, and Keycloak's GitHub
+   provider is not known to check membership out of the box. Either way new accounts get only `user`;
+   to keep strangers out entirely, require admin approval of new accounts, or stay invite-only and
+   allow social sign-in only to link existing accounts.
+2. **One person, two ways in.** When someone with an email-and-password account signs in with Google
+   using the same address, Keycloak's *first broker login* step should make them prove they own the
+   existing account (sign in with the password once, or confirm by email) before linking. Linking just
+   because emails match risks account takeover through a provider that doesn't verify addresses.
+   Google verifies addresses; GitHub accounts can have unverified ones, so Keycloak asks GitHub for the
+   verified primary email.
+3. **Roles.** Google and GitHub send no DepScout roles or company groups, so these accounts start as
+   `user` and admins give out more.
+4. **Two-factor sign-in** is the provider's; Keycloak can additionally require its own one-time code
+   after social sign-in, at least for admins.
+
+**Why the installer registers these, not us.** A registration with Google or GitHub is tied to one
+fixed return address, the installer's own Keycloak address, and every installation's differs. The
+consent screen names the registering organisation, which should be the installer's company; a
+client secret shipped to every installation would be public in effect, letting anyone impersonate
+DepScout's sign-in; and the allowed domain and testing-or-published mode are the installer's choices.
+Only a DepScout run by us as a hosted service, on one address we control, could register once, and
+that is a different product from the self-hosted one being built.
+
+**What DepScout could ship to make the installer's part small** (options, not yet in the backlog):
+Google and GitHub entries in the realm file, switched off, with placeholders for the client ID and
+secret and safe settings already chosen (proof of ownership before linking, new accounts `user`
+only, a spot for Google's allowed domain), so the installer only fills two values and switches the
+provider on; the setup command printing the exact redirect address to register, worked out from the
+public address; and a short guide naming the screens and fields at Google and GitHub. That stays
+configuration and documentation, not automation that signs in to anyone's Google or Microsoft
+account. For our own development we can register our own Google and GitHub apps with `localhost`
+return addresses for the Compose stack; those credentials stay in our own `.env`, never committed
+or shipped.
+
+#### Generating the `.env` secrets
+
+Anything nobody needs to choose is generated, never typed or copied from an example, so no
+installation is left with `changeme` and nobody has to invent strong passwords. A setup command
+(DS-34; for example `uv run depscout-setup`, optionally wrapped by `setup.sh`) generates them with a
+cryptographically secure random generator: the Redis password, the Keycloak admin bootstrap password
+and the secrets of DepScout's internal Keycloak clients (such as the agent's service account), and in
+Phase 3 the Postgres password, the encryption key for stored LLM provider keys and any session
+signing keys. It leaves what only the installer knows (public address, email server, identity
+provider details, an optional GitHub token, the first admin) as clear placeholders.
+
+What it must get right:
+
+1. **Never overwrite an existing value**; fill in only missing ones, so it's safe to run twice. After
+   the first start Postgres has stored its password, so a new one in `.env` would lock DepScout out of
+   its own database; and a new encryption key would make everything encrypted with the old one
+   permanently unreadable.
+2. **Protect the file:** owner-only permissions (`chmod 600`), `.env` in `.gitignore` with only
+   `.env.example` committed, and generated secrets never printed to the screen or logs.
+3. **Say what to back up**, the encryption key above all: losing it loses data.
+4. **Keep both sides in step:** the same secret reaches both ends (Postgres and the app's database
+   address; Keycloak and the agent's client secret). Compose passes one variable to both containers,
+   and Keycloak's realm import fills placeholders such as `${DEPSCOUT_AGENT_CLIENT_SECRET}` from the
+   environment, so the shipped realm file holds no secrets (exact syntax to confirm against the
+   pinned Keycloak version).
+5. **Know the limit:** a `.env` file suits one machine; at scale (Kubernetes, Phase 5) secrets move to
+   a secret store (Kubernetes Secrets, Vault, a cloud secret manager), with the same variable names.
+
+It's a small Python command rather than shell: Python's `secrets` module, reliable `.env` handling,
+and pytest tests that running it twice changes nothing and that it never overwrites a value.
+
 ## 6. Testing and labelled packages
 
 ### 6.1 The labelled set
@@ -1976,6 +2450,7 @@ Summary and links to each ADR in `docs/adr/`.
 | --- | --- |
 | [0001](adr/0001-jobrunner-in-memory-tasks.md) | Slow checks run as jobs behind a `JobRunner` interface, in memory for Phase 1, with job-ID polling as the main path |
 | [0002](adr/0002-fastmcp-4.md) | The MCP server uses FastMCP 4, pinned to an exact version, rather than the 3.x line |
+| [0003](adr/0003-remote-mode-jobs-sessions-auth.md) | Remote mode: jobs on arq (JSON only) behind `JobRunner` with separate workers, stateless HTTP sessions, and the server as a Keycloak resource server with tag-based scopes |
 
 ## 9. Glossary
 
