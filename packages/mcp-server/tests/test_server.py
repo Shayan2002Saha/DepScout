@@ -1,56 +1,18 @@
 """The MCP server, called through FastMCP's in-process client against a fake network."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from core_testing import FakeSleep, RoutedServer
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from test_assess import CODE, POPULAR, release, scenario
+from mcp_testing import fake_services
 from test_static_scan import fake_guarddog, guarddog_report
 
-from depscout_core.analysis.guarddog import GuardDogScanner
-from depscout_core.assessment.assess import Checkers
-from depscout_core.github import GitHubClient
-from depscout_core.jobs import InMemoryJobRunner
-from depscout_core.registry.pypi import PyPIClient
-from depscout_core.vuln.osv import OsvClient
-from depscout_mcp.server import Services, ServicesFactory, create_server
+from depscout_mcp.server import create_server
 
 pytestmark = pytest.mark.anyio
-
-TWO_RELEASES = scenario(release("1.0", CODE), release("1.1", CODE))
-
-
-def fake_services(
-    scanner: GuardDogScanner | None, closed: list[bool] | None = None
-) -> ServicesFactory:
-    @asynccontextmanager
-    async def services() -> AsyncIterator[Services]:
-        network = RoutedServer(TWO_RELEASES.routes())
-        async with network.fetcher(FakeSleep()) as fetcher:
-            runner = InMemoryJobRunner()
-            try:
-                yield Services(
-                    checkers=Checkers(
-                        pypi=PyPIClient(fetcher),
-                        github=GitHubClient(fetcher),
-                        osv=OsvClient(fetcher),
-                        scanner=scanner,
-                        popular=POPULAR,
-                    ),
-                    runner=runner,
-                )
-            finally:
-                await runner.aclose()
-                if closed is not None:
-                    closed.append(True)
-
-    return services
 
 
 @pytest.fixture

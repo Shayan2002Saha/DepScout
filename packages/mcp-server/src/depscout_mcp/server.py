@@ -1,4 +1,4 @@
-"""The DepScout MCP server: one FastMCP server exposing the Phase 1 tools over stdio.
+"""The DepScout MCP server: one FastMCP server exposing the tools over stdio or HTTP.
 
 The server owns the long-lived pieces the tools share (the HTTP connection pool, the registry,
 GitHub and OSV clients, the GuardDog scanner and the job runner). They are created when the
@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastmcp import FastMCP
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.assessment.assess import Checkers
@@ -90,4 +92,10 @@ def create_server(services: ServicesFactory = live_services) -> FastMCP[Any]:
     server.add_middleware(ClientCapabilitiesLog())
     register_tools(server)
     register_prompts(server)
+
+    @server.custom_route("/health", methods=["GET"], include_in_schema=False)
+    async def health(_request: Request) -> Response:
+        """Liveness for the proxy and container checks (HTTP mode only): the process answers."""
+        return JSONResponse({"status": "ok", "version": __version__})
+
     return server

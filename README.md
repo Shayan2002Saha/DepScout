@@ -67,6 +67,13 @@ Start the MCP server over stdio (an MCP client normally starts it for you):
 uv run depscout-mcp
 ```
 
+Or over Streamable HTTP, for remote use. There is no login yet (OAuth comes next), so keep it on
+localhost:
+
+```bash
+uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, health check at /health
+```
+
 ### Settings
 
 | Variable | Purpose |
@@ -74,6 +81,9 @@ uv run depscout-mcp
 | `DEPSCOUT_GUARDDOG` | Path to the GuardDog program. Without it, `static_scan` is skipped and assessments end in `needs_review`. |
 | `GITHUB_TOKEN` | Optional, read-only. Raises GitHub's rate limit for the Git-tag check. It's the server's own token: never taken from, or passed to, a client. |
 | `DEPSCOUT_LOG_LEVEL` | Log level (default `INFO`). Logs go to stderr; stdout carries the MCP protocol. |
+| `DEPSCOUT_HTTP_HOST` | HTTP mode: address to listen on (default `127.0.0.1`; `0.0.0.0` in a container). |
+| `DEPSCOUT_HTTP_PORT` | HTTP mode: port (default `8000`). |
+| `DEPSCOUT_HTTP_ALLOWED_HOSTS` | HTTP mode: comma-separated host names clients may use besides localhost, such as the proxy's public name. Other names are refused. |
 
 ### Claude Code
 
@@ -169,8 +179,9 @@ The report also lists every finding with how it was weighed, and each check's re
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.
 - **First releases always get `needs_review`,** because there is no earlier release to compare with.
-- **Local, single-user mode.** The stdio server has no login, and jobs live in the server's memory:
-  they are lost on restart and can't be shared between server processes.
+- **No login yet.** The stdio server has no login (per the MCP spec), and HTTP mode has none until
+  OAuth is added. Jobs live in the server's memory: they are lost on restart and aren't shared
+  between server copies.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and
