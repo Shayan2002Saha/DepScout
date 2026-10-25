@@ -1188,7 +1188,7 @@ _(not started)_
 
 ### 5.1 Server wiring and transports
 
-*Built in DS-24* (`packages/mcp-server`). Uses FastMCP 4.0.10, pinned
+*Built in DS-24; HTTP added in DS-35* (`packages/mcp-server`). Uses FastMCP 4.0.10, pinned
 ([ADR-0002](adr/0002-fastmcp-4.md)).
 
 **What it is.** The MCP server is how AI apps such as Claude Desktop, Cursor or Claude Code use
@@ -1199,6 +1199,49 @@ same checks can later sit behind an HTTP server or the Phase 3 agent unchanged.
 **Running it.** `uv run depscout-mcp` starts the server over **stdio**: the client starts it as a
 child process and they talk through its standard input and output. That's the local, single-user
 mode: no login (the MCP spec has no OAuth over stdio), and everything runs on your machine.
+
+**Over HTTP (DS-35).** `depscout-mcp --http` serves the same tools over **Streamable HTTP**, MCP's
+transport for remote servers: the client sends each message as an HTTP POST to `/mcp` and reads the
+answer from the response. The remote, multi-user setup (§5.5) builds on it. For now it has **no
+login** (OAuth arrives in DS-36), so by default it listens only on `127.0.0.1`. Its settings come
+from the environment, so a container needs no command-line changes: `DEPSCOUT_HTTP_HOST`,
+`DEPSCOUT_HTTP_PORT` (default 8000) and `DEPSCOUT_HTTP_ALLOWED_HOSTS`; a bad port stops the server
+at startup with a clear message.
+
+1. **Stateless** (ADR-0003): the server keeps no session between requests, so any server copy
+   behind the proxy can answer any request. The shared pieces (connection pool, job runner) still
+   live as long as the process, so a job started in one request is found by the next; a test checks
+   this with two separate clients. Until jobs move to Redis (DS-40), each copy has its own jobs, so
+   one copy can't yet see another's.
+2. **Only expected host names.** A request's `Host` header must name localhost or a host listed in
+   `DEPSCOUT_HTTP_ALLOWED_HOSTS` (such as the proxy's public name); anything else gets
+   `421 Misdirected Request`. This blocks *DNS rebinding*, where a web page makes your browser send
+   requests to a server on your own machine under the page's host name.
+3. **A health endpoint,** `GET /health`, answering `{"status": "ok", "version": ...}`, for the
+   proxy and container checks (DS-34). It says only that the process answers; checks of Redis and
+   Keycloak come with them.
+
+Logs go to stderr in this mode too, including the web server's (uvicorn's) access log, which it
+would otherwise print to stdout; a test caught that.
+
+**Why not just `transport="http"`?** Swapping stdio for HTTP really is one line:
+`create_server().run(transport="http")` gives a working server on `127.0.0.1:8000/mcp`. But it runs
+with FastMCP's defaults, and three of them are wrong for DepScout:
+
+| FastMCP default | Why it matters |
+| --- | --- |
+| Sessions kept in memory (`stateless_http` off) | A client whose next request reaches another server copy gets "Session not found", so the proxy's two copies (DS-34) would break |
+| `Host` header not checked (`http_host_origin_protection` off) | No DNS-rebinding guard, which matters most while there is no login |
+| uvicorn's own log setup | Its access log goes to stdout; our rule is one place for logs, stderr |
+
+FastMCP also shows a banner on every start and has no health route. It reads its own environment
+variables (`FASTMCP_STATELESS_HTTP`, `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION`, ...), so the defaults
+could be changed from Compose instead. DepScout sets them in code because they are decisions
+(ADR-0003 and the security rules), not tuning knobs: with variables, one forgotten setting gives a
+server that starts fine but is unsafe or breaks behind the proxy, with no error. Operators set only
+the three `DEPSCOUT_HTTP_*` values, and the tests start the server through the same function with
+the same options, so what they check is what runs. The difference from the one-liner is five fixed
+options and the log setting (`depscout_mcp/http_transport.py`).
 
 **The tools.** Ten, matching the Phase 1 plan:
 
@@ -1258,6 +1301,11 @@ quick lookup, the three slow tools as jobs end to end, bad names and job IDs, em
 versions, a required version that can't be empty, shared services closed on shutdown, the prompt
 and its input check, and the real stdio subprocess. They use
 FastMCP's in-process client against the fake network used by the core tests; no live network.
+
+**Tests (DS-35):** 13 more: settings from the environment (defaults, values, bad ports), the health
+endpoint, tools over HTTP, a job polled from a second client, no session header, the host-name
+check, and `depscout-mcp --http` started as a separate process. They serve the real HTTP stack on a
+free port on `127.0.0.1`, so nothing leaves the machine.
 
 ### 5.2 Long-running tools and `JobRunner`
 
@@ -1921,7 +1969,9 @@ code, one image can contain both, and Compose starts it twice with different com
 services:
   mcp-server:
     image: depscout:dev
-    command: ["depscout-mcp", "--http", "--port", "8000"]
+    command: ["depscout-mcp", "--http"]
+    environment:
+      DEPSCOUT_HTTP_HOST: 0.0.0.0  # listen on the container's network, not only inside it
   worker:
     image: depscout:dev
     command: ["depscout-worker"]
@@ -2528,6 +2578,11 @@ stray print or log line corrupts them.
 separate process, speaks raw JSON-RPC to it over stdin and stdout, and checks that stdout carries
 only protocol messages while the log goes to stderr.
 
+**Over real HTTP** (DS-35). `test_http_transport.py` serves the real HTTP stack on a free port on
+`127.0.0.1`, in the test process and once as a separate `depscout-mcp --http` process, and talks to
+it with FastMCP's HTTP client and plain HTTP requests: what only a real HTTP server shows, such as
+requests without a session, the host-name check and the health endpoint.
+
 **Real clients, by hand.** The MCP Inspector and Claude Desktop start the server the way a user's
 setup does (on Windows, through `wsl.exe`), which is the only way to check the launch
 configuration and the behaviour of a real model.
@@ -2536,6 +2591,7 @@ configuration and the behaviour of a real model.
 | --- | --- | --- |
 | In-process client (`test_server.py`, `test_contract.py`) | Same Python program | Protocol handling, tools, jobs, schemas, errors |
 | Subprocess (`test_stdio.py`) | Separate process, over stdio | Startup, message framing, stdout kept clean |
+| HTTP (`test_http_transport.py`) | The real HTTP stack on 127.0.0.1, in-process and as a separate process | Stateless requests, health, host checks, the `--http` entry point |
 | MCP Inspector and Claude Desktop (by hand) | Started by a real client, through `wsl.exe` | Real clients and the launch configuration work end to end |
 
 ## 7. Using DepScout from MCP clients
