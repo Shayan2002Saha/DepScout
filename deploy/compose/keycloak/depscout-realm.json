@@ -1,0 +1,400 @@
+{
+  "realm": "depscout",
+  "displayName": "DepScout",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "roles": {
+    "realm": [
+      {
+        "name": "user",
+        "description": "Submit assessments and read their own jobs"
+      },
+      {
+        "name": "verified",
+        "description": "A user trusted with the static-analysis tools"
+      },
+      {
+        "name": "admin",
+        "description": "Team administration"
+      },
+      {
+        "name": "superadmin",
+        "description": "Global settings, and the sandbox tool"
+      },
+      {
+        "name": "default-roles-depscout",
+        "description": "Given to every new account",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "user"
+          ]
+        }
+      }
+    ]
+  },
+  "defaultRole": {
+    "name": "default-roles-depscout",
+    "description": "Given to every new account"
+  },
+  "clientScopes": [
+    {
+      "name": "basic",
+      "description": "The token's subject (sub) and login time",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "auth_time",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "AUTH_TIME",
+            "claim.name": "auth_time",
+            "jsonType.label": "long",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "roles",
+      "description": "The user's realm roles, in realm_access.roles",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "profile",
+      "description": "User name, for logs and the consent screen",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Your user name"
+      },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "depscout-mcp-audience",
+      "description": "Names the DepScout MCP server as the token's audience (ADR-0003)",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "registry:read",
+      "description": "Package metadata, versions and provenance",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Read package metadata, versions and provenance"
+      }
+    },
+    {
+      "name": "vuln:read",
+      "description": "OSV advisory lookups",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Look up known vulnerabilities"
+      }
+    },
+    {
+      "name": "analysis:static",
+      "description": "Version diff, static scan and typosquat check",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Download and analyse package releases"
+      }
+    },
+    {
+      "name": "analysis:sandbox",
+      "description": "Sandboxed installs (Phase 5)",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Install packages in an isolated sandbox"
+      }
+    },
+    {
+      "name": "assess:run",
+      "description": "Full assessments (assess_package)",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Run package assessments"
+      }
+    },
+    {
+      "name": "jobs:read",
+      "description": "Status and results of the caller's own jobs",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Read your own jobs"
+      }
+    }
+  ],
+  "scopeMappings": [
+    {
+      "clientScope": "registry:read",
+      "roles": [
+        "user",
+        "admin",
+        "superadmin"
+      ]
+    },
+    {
+      "clientScope": "vuln:read",
+      "roles": [
+        "user",
+        "admin",
+        "superadmin"
+      ]
+    },
+    {
+      "clientScope": "analysis:static",
+      "roles": [
+        "verified",
+        "admin",
+        "superadmin"
+      ]
+    },
+    {
+      "clientScope": "analysis:sandbox",
+      "roles": [
+        "superadmin"
+      ]
+    },
+    {
+      "clientScope": "assess:run",
+      "roles": [
+        "user",
+        "admin",
+        "superadmin"
+      ]
+    },
+    {
+      "clientScope": "jobs:read",
+      "roles": [
+        "user",
+        "admin",
+        "superadmin"
+      ]
+    }
+  ],
+  "defaultDefaultClientScopes": [
+    "basic",
+    "roles",
+    "depscout-mcp-audience"
+  ],
+  "defaultOptionalClientScopes": [
+    "profile",
+    "registry:read",
+    "vuln:read",
+    "analysis:static",
+    "analysis:sandbox",
+    "assess:run",
+    "jobs:read"
+  ],
+  "clients": [
+    {
+      "clientId": "depscout-mcp",
+      "name": "DepScout MCP server",
+      "description": "The MCP server as a token audience only: it never logs in",
+      "enabled": true,
+      "publicClient": false,
+      "bearerOnly": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect"
+    },
+    {
+      "clientId": "depscout-cli",
+      "name": "DepScout (MCP clients on your machine)",
+      "description": "Public client for MCP clients such as the Inspector: login with PKCE, no secret",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "consentRequired": true,
+      "redirectUris": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "http://localhost:6274/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "depscout-mcp-audience"
+      ],
+      "optionalClientScopes": [
+        "profile",
+        "registry:read",
+        "vuln:read",
+        "analysis:static",
+        "analysis:sandbox",
+        "assess:run",
+        "jobs:read"
+      ]
+    },
+    {
+      "clientId": "depscout-dev-test",
+      "name": "DepScout development tests",
+      "description": "Development only: scripted checks with client credentials and test-user passwords",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${DEPSCOUT_TEST_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "depscout-mcp-audience"
+      ],
+      "optionalClientScopes": [
+        "profile",
+        "registry:read",
+        "vuln:read",
+        "analysis:static",
+        "analysis:sandbox",
+        "assess:run",
+        "jobs:read"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "dev-user",
+      "email": "dev-user@depscout.invalid",
+      "emailVerified": true,
+      "firstName": "Dev",
+      "lastName": "User",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEPSCOUT_DEV_USER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-depscout"
+      ]
+    },
+    {
+      "username": "dev-admin",
+      "email": "dev-admin@depscout.invalid",
+      "emailVerified": true,
+      "firstName": "Dev",
+      "lastName": "Admin",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEPSCOUT_DEV_ADMIN_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-depscout",
+        "admin"
+      ]
+    },
+    {
+      "username": "service-account-depscout-dev-test",
+      "enabled": true,
+      "serviceAccountClientId": "depscout-dev-test",
+      "realmRoles": [
+        "user"
+      ]
+    }
+  ]
+}

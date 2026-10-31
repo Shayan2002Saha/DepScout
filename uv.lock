@@ -15,6 +15,7 @@ members = [
     "depscout",
     "depscout-core",
     "depscout-mcp",
+    "depscout-setup",
 ]
 
 [[package]]
@@ -392,6 +393,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "depscout-core" },
     { name = "depscout-mcp" },
+    { name = "depscout-setup" },
 ]
 
 [package.dev-dependencies]
@@ -405,6 +407,7 @@ dev = [
 requires-dist = [
     { name = "depscout-core", editable = "packages/core" },
     { name = "depscout-mcp", editable = "packages/mcp-server" },
+    { name = "depscout-setup", editable = "packages/setup" },
 ]
 
 [package.metadata.requires-dev]
@@ -445,6 +448,11 @@ requires-dist = [
     { name = "depscout-core", editable = "packages/core" },
     { name = "fastmcp", specifier = "==4.0.10" },
 ]
+
+[[package]]
+name = "depscout-setup"
+version = "0.0.1"
+source = { editable = "packages/setup" }
 
 [[package]]
 name = "dnspython"

@@ -22,6 +22,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    3. [Looking ahead: jobs on Redis (Phase 2)](#53-looking-ahead-jobs-on-redis-phase-2)
    4. [Looking ahead: the app backend and durable agent runs (Phase 3)](#54-looking-ahead-the-app-backend-and-durable-agent-runs-phase-3)
    5. [Looking ahead: running remotely, logging in and permissions (Phase 2)](#55-looking-ahead-running-remotely-logging-in-and-permissions-phase-2)
+   6. [The local Compose stack (DS-34)](#56-the-local-compose-stack-ds-34)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1945,6 +1946,8 @@ checked against the versions pinned in Phase 2.
 
 #### The containers, and one Compose file
 
+*Built in DS-34: see §5.6. The worker container joins in DS-40.*
+
 By the end of Phase 2, `docker compose up` (DS-34) starts the whole remote setup on one machine:
 
 | Container | What it is |
@@ -2157,6 +2160,10 @@ for the job tools. On `tools/list` the server checks the token (signature, expir
 its `scope` list (it does not look at the role to work out scopes; Keycloak already did) and lists
 only the tools whose scope is in it. The token above sees everything except the three
 `analysis:static` tools, which PLAN.md gives to "verified" users.
+
+In Keycloak, scopes are linked only to roles that don't contain other roles: a composite role in a
+scope link counts as every role it contains, which would pass the scope on to all of them (found in
+DS-34, §5.6).
 
 **Hiding a tool is not the protection; checking every call is.** MCP is plain JSON messages over HTTP:
 `tools/list` and `tools/call` are separate requests, and nothing makes a client list before calling.
@@ -2482,6 +2489,327 @@ What it must get right:
 
 It's a small Python command rather than shell: Python's `secrets` module, reliable `.env` handling,
 and pytest tests that running it twice changes nothing and that it never overwrites a value.
+
+### 5.6 The local Compose stack (DS-34)
+
+*Built in DS-34* (`deploy/compose/`, `Dockerfile`, `packages/setup`). It turns the plan in §5.5
+into a stack that runs on one machine:
+
+```bash
+uv run depscout-setup                                              # once: creates deploy/compose/.env
+docker compose -f deploy/compose/docker-compose.yml up -d --build  # start
+docker compose -f deploy/compose/docker-compose.yml down           # stop (-v also deletes the data)
+```
+
+#### What runs
+
+| Container | Image | What it does |
+| --- | --- | --- |
+| `proxy` | Caddy 2.11.4 | The only container with published ports (80 and 443): HTTPS, routing, limits |
+| `keycloak` | Keycloak 26.7.5 | Logins and tokens, served at `/auth` |
+| `redis` | Redis 8.10.1 | Job queue and records (used from DS-40), with append-only persistence |
+| `mcp-server` | `depscout-server:dev`, built here | `depscout-mcp --http` (§5.1) |
+
+The worker joins in DS-40, when there is a `depscout-worker` program to run. Every image is pinned
+by digest, to a build at least two weeks old. The containers sit on two networks: `edge` (proxy,
+Keycloak, server; with internet access, which the server needs for PyPI, OSV and GitHub) and `data`
+(Redis and the server), which is *internal*: Redis has no route to the internet and no published
+port. The proxy, Redis and the server also run with a read-only filesystem (temporary space in
+memory), no Linux capabilities beyond what they need, and no way to gain privileges.
+
+Redis is used under its AGPLv3 licence option (since Redis 8 it offers three). AGPL's extra duty
+applies only to someone who changes Redis itself and offers it over a network; DepScout runs the
+unmodified official image as a separate service. Valkey, a BSD-licensed fork, is a drop-in
+replacement for teams that avoid AGPL. Redis's password is written into a config file in memory
+when it starts, rather than onto its command line, where `ps` and `docker inspect` would show it.
+
+#### One Dockerfile, two images
+
+The `Dockerfile` has two targets built from the same code: `server` (316 MB, no scanners) and
+`worker` (504 MB, the same plus GuardDog from its separately locked `tools/scanners` environment).
+The server faces the network and never runs GuardDog in remote mode, so it carries less software
+that could be attacked. Both install exactly what `uv.lock` says, with hashes, and run as an
+unprivileged user. Dependencies are installed in their own layer first, so changing DepScout's code
+doesn't reinstall them.
+
+GuardDog tries to download lists of popular packages every time it starts. Without network access
+it fails, says so, and carries on; that matters for DS-43, where the worker loses network access.
+
+#### `depscout-setup`
+
+A small command (`packages/setup`, standard library only, because it handles secrets) that builds
+`deploy/compose/.env` from the committed `.env.example`, following the rules in "Generating the
+`.env` secrets" above:
+
+- It generates the Redis password, Keycloak's first admin password, the test client's secret and
+  the two test accounts' passwords: 256-bit random values from Python's `secrets` module.
+- It fills in only empty or missing values and never changes one that is set. When a newer
+  `.env.example` adds a setting, it is appended (this happened for real during DS-34, when
+  `DEPSCOUT_SERVER_COPIES` was added: the next run added it and left every secret alone).
+- It writes the file atomically with owner-only permissions (`600`), tightens them if they were
+  wider, and prints the names of what it generated, never the values.
+- It ends with what to back up and why: Keycloak and Redis keep these secrets from their first
+  start, so a lost `.env` can't simply be regenerated.
+
+Eleven tests cover it, including that a second run changes nothing, that existing values survive,
+that no secret reaches the output, and that the committed example holds no secret.
+
+#### The realm: roles, scopes and clients
+
+`deploy/compose/keycloak/depscout-realm.json` is imported on Keycloak's first start (later starts
+keep what Keycloak has stored). It holds no secrets: `${DEPSCOUT_TEST_CLIENT_SECRET}` and the test
+passwords are placeholders that Keycloak fills from the environment, which Compose fills from `.env`.
+
+- **Roles:** `user`, `verified`, `admin`, `superadmin`. Every new account gets `user`.
+- **Scopes:** the six from PLAN.md. Each is linked to the roles that may have it; a client asking for
+  a scope gets it only if the person holds one of those roles:
+
+  | Scope | Roles |
+  | --- | --- |
+  | `registry:read`, `vuln:read`, `assess:run`, `jobs:read` | user, admin, superadmin |
+  | `analysis:static` | verified, admin, superadmin |
+  | `analysis:sandbox` | superadmin |
+
+- **Audience:** every token carries `aud: depscout-mcp`, the name the server will check (ADR-0003).
+- **Clients:** `depscout-mcp` (only an audience name; it never logs in), `depscout-cli` (a public
+  client for MCP clients on your machine, login with PKCE, no secret) and `depscout-dev-test` (for
+  scripted checks: client credentials and test-user passwords; development only).
+- **Test accounts:** `dev-user` (role `user`) and `dev-admin` (roles `user` and `admin`).
+- Access tokens last 5 minutes.
+
+Checked on the running stack: `dev-user` gets `registry:read`, `vuln:read`, `assess:run` and
+`jobs:read`; `dev-admin` gets those plus `analysis:static`; nobody gets `analysis:sandbox`; a wrong
+password or client secret is refused.
+
+**Two things testing found.** First, Keycloak treats a *composite* role (one that contains other
+roles) in a scope link as all the roles it contains. With `superadmin` containing `admin` and
+`admin` containing `user`, linking `analysis:sandbox` to `superadmin` gave it to every user. So
+DepScout's roles are kept separate, never nested, and an account gets each role it needs
+explicitly; Keycloak *groups* are the right tool for handing out a bundle of roles later. Second,
+on import Keycloak ignored the default role's contents when they were given only in the
+`defaultRole` setting, so `dev-user` had no tool scopes; the default role is now defined in the
+role list itself.
+
+#### The proxy
+
+Caddy's configuration is split in two. `Caddyfile` holds what applies to everything: HTTPS, a 1 MB
+limit on request bodies (MCP messages and logins are small), timeouts, security headers, and a
+404 for unknown paths. The routes to each service live in `routes/*.caddy`, imported into the
+site: `routes/mcp.caddy` sends `/auth` to Keycloak and `/mcp` and `/health` to the server copies.
+Each part of DepScout brings its own routes file, so the Phase 3 web app will add
+`routes/app.caddy` without editing the MCP one. Keycloak's admin console (`/auth/admin`) answers
+only requests from private networks (this machine, a VPN), never from the internet.
+
+Three things testing found. Caddy answers a request for a host name it doesn't serve with an empty
+`200`: it never reached DepScout, but looked like success, so other names now get an explicit
+`421 Misdirected Request`. Caddy's `handle` takes one path, so several paths need a named matcher.
+And the proxy's health check uses a small internal listener (port 8081, not published), because a
+check over HTTPS to `127.0.0.1` fails: the certificate is for the public name, not that address.
+
+#### Certificates and HTTPS
+
+**Where the certificate comes from.** Caddy makes or fetches it by itself ("automatic HTTPS"), and
+how depends on the name in `DEPSCOUT_PUBLIC_HOST`:
+
+- **`localhost`** (the default): no public authority certifies `localhost`, so on its first start
+  Caddy creates its own small *certificate authority* (a root certificate and its private key) and
+  signs a short-lived certificate for `localhost` with it. Both live in the `caddy-data` volume.
+- **A real domain** whose DNS points at the server: Caddy gets a certificate from Let's Encrypt and
+  renews it before it expires. It needs no Certbot: Caddy speaks ACME, the protocol Certbot uses, by
+  itself (falling back to ZeroSSL if Let's Encrypt is unavailable).
+
+**What "trusting the certificate" means.** On every HTTPS connection the client checks that the
+server's certificate is signed by an authority it already trusts. The operating system, browsers,
+Python and Node each carry a list of public authorities, such as Let's Encrypt. Caddy's local
+authority is on none of them, so clients refuse to connect ("unable to verify", "self-signed").
+Trusting it means adding its root certificate to a client's list: for one program (`curl
+--cacert`, `SSL_CERT_FILE` for Python, `NODE_EXTRA_CA_CERTS` for Node tools such as the MCP
+Inspector), or for the whole system or browser (on WSL, Windows browsers use the Windows
+certificate store). The README shows how to copy the root out. One caution: that root's private
+key could sign a certificate for *any* site, and a machine that trusts the root would believe it.
+It stays in the `caddy-data` volume on your machine; don't copy it elsewhere, and remove the trust
+when you stop using the stack. With Let's Encrypt there is nothing to trust by hand: every client
+already does.
+
+**Is HTTPS required?** Not on your own machine: the OAuth and MCP rules require HTTPS for every
+login-related address *except* `localhost`, and Keycloak (`sslRequired: external`) likewise allows
+plain HTTP only from private addresses. It is required as soon as anyone connects from another
+machine, because tokens and passwords would otherwise cross the network readable by anyone in
+between. The stack uses HTTPS on `localhost` too, so it behaves like production: the addresses
+inside tokens (the issuer is `https://localhost/auth/realms/depscout`) and secure-cookie rules are
+the same, and there is no second, HTTP-only setup that could hide bugs.
+
+**`localhost` only works on this machine.** It always means "the machine I'm on", so a client
+elsewhere can't use it, and the certificate is for that name only. Tested from this machine's
+network address (`192.168.29.11`):
+
+| Request | Result |
+| --- | --- |
+| `http://192.168.29.11/mcp` | `308`: only a redirect to HTTPS, no content |
+| `https://192.168.29.11/mcp` | No connection: the certificate is for `localhost`, so the TLS handshake fails |
+| Ports 8000 (server) and 8080 (Keycloak) directly | No answer: they aren't published |
+
+To serve by IP address, set `DEPSCOUT_PUBLIC_HOST` to it: Caddy then makes a local certificate for
+that address, the server accepts it as a host name, and Keycloak puts it in its tokens. Every other
+machine (and every colleague's browser, for the Phase 3 web app) must then trust Caddy's root. On
+WSL, other machines can't reach it at all by default: WSL 2 sits behind Windows networking and
+needs port forwarding or its "mirrored" networking mode.
+
+**Public and private IP addresses.** A *public* address is unique on the internet and reachable
+from anywhere the firewall allows: an internet provider gives one to a home or office router, and a
+cloud server gets its own. A *private* address comes from ranges set aside for internal networks
+(`10.x.x.x`, `172.16–31.x.x`, `192.168.x.x`); every home and office reuses them, so they mean nothing
+outside that network, and the router shares its one public address among them.
+
+**Domains.** A domain is bought from a registrar (Cloudflare, Namecheap, Porkbun and others; about
+$10 a year for a `.com` or `.org`), then pointed at the server with a DNS record such as
+`depscout.example.org → 203.0.113.7` (the server's public address). A company usually owns one
+already, and its IT team adds a name under it.
+
+**The Let's Encrypt path.** Three conditions, then nothing else to do:
+
+1. the name's DNS record points at the server's public IP;
+2. ports 80 and 443 are open to the internet (Let's Encrypt connects there to check that you
+   control the name);
+3. `DEPSCOUT_PUBLIC_HOST=depscout.example.org` in `.env`.
+
+Then `docker compose up`: Caddy gets the certificate within seconds and renews it, and Keycloak's
+addresses follow from the same setting.
+
+**What a self-hoster uses.** Caddy's own authority is only for running on your own machine:
+
+| Where it runs | Certificate |
+| --- | --- |
+| Your own computer (`localhost`) | Caddy's local authority, trusted on that machine |
+| A server reachable from the internet, with a domain | Let's Encrypt, automatic |
+| A company server reachable only inside the company | The company's own certificate authority (most companies have one, already trusted by their machines), given to Caddy as a certificate and key file; or Let's Encrypt's DNS method (below) |
+| Behind a company's existing proxy or load balancer that does HTTPS | That proxy's certificate; Caddy is optional |
+
+**Internal names and IP addresses.** A made-up internal name (`depscout.local`, `.internal`,
+`.corp`) can never get a Let's Encrypt certificate: it isn't a real public domain, so nobody can
+prove they own it. An internal name under a real domain you own (`depscout.internal.company.com`,
+resolvable only inside the company) can, but not automatically: Let's Encrypt can't connect to the
+server, so ownership is proved by a temporary record in the domain's public DNS (the "DNS
+challenge"), which needs a Caddy build with the DNS provider's plugin and an API key for it. The
+name also becomes public in the certificate-transparency logs, which list every certificate issued.
+Private IP addresses can never get a public certificate, since nobody outside can verify who owns
+them. Let's Encrypt has recently started certifying public IP addresses, with short-lived
+certificates (about six days, renewed automatically); whether our Caddy version asks for them by
+itself is unverified. A domain is the normal route.
+
+**Can an MCP server over HTTP be used without HTTPS?** In general yes: Streamable HTTP is MCP over
+HTTP, and whether it's encrypted is a deployment choice (DS-35's tests use plain
+`http://127.0.0.1`). Beyond your own machine HTTPS is required in practice, by the MCP
+authorization rules and by many clients, which won't connect to a remote `http://` address. In
+DepScout's stack nobody from outside can connect without HTTPS: the proxy only redirects plain HTTP,
+the server's and Keycloak's ports aren't published, and Keycloak refuses logins over plain HTTP from
+non-private addresses. The one way around it would be running `depscout-mcp --http` directly on a
+network address without the proxy, which is why it listens only on `127.0.0.1` by default.
+
+#### Server copies and jobs
+
+The proxy spreads requests round-robin across server copies (checked: with two copies, each got
+half), and stateless HTTP (ADR-0003) means any copy can answer any request. But until jobs move to
+Redis (DS-40), each copy keeps its own: with two copies, three of six status checks for a job went
+to the copy that hadn't started it and were told the job didn't exist. So the number of copies is a
+setting, `DEPSCOUT_SERVER_COPIES`, which defaults to 1; DS-40 makes it 2.
+
+#### The web app later, and the MCP server on its own
+
+The MCP server depends only on Keycloak and Redis, never on the web app, and it can also run without
+this stack: over stdio, with `--http` directly, or behind an installation's own proxy (nginx, a
+Kubernetes ingress). The files keep it that way. `docker-compose.yml` stays the MCP stack, usable
+on its own. Phase 3 adds a second file that *includes* it (Compose's `include`) and adds the web
+app's services and its routes file, so one command starts everything:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up        # MCP server only
+docker compose -f deploy/compose/docker-compose.full.yml up   # MCP server + web app (Phase 3)
+```
+
+Whether the included file can be adjusted from the including one (to give the proxy the web app's
+routes file) is to be checked when that file is written; the fallback is the proxy importing every
+`routes/*.caddy`, where the web app's routes answer `502` if it isn't running. Whether the web app
+gets its own host name (`app.example.org`) or a path on the same one is a Phase 3 decision.
+
+#### Email: not yet, and how it will work
+
+Logging in needs no email: a password on Keycloak's login page, or a company's sign-in (Entra ID,
+Google, GitHub), where that provider handles passwords. Email is for the self-service parts around
+logins: "forgot password" links, invitations (an admin creates an account and Keycloak emails a
+"set your password" link, the safer default in §5.5), email-address verification, and notices such
+as "your password was changed". Later the web app might also email things like "your assessment
+finished"; that's a Phase 3 choice.
+
+**Today Keycloak sends no email.** Sending needs an SMTP server configured in the realm, and the
+realm file has none, so "forgot password" and email verification are off and the login page offers
+neither. An email action triggered by hand (such as "send a set-password email" from the admin
+console) fails with "Failed to send email", and nothing goes out. Nothing is missing meanwhile: an
+admin can set or reset passwords directly, and the test users get theirs from `.env`.
+
+**Keycloak sends email but doesn't run a mail server.** It connects to an existing SMTP server or
+sending service (a company's Microsoft 365 or Google Workspace; Amazon SES, SendGrid, Mailgun,
+Postmark) and hands the message over. The settings (host, port, sender address, login, TLS) belong
+in the realm, entered in the admin console under *Realm settings → Email*, so the password lives in
+Keycloak, not in `.env` or the repository.
+
+**For development, a mail catcher: Mailpit.** It's a fake mail server that runs as one more
+container:
+
+1. Mailpit listens for email on port 1025 inside the Compose network, as Redis listens on 6379.
+2. The realm's SMTP setting points at it, for example:
+
+   ```json
+   "smtpServer": {
+     "host": "mailpit", "port": "1025",
+     "from": "noreply@depscout.invalid", "fromDisplayName": "DepScout",
+     "auth": "false", "starttls": "false"
+   }
+   ```
+
+   Compose's internal DNS turns the name `mailpit` into the container's address, as it does for
+   `keycloak` and `mcp-server`.
+3. When Keycloak sends an email (a reset link, say), it connects to `mailpit:1025` and hands the
+   message over exactly as it would to a real mail server; it can't tell the difference.
+4. Mailpit keeps the message instead of delivering it, and shows every message in a small web page,
+   reachable only from your machine (through a proxy route limited to private addresses, or a port
+   bound to `127.0.0.1`). You open it, see "Reset your password", and click the link to test the
+   whole flow.
+
+Nothing ever leaves the machine: Mailpit never forwards mail, so test emails to made-up addresses go
+nowhere, and no login or TLS is needed because the traffic stays on the internal Docker network. In
+production only the realm's SMTP setting changes: a real mail server or sending service, typically
+on port 587 with encryption (STARTTLS) and a login. Mailpit would be in the dev stack only, for
+example behind a Compose profile so it starts only when asked for.
+
+This is planned for when the first invitation or password-reset flow is built (most likely with the
+Phase 3 web app; noted on DS-3), and the exact settings will be checked against the pinned Keycloak
+version then.
+
+#### Images in CI, and where they go
+
+A second workflow, `images.yml`, builds both images, checks that they start without network access
+(the server's version, its unprivileged user, GuardDog's version), validates the Caddyfile, and
+checks the Compose file with throwaway secrets from `depscout-setup`. To save Actions minutes it
+runs only when something that shapes an image or the stack changes: the Dockerfile, the lock and
+project files, the scanners' environment, `deploy/compose/` or the workflow itself.
+
+The images it builds are thrown away: each run gets a fresh virtual machine, which is deleted when
+the job ends. That's intended; the job only proves the images and the stack's files still work.
+Locally, `docker compose up --build` builds into your own Docker (`docker image ls` lists
+`depscout-server:dev`), where they stay. Publishing is Phase 6, most likely to GitHub's container
+registry (`ghcr.io`). One thing to plan for then: on GitHub Free, a private repository's packages get
+about 500 MB of storage, and the worker image alone is 504 MB, so it will take a public repository,
+a slimmer worker image, or another registry.
+
+#### Testing with Redis in CI
+
+The job runner's tests (DS-40 onward) need a real Redis: crash recovery, retries and TLS are exactly
+what an in-memory fake couldn't show in the DS-33 spike. The plan is a Redis service container in
+the CI job, used only by tests marked `redis`, which are skipped locally when no Redis is running
+(and made to fail rather than skip in CI, as the GuardDog tests are). A service container is a local
+process on the runner, not the live network, and adds seconds, not minutes. It is set up in DS-40,
+with the first test that needs it.
 
 ## 6. Testing and labelled packages
 

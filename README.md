@@ -168,6 +168,51 @@ Every finding links to its evidence, for example
 `{"source": "https://osv.dev/vulnerability/GHSA-8g5g-8vmr-9782", "observation": "OSV.dev lists GHSA-8g5g-8vmr-9782 as affecting pillow 2.2.1"}`.
 The report also lists every finding with how it was weighed, and each check's result.
 
+## Running the remote stack (Docker Compose)
+
+The remote, multi-user setup runs as containers: a Caddy proxy (the one public entry point, with
+HTTPS), Keycloak (logins), Redis (jobs, from DS-40) and the MCP server over HTTP. You need Docker
+with Compose.
+
+```bash
+uv run depscout-setup                                              # once: creates deploy/compose/.env
+docker compose -f deploy/compose/docker-compose.yml up -d --build  # start
+docker compose -f deploy/compose/docker-compose.yml down           # stop (add -v to delete all data)
+```
+
+`depscout-setup` generates every internal password and secret into `deploy/compose/.env`,
+readable only by you. It never changes a value that is already set, so it's safe to run again.
+Back that file up, and never commit it (git ignores it).
+
+| Address | What |
+| --- | --- |
+| `https://localhost/mcp` | The MCP server |
+| `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
+
+Two test accounts are created on the first start: `dev-user` and `dev-admin`, with their passwords
+in `.env`.
+
+**The certificate.** On `localhost`, Caddy signs its own certificate with a local certificate
+authority, which your browser and tools don't know yet. Copy its root certificate out and give it
+to the client you use:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml cp \
+  proxy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+curl --cacert caddy-root.crt https://localhost/health        # curl
+export NODE_EXTRA_CA_CERTS="$PWD/caddy-root.crt"              # Node tools (MCP Inspector)
+export SSL_CERT_FILE="$PWD/caddy-root.crt"                    # Python tools
+```
+
+That root can sign a certificate for any site, so keep it on your machine. On a server with a real
+domain, set `DEPSCOUT_PUBLIC_HOST` in `.env` to that name (its DNS pointing at the server, ports 80
+and 443 open), and Caddy gets a Let's Encrypt certificate by itself: nothing to trust by hand. See
+[EXPLANATION §5.6](docs/EXPLANATION.md#56-the-local-compose-stack-ds-34) for IP addresses,
+company networks and internal names.
+
+For now the server has no login (OAuth arrives in DS-36), and it runs as one copy, because each
+copy keeps its own jobs until they move to Redis (DS-40).
+
 ## Limitations
 
 - **PyPI only.** npm and other ecosystems are out of scope.
