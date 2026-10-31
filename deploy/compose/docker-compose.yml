@@ -1,0 +1,147 @@
+# DepScout's local development stack (DS-34; EXPLANATION §5.5).
+#
+#   uv run depscout-setup                                   # once: creates .env with secrets
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+#   docker compose -f deploy/compose/docker-compose.yml down   # stop (add -v to delete data)
+#
+# Only the proxy is reachable from outside: https://localhost/mcp (the MCP server) and
+# https://localhost/auth (Keycloak). The worker joins in DS-40, and OAuth on the server in DS-36.
+
+name: depscout
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  proxy:
+    image: caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEPSCOUT_PUBLIC_HOST: ${DEPSCOUT_PUBLIC_HOST:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./routes:/etc/caddy/routes:ro
+      - caddy-data:/data # certificates, including the local authority's root
+      - caddy-config:/config
+    tmpfs: [/tmp]
+    <<: *hardening
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      # An internal listener (Caddyfile, port 8081, not published).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [edge]
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85
+    restart: unless-stopped
+    # Development mode: built-in database on a volume, HTTP inside the network (the proxy does
+    # HTTPS). The realm is imported on the first start only; later starts keep what's stored.
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run uv run depscout-setup first}
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HOSTNAME: https://${DEPSCOUT_PUBLIC_HOST:-localhost}/auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+      # Filled into the realm file's ${...} placeholders on import.
+      DEPSCOUT_TEST_CLIENT_SECRET: ${DEPSCOUT_TEST_CLIENT_SECRET:?run uv run depscout-setup first}
+      DEPSCOUT_DEV_USER_PASSWORD: ${DEPSCOUT_DEV_USER_PASSWORD:?run uv run depscout-setup first}
+      DEPSCOUT_DEV_ADMIN_PASSWORD: ${DEPSCOUT_DEV_ADMIN_PASSWORD:?run uv run depscout-setup first}
+    volumes:
+      - keycloak-data:/opt/keycloak/data
+      - ./keycloak/depscout-realm.json:/opt/keycloak/data/import/depscout-realm.json:ro
+    healthcheck:
+      # The image has no curl: ask the management port with bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /auth/health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [edge]
+
+  redis:
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+    restart: unless-stopped
+    # The password goes into a config file in memory, not onto the command line (where `ps` and
+    # `docker inspect` would show it). Append-only persistence keeps jobs across restarts.
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        printf 'requirepass %s\nappendonly yes\ndir /data\n' "$$REDIS_PASSWORD" > /tmp/redis.conf &&
+        exec redis-server /tmp/redis.conf
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?run uv run depscout-setup first}
+      REDISCLI_AUTH: ${REDIS_PASSWORD} # lets the health check's redis-cli log in
+    volumes:
+      - redis-data:/data
+    tmpfs: [/tmp]
+    user: redis # the image's own entrypoint, which would switch to this user, is replaced above
+    <<: *hardening
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Only the internal network: Redis has no route to the internet and no published port.
+    networks: [data]
+
+  mcp-server:
+    build:
+      context: ../..
+      target: server
+    image: depscout-server:dev
+    restart: unless-stopped
+    deploy:
+      # Server copies behind the proxy. Stateless HTTP needs no stickiness, but until jobs move to
+      # Redis (DS-40) each copy keeps its own jobs, so with 2 a status request can reach the copy
+      # that doesn't know the job. DS-40 makes 2 the default.
+      replicas: ${DEPSCOUT_SERVER_COPIES:-1}
+    environment:
+      DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost}
+      DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    tmpfs: [/tmp]
+    <<: *hardening
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    # edge: reached by the proxy, and out to PyPI, OSV and GitHub. data: Redis (used from DS-40).
+    networks: [edge, data]
+
+networks:
+  edge: {}
+  data:
+    internal: true
+
+volumes:
+  caddy-data: {}
+  caddy-config: {}
+  keycloak-data: {}
+  redis-data: {}

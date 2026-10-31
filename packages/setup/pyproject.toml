@@ -1,0 +1,14 @@
+[project]
+name = "depscout-setup"
+version = "0.0.1"
+description = "Generates the internal secrets of a DepScout installation into its .env file"
+requires-python = ">=3.12"
+# Standard library only: it handles secrets, so it carries no third-party code.
+dependencies = []
+
+[project.scripts]
+depscout-setup = "depscout_setup.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

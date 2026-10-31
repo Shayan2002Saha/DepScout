@@ -1,0 +1,50 @@
+# The one public entry point of the Compose stack (EXPLANATION §5.6): HTTPS, size limits and
+# timeouts here; the routes to each service in routes/*.caddy.
+{
+	# Caddy's admin API is not needed: the configuration comes from this file only.
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			write 2m
+			idle 2m
+		}
+	}
+}
+
+# For `localhost` Caddy issues a certificate from its own local authority; for a real domain
+# whose DNS points here, it gets a public one by itself.
+{$DEPSCOUT_PUBLIC_HOST} {
+	# MCP messages and logins are small; anything bigger is refused before it reaches a service.
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	# Each part of DepScout brings its own routes (routes/mcp.caddy; the web app adds its own in
+	# Phase 3), so adding one never means editing another's.
+	import routes/*.caddy
+
+	handle {
+		respond 404
+	}
+}
+
+# Any other host name: refused, so it's visible in the logs. (Caddy's default answer for a name
+# it doesn't serve is an empty 200, which never reaches DepScout but looks like success.)
+https:// {
+	tls internal
+	respond "Misdirected Request" 421
+}
+
+# Internal only (the port isn't published): the container's health check. It shows that Caddy
+# loaded this file and is serving; the services behind it have health checks of their own.
+http://:8081 {
+	respond /ready 200
+}

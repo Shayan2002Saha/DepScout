@@ -1,0 +1,12 @@
+# Only what the Dockerfile copies is needed; everything else stays out of the build context
+# (smaller, faster, and no local secrets or virtual environments in an image).
+**
+!pyproject.toml
+!uv.lock
+!packages/*/pyproject.toml
+!packages/*/README.md
+!packages/*/src/**
+!tools/scanners/pyproject.toml
+!tools/scanners/uv.lock
+**/__pycache__
+**/*.py[cod]

@@ -1,0 +1,39 @@
+# The MCP stack's routes: Keycloak and the MCP server. Imported into the public site by the
+# Caddyfile. Other parts (the Phase 3 web app) add their own file here instead of editing this one.
+
+# Keycloak's admin console and API: reachable only from private networks (this machine, a
+# VPN), never from the internet.
+@keycloak_admin {
+	path /auth/admin /auth/admin/*
+	not remote_ip private_ranges
+}
+handle @keycloak_admin {
+	respond 403
+}
+
+handle /auth/* {
+	reverse_proxy keycloak:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 30s
+		}
+	}
+}
+
+# The MCP server copies. Stateless HTTP (ADR-0003): any copy can answer any request, so
+# requests are spread round-robin, and a copy that fails is skipped for 30 seconds.
+@mcp path /mcp /mcp/* /health
+handle @mcp {
+	reverse_proxy {
+		dynamic a mcp-server 8000 {
+			refresh 5s
+		}
+		lb_policy round_robin
+		lb_try_duration 5s
+		fail_duration 30s
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+		}
+	}
+}
