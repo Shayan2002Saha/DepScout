@@ -67,11 +67,12 @@ Start the MCP server over stdio (an MCP client normally starts it for you):
 uv run depscout-mcp
 ```
 
-Or over Streamable HTTP, for remote use. There is no login yet (OAuth comes next), so keep it on
-localhost:
+Or over Streamable HTTP, for remote use. HTTP mode requires a login through Keycloak (the
+Compose stack below sets it up), and refuses to start without its settings. To try it on your own
+machine without a login:
 
 ```bash
-uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, health check at /health
+DEPSCOUT_AUTH=off uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, health check at /health
 ```
 
 ### Settings
@@ -81,6 +82,11 @@ uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, health check at /heal
 | `DEPSCOUT_GUARDDOG` | Path to the GuardDog program. Without it, `static_scan` is skipped and assessments end in `needs_review`. |
 | `GITHUB_TOKEN` | Optional, read-only. Raises GitHub's rate limit for the Git-tag check. It's the server's own token: never taken from, or passed to, a client. |
 | `DEPSCOUT_LOG_LEVEL` | Log level (default `INFO`). Logs go to stderr; stdout carries the MCP protocol. |
+| `DEPSCOUT_AUTH_ISSUER` | HTTP mode: the Keycloak realm's public address, as it appears in tokens (such as `https://localhost/auth/realms/depscout`). Required unless `DEPSCOUT_AUTH=off`. |
+| `DEPSCOUT_PUBLIC_URL` | HTTP mode: the address clients use to reach the server (such as `https://localhost`). |
+| `DEPSCOUT_AUTH_JWKS_URL` | HTTP mode: where to fetch Keycloak's public keys (default: the issuer's). |
+| `DEPSCOUT_AUTH_AUDIENCE` | HTTP mode: the audience tokens must name (default `depscout-mcp`). |
+| `DEPSCOUT_AUTH` | `off` runs HTTP mode without a login, for trying it on your own machine only. |
 | `DEPSCOUT_HTTP_HOST` | HTTP mode: address to listen on (default `127.0.0.1`; `0.0.0.0` in a container). |
 | `DEPSCOUT_HTTP_PORT` | HTTP mode: port (default `8000`). |
 | `DEPSCOUT_HTTP_ALLOWED_HOSTS` | HTTP mode: comma-separated host names clients may use besides localhost, such as the proxy's public name. Other names are refused. |
@@ -210,8 +216,33 @@ and 443 open), and Caddy gets a Let's Encrypt certificate by itself: nothing to 
 [EXPLANATION §5.6](docs/EXPLANATION.md#56-the-local-compose-stack-ds-34) for IP addresses,
 company networks and internal names.
 
-For now the server has no login (OAuth arrives in DS-36), and it runs as one copy, because each
-copy keeps its own jobs until they move to Redis (DS-40).
+### Connecting a client
+
+The server requires a login. A client that connects without one is pointed to Keycloak, registers
+itself, and opens your browser at Keycloak's login page; log in as `dev-user` or `dev-admin` and
+approve. Each client needs to trust Caddy's root certificate (above), and so does your browser,
+which shows the login page: otherwise it warns "Not secure". On Windows, double-click the `.crt`
+file, choose *Install Certificate*, *Current User*, and *Trusted Root Certification Authorities*.
+
+- **MCP Inspector:** `NODE_EXTRA_CA_CERTS="$PWD/caddy-root.crt" npx @modelcontextprotocol/inspector`,
+  then Streamable HTTP, `https://localhost/mcp`, and the OAuth flow.
+- **Claude Code:** `claude mcp add --transport http depscout-remote https://localhost/mcp`, start
+  Claude Code with `NODE_EXTRA_CA_CERTS` set, then `/mcp` and *Authenticate*.
+- **Claude Desktop,** through the `mcp-remote` bridge (its built-in connectors connect from
+  Anthropic's cloud, which can't reach a server on your machine or company network):
+
+  ```json
+  "depscout": {
+    "command": "npx",
+    "args": ["-y", "mcp-remote@0.15.2", "https://localhost/mcp"],
+    "env": { "NODE_EXTRA_CA_CERTS": "C:\\Users\\you\\depscout\\caddy-root.crt" }
+  }
+  ```
+
+For now: every valid login sees all tools, because limiting tools by scope is the next step
+(DS-37); `static_scan` fails with "GuardDog not installed", because the server image has no
+scanner and the workers that do arrive in DS-40; and the server runs as one copy, because each copy
+keeps its own jobs until they move to Redis (DS-40).
 
 ## Limitations
 
@@ -224,9 +255,10 @@ copy keeps its own jobs until they move to Redis (DS-40).
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.
 - **First releases always get `needs_review`,** because there is no earlier release to compare with.
-- **No login yet.** The stdio server has no login (per the MCP spec), and HTTP mode has none until
-  OAuth is added. Jobs live in the server's memory: they are lost on restart and aren't shared
-  between server copies.
+- **Tools aren't limited by scope yet.** HTTP mode requires a login, but every valid login sees
+  every tool until scope checks arrive (DS-37). The stdio server has no login (per the MCP spec).
+  Jobs live in the server's memory: they are lost on restart and aren't shared between server
+  copies.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and

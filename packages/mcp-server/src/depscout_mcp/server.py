@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.server.auth import AuthProvider
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -70,7 +71,10 @@ async def live_services() -> AsyncIterator[Services]:
             await runner.aclose()  # cancel unfinished jobs before the connections close
 
 
-def create_server(services: ServicesFactory = live_services) -> FastMCP[Any]:
+def create_server(
+    services: ServicesFactory = live_services, auth: AuthProvider | None = None
+) -> FastMCP[Any]:
+    """The server. ``auth`` checks tokens in HTTP mode (``depscout_mcp.auth``); stdio has none."""
     from depscout_mcp.client_log import ClientCapabilitiesLog
     from depscout_mcp.prompts import register_prompts
     from depscout_mcp.tools import register_tools
@@ -85,6 +89,7 @@ def create_server(services: ServicesFactory = live_services) -> FastMCP[Any]:
         instructions=INSTRUCTIONS,
         version=__version__,
         lifespan=lifespan,
+        auth=auth,
         # Unexpected exceptions reach the client only as a generic error: their messages can
         # quote package-controlled text. Tools report expected problems in their results.
         mask_error_details=True,

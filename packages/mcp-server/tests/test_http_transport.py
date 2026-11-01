@@ -7,61 +7,30 @@ separate process, as a container would.
 
 import asyncio
 import os
-import socket
 import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import anyio
 import httpx
 import pytest
 from fastmcp import Client
-from mcp_testing import fake_services
+from mcp_testing import bound_socket, fake_services, serving, wait_until_healthy
 from test_static_scan import fake_guarddog, guarddog_report
 
 from depscout_mcp import __version__
-from depscout_mcp.http_transport import MCP_PATH, HttpSettings, serve_http
+from depscout_mcp.http_transport import MCP_PATH, HttpSettings
 from depscout_mcp.server import create_server
 
 pytestmark = pytest.mark.anyio
 
 
-def bound_socket() -> socket.socket:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("127.0.0.1", 0))
-    return sock
-
-
-async def wait_until_healthy(base_url: str) -> None:
-    async with httpx.AsyncClient() as http:
-        for _ in range(600):  # up to 30 seconds: a fresh process imports a lot
-            try:
-                if (await http.get(f"{base_url}/health")).status_code == 200:
-                    return
-            except httpx.TransportError:
-                pass
-            await asyncio.sleep(0.05)
-    raise AssertionError("the server never became healthy")
-
-
 @asynccontextmanager
 async def running(tmp_path: Path, allowed_hosts: tuple[str, ...] = ()) -> AsyncIterator[str]:
-    """Serve over HTTP in this process; yields the base URL."""
+    """Serve over HTTP in this process, without login; yields the base URL."""
     server = create_server(fake_services(fake_guarddog(tmp_path, guarddog_report([]))))
-    sock = bound_socket()
-    port = sock.getsockname()[1]
-    settings = HttpSettings(port=port, allowed_hosts=allowed_hosts)
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(serve_http, server, settings, [sock])
-        base_url = f"http://127.0.0.1:{port}"
-        await wait_until_healthy(base_url)
-        try:
-            yield base_url
-        finally:
-            tasks.cancel_scope.cancel()
-    sock.close()
+    async with serving(server, allowed_hosts) as base_url:
+        yield base_url
 
 
 # --- Settings -------------------------------------------------------------------------------
@@ -172,6 +141,7 @@ async def test_depscout_mcp_http_serves_from_its_environment() -> None:
     env: Mapping[str, str] = {
         **{key: value for key, value in os.environ.items() if key != "GITHUB_TOKEN"},
         "DEPSCOUT_HTTP_PORT": str(port),
+        "DEPSCOUT_AUTH": "off",  # no Keycloak here; login is tested in test_auth.py
     }
     process = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -194,3 +164,25 @@ async def test_depscout_mcp_http_serves_from_its_environment() -> None:
         stdout, stderr = await process.communicate()
     assert stdout == b""  # logs go to stderr in HTTP mode too
     assert b"starting on HTTP" in stderr
+
+
+async def test_depscout_mcp_http_refuses_to_start_without_login_settings() -> None:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("DEPSCOUT_AUTH", "DEPSCOUT_PUBLIC_URL")) and key != "GITHUB_TOKEN"
+    }
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "depscout_mcp",
+        "--http",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    async with asyncio.timeout(60):
+        stdout, stderr = await process.communicate()
+    assert process.returncode == 2
+    assert stdout == b""
+    assert b"DEPSCOUT_AUTH_ISSUER" in stderr

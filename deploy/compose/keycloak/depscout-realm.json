@@ -7,8 +7,11 @@
   "loginWithEmailAllowed": true,
   "bruteForceProtected": true,
   "accessTokenLifespan": 300,
-  "ssoSessionIdleTimeout": 1800,
-  "ssoSessionMaxLifespan": 36000,
+  "ssoSessionIdleTimeout": 28800,
+  "ssoSessionMaxLifespan": 86400,
+  "offlineSessionIdleTimeout": 28800,
+  "offlineSessionMaxLifespanEnabled": true,
+  "offlineSessionMaxLifespan": 86400,
   "roles": {
     "realm": [
       {
@@ -126,12 +129,13 @@
       ]
     },
     {
-      "name": "depscout-mcp-audience",
-      "description": "Names the DepScout MCP server as the token's audience (ADR-0003)",
+      "name": "registry:read",
+      "description": "Package metadata, versions and provenance",
       "protocol": "openid-connect",
       "attributes": {
-        "include.in.token.scope": "false",
-        "display.on.consent.screen": "false"
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Read package metadata, versions and provenance"
       },
       "protocolMappers": [
         {
@@ -147,16 +151,6 @@
       ]
     },
     {
-      "name": "registry:read",
-      "description": "Package metadata, versions and provenance",
-      "protocol": "openid-connect",
-      "attributes": {
-        "include.in.token.scope": "true",
-        "display.on.consent.screen": "true",
-        "consent.screen.text": "Read package metadata, versions and provenance"
-      }
-    },
-    {
       "name": "vuln:read",
       "description": "OSV advisory lookups",
       "protocol": "openid-connect",
@@ -164,7 +158,19 @@
         "include.in.token.scope": "true",
         "display.on.consent.screen": "true",
         "consent.screen.text": "Look up known vulnerabilities"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     },
     {
       "name": "analysis:static",
@@ -174,7 +180,19 @@
         "include.in.token.scope": "true",
         "display.on.consent.screen": "true",
         "consent.screen.text": "Download and analyse package releases"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     },
     {
       "name": "analysis:sandbox",
@@ -184,7 +202,19 @@
         "include.in.token.scope": "true",
         "display.on.consent.screen": "true",
         "consent.screen.text": "Install packages in an isolated sandbox"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     },
     {
       "name": "assess:run",
@@ -194,7 +224,19 @@
         "include.in.token.scope": "true",
         "display.on.consent.screen": "true",
         "consent.screen.text": "Run package assessments"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     },
     {
       "name": "jobs:read",
@@ -204,7 +246,19 @@
         "include.in.token.scope": "true",
         "display.on.consent.screen": "true",
         "consent.screen.text": "Read your own jobs"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "audience depscout-mcp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-mcp",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "scopeMappings": [
@@ -257,8 +311,7 @@
   ],
   "defaultDefaultClientScopes": [
     "basic",
-    "roles",
-    "depscout-mcp-audience"
+    "roles"
   ],
   "defaultOptionalClientScopes": [
     "profile",
@@ -308,8 +361,7 @@
       "protocol": "openid-connect",
       "defaultClientScopes": [
         "basic",
-        "roles",
-        "depscout-mcp-audience"
+        "roles"
       ],
       "optionalClientScopes": [
         "profile",
@@ -336,8 +388,7 @@
       "protocol": "openid-connect",
       "defaultClientScopes": [
         "basic",
-        "roles",
-        "depscout-mcp-audience"
+        "roles"
       ],
       "optionalClientScopes": [
         "profile",
@@ -396,5 +447,150 @@
         "user"
       ]
     }
-  ]
+  ],
+  "components": {
+    "org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy": [
+      {
+        "name": "Consent Required",
+        "providerId": "consent-required",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {}
+      },
+      {
+        "name": "Full Scope Disabled",
+        "providerId": "scope",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {}
+      },
+      {
+        "name": "Allowed Client Scopes",
+        "providerId": "allowed-client-templates",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {
+          "allow-default-scopes": [
+            "true"
+          ]
+        }
+      },
+      {
+        "name": "Allowed Protocol Mapper Types",
+        "providerId": "allowed-protocol-mappers",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {
+          "allowed-protocol-mapper-types": [
+            "oidc-sha256-pairwise-sub-mapper",
+            "oidc-address-mapper",
+            "oidc-full-name-mapper",
+            "oidc-usermodel-attribute-mapper",
+            "oidc-usermodel-property-mapper",
+            "saml-user-property-mapper",
+            "saml-user-attribute-mapper",
+            "saml-role-list-mapper"
+          ]
+        }
+      },
+      {
+        "name": "Max Clients Limit",
+        "providerId": "max-clients",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {
+          "max-clients": [
+            "100"
+          ]
+        }
+      },
+      {
+        "name": "Allowed Registration Web Origins",
+        "providerId": "registration-web-origins",
+        "subType": "anonymous",
+        "subComponents": {},
+        "config": {}
+      },
+      {
+        "name": "Allowed Client Scopes",
+        "providerId": "allowed-client-templates",
+        "subType": "authenticated",
+        "subComponents": {},
+        "config": {
+          "allow-default-scopes": [
+            "true"
+          ]
+        }
+      },
+      {
+        "name": "Allowed Protocol Mapper Types",
+        "providerId": "allowed-protocol-mappers",
+        "subType": "authenticated",
+        "subComponents": {},
+        "config": {
+          "allowed-protocol-mapper-types": [
+            "oidc-sha256-pairwise-sub-mapper",
+            "oidc-address-mapper",
+            "oidc-full-name-mapper",
+            "oidc-usermodel-attribute-mapper",
+            "oidc-usermodel-property-mapper",
+            "saml-user-property-mapper",
+            "saml-user-attribute-mapper",
+            "saml-role-list-mapper"
+          ]
+        }
+      },
+      {
+        "name": "Allowed Registration Web Origins",
+        "providerId": "registration-web-origins",
+        "subType": "authenticated",
+        "subComponents": {},
+        "config": {}
+      }
+    ]
+  },
+  "clientProfiles": {
+    "profiles": [
+      {
+        "name": "localhost-callbacks-only",
+        "description": "Logins may only be sent back to the user's own machine (http on localhost or 127.0.0.1)",
+        "executors": [
+          {
+            "executor": "secure-redirect-uris-enforcer",
+            "configuration": {
+              "allow-ipv4-loopback-address": "true",
+              "allow-http-scheme": "true",
+              "allow-permitted-domains": [
+                "localhost",
+                "127.0.0.1"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "clientPolicies": {
+    "policies": [
+      {
+        "name": "self-registered-clients",
+        "description": "Clients that registered themselves (MCP clients), when they register or change their registration",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-updater-context",
+            "configuration": {
+              "update-client-source": [
+                "ByAnonymous",
+                "ByRegistrationAccessToken"
+              ]
+            }
+          }
+        ],
+        "profiles": [
+          "localhost-callbacks-only"
+        ]
+      }
+    ]
+  }
 }

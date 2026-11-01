@@ -23,6 +23,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    4. [Looking ahead: the app backend and durable agent runs (Phase 3)](#54-looking-ahead-the-app-backend-and-durable-agent-runs-phase-3)
    5. [Looking ahead: running remotely, logging in and permissions (Phase 2)](#55-looking-ahead-running-remotely-logging-in-and-permissions-phase-2)
    6. [The local Compose stack (DS-34)](#56-the-local-compose-stack-ds-34)
+   7. [Logging in to the MCP server (DS-36)](#57-logging-in-to-the-mcp-server-ds-36)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1203,8 +1204,8 @@ mode: no login (the MCP spec has no OAuth over stdio), and everything runs on yo
 
 **Over HTTP (DS-35).** `depscout-mcp --http` serves the same tools over **Streamable HTTP**, MCP's
 transport for remote servers: the client sends each message as an HTTP POST to `/mcp` and reads the
-answer from the response. The remote, multi-user setup (§5.5) builds on it. For now it has **no
-login** (OAuth arrives in DS-36), so by default it listens only on `127.0.0.1`. Its settings come
+answer from the response. The remote, multi-user setup (§5.5) builds on it. Since DS-36 it requires
+a login (§5.7); it listens only on `127.0.0.1` by default. Its settings come
 from the environment, so a container needs no command-line changes: `DEPSCOUT_HTTP_HOST`,
 `DEPSCOUT_HTTP_PORT` (default 8000) and `DEPSCOUT_HTTP_ALLOWED_HOSTS`; a bad port stops the server
 at startup with a clear message.
@@ -1275,6 +1276,31 @@ slow tools return a job, so their results arrive later through `get_job_result`)
 copy (`tests/tool_contract.json`); a deliberate change means regenerating the file and reviewing its
 diff. Each tool is also marked read-only, and tagged with its future OAuth scope (for example
 `assess:run`), which will be enforced once the HTTP mode has logins.
+
+**Tool annotations.** Every tool carries three standard MCP hints describing how it behaves
+(`tools.py`), which clients can show (the MCP Inspector lists them as tags) or use to decide when to
+ask the user:
+
+- **read-only:** no tool changes anything anywhere; they only read public data.
+- **idempotent:** calling a tool again with the same arguments has no further effect on the outside
+  world (`assess_package` does create a new job each time, but only inside DepScout).
+- **open world:** whether the tool reaches out to things outside the server's control, here the
+  internet. The MCP spec's example: a web search is open-world; a tool that reads an in-memory store
+  is not.
+
+| Tool | Open world? | Why |
+| --- | --- | --- |
+| `get_package_metadata`, `list_versions`, `check_provenance` | Yes | Ask PyPI (and GitHub, for provenance) |
+| `osv_lookup` | Yes | Asks OSV |
+| `diff_versions`, `static_scan`, `assess_package` | Yes | Download releases from PyPI and query the services above |
+| `typosquat_check` | No | Compares against a popular-package list shipped with DepScout |
+| `get_job_status`, `get_job_result` | No | Read the server's own job records |
+
+An open-world tool's results come from outside, so they may be wrong or out of date. The hints are
+the server's own description of itself, which a client can't verify, so nothing relies on them for
+protection: that's what login and scopes do (§5.7, DS-37). They're part of the tool contract
+(`tests/tool_contract.json`), so changing one fails a test until the contract is deliberately
+regenerated.
 
 **The `assess-dependency` prompt.** Chat apps can offer this as a ready-made command: given a
 package (and optionally a version), it tells the model to run `assess_package`, wait for the job,
@@ -2073,8 +2099,8 @@ the client runs:
      FastMCP's documentation says MCP clients need Keycloak 26.6 or later for this (ADR-0003).
    - **Client ID Metadata Documents** (CIMD): the client ID is a URL where the client publishes its
      own description, which the authorization server fetches, so nothing is registered or stored
-     per client. Newer MCP spec versions prefer it; whether our Keycloak version supports it is
-     checked in DS-36.
+     per client. Newer MCP spec versions prefer it. Checked in DS-36: Keycloak 26.7.5 has it, but
+     as an experimental feature that is off, so DepScout doesn't use it yet (§5.7).
 
    DCR's endpoint is open to anyone who can reach it, so its limits matter: Keycloak's **client
    registration policies** allow only expected callback addresses (such as `localhost`), limit the
@@ -2810,6 +2836,315 @@ the CI job, used only by tests marked `redis`, which are skipped locally when no
 (and made to fail rather than skip in CI, as the GuardDog tests are). A service container is a local
 process on the runner, not the live network, and adds seconds, not minutes. It is set up in DS-40,
 with the first test that needs it.
+
+### 5.7 Logging in to the MCP server (DS-36)
+
+*Built in DS-36* (`packages/mcp-server/src/depscout_mcp/auth.py`; the realm in
+`deploy/compose/keycloak/`). Over HTTP the server now requires a login: it is an OAuth *resource
+server* for Keycloak's tokens (ADR-0003). Over stdio nothing changes: the MCP spec has no OAuth
+there.
+
+#### What the server checks
+
+Every HTTP request must carry a token (`Authorization: Bearer ...`) that:
+
+1. Keycloak signed (checked with Keycloak's public keys, fetched once and cached, never by asking
+   Keycloak about each token);
+2. hasn't expired (access tokens last 5 minutes);
+3. was issued by DepScout's realm (`iss`);
+4. is addressed to DepScout (`aud: depscout-mcp`). Without this check, FastMCP would accept any
+   token from the realm, including one meant for another service.
+
+A request without a valid token gets **HTTP 401**, never a tool error, with a header pointing to the
+server's **protected-resource metadata**: a small public document at
+`/.well-known/oauth-protected-resource/mcp` that tells clients where to log in:
+
+```json
+{
+  "resource": "https://localhost/mcp",
+  "authorization_servers": ["https://localhost/auth/realms/depscout"],
+  "scopes_supported": ["registry:read", "vuln:read", "analysis:static", "assess:run", "jobs:read"],
+  "resource_name": "DepScout"
+}
+```
+
+FastMCP builds and serves this document from what `auth.py` gives it: the issuer, the public address
+(`DEPSCOUT_PUBLIC_URL`) and the advertised scopes. Which *tools* a token's scopes open is DS-37: until
+then every valid login sees all ten tools. `/health` stays open, for the proxy and container checks.
+
+**Two addresses for Keycloak.** The issuer in tokens is the public address
+(`https://localhost/auth/realms/depscout`), because that's where browsers and clients reach
+Keycloak. Inside Compose, the server fetches the public keys from Keycloak's internal address
+(`http://keycloak:8080/...`), so the settings are separate: `DEPSCOUT_AUTH_ISSUER` (what tokens must
+say) and `DEPSCOUT_AUTH_JWKS_URL` (where the keys are). The server's own token-checking never leaves
+the private network.
+
+**HTTP mode refuses to start without these settings.** `depscout-mcp --http` without
+`DEPSCOUT_AUTH_ISSUER` exits at once with a message saying what to set, so a server can't silently
+run open to anyone who can reach it. `DEPSCOUT_AUTH=off` runs it without a login on purpose, for
+trying it on your own machine (and for the DS-35 tests). The image is the same either way; the
+Compose stack always supplies the settings. Nothing else is needed for HTTP mode to start today:
+slow tools run inside the server process with the in-memory job runner, so a bare
+`uv run depscout-mcp --http` or `docker run depscout-server` starts without Redis or a worker. That's
+exactly why the guard matters. Whether HTTP mode will *require* Redis once jobs move there is DS-40's
+decision (the leaning: Redis when `DEPSCOUT_REDIS_URL` is set, the in-memory runner otherwise). Missing
+workers never stop the server from starting: server and workers meet only through the queue in
+Redis, so without a worker, jobs simply wait (DS-41 makes that visible).
+
+#### A login, step by step
+
+Tested end to end through the proxy, as an MCP client such as `mcp-remote` does it:
+
+1. The client calls `/mcp` without a token and gets 401, pointing to the metadata, which names
+   Keycloak.
+2. The client registers itself with Keycloak (dynamic client registration, below): no secret, and a
+   callback address on `localhost`.
+3. It opens your browser at Keycloak's login page, with a PKCE challenge (a hash of a secret only it
+   knows). You log in.
+4. Keycloak shows the **consent screen**, listing the permissions the client asked for, and you
+   approve.
+5. Keycloak redirects your browser to the client's callback with a one-time code; the client
+   exchanges the code, plus the PKCE secret, for tokens.
+6. The client calls the tools with the access token, and renews it with the refresh token without
+   asking you again.
+
+Also tested: a used code can't be used again (a second attempt is refused, and Keycloak ends that
+client's session, as the OAuth rules ask, so tokens from a possibly stolen code stop working); a
+tampered token, a token without DepScout's audience, and a machine token without any DepScout scope
+all get 401; a service account's token (client credentials) works.
+
+**Where the redirect goes, and why.** After you log in, Keycloak has to hand the result back to the
+app that asked. It does that by sending your browser to the app's **callback address** (the
+*redirect URI*), with the one-time code attached:
+
+1. the client starts a tiny web server on your machine, say on `http://localhost:3334/oauth/callback`,
+   and opens your browser at Keycloak, saying "send the user back there when they're done";
+2. you log in and approve;
+3. Keycloak redirects your browser to `http://localhost:3334/oauth/callback?code=...`;
+4. your browser follows it: `localhost` is your own machine, so the request reaches the client's tiny
+   server, which now has the code;
+5. the client exchanges the code for tokens, proving with PKCE that it started this login.
+
+Keycloak never connects to `localhost` itself; it only tells *your browser* where to go.
+
+| Client | Callback |
+| --- | --- |
+| `mcp-remote`, Claude Code, MCP Inspector | `http://localhost:<port>/...` on the user's own machine |
+| Claude Desktop's built-in connectors, claude.ai | An address on `claude.ai` (Anthropic's servers finish the login) |
+| The Phase 3 web app | An address on the web app, such as `https://depscout.example.org/app/callback` |
+
+#### Clients that register themselves
+
+MCP clients run on people's machines, so they get no secret (PKCE does that job) and register
+themselves: **dynamic client registration** (DCR). Registration is open: any program that can reach
+Keycloak can register a client, choosing its own name and callback. That makes the callback the
+thing to limit. Without a limit, this attack works:
+
+1. an attacker registers a client called "DepScout Helper" whose callback is
+   `https://evil.example/steal`;
+2. they send a colleague a link that starts a login with that client; it opens **your real
+   Keycloak login page**, so it looks completely legitimate;
+3. the colleague logs in, and Keycloak sends their browser, with the one-time code, to
+   `evil.example`;
+4. the attacker exchanges the code for tokens and uses DepScout as that colleague. PKCE doesn't help,
+   because the attacker started the login and holds its secret.
+
+With callbacks limited to `localhost`, step 3 can only send the code to the colleague's *own*
+machine. The consent screen (showing the client's name) and short token lifetimes are further
+layers, but the callback limit is what closes this attack. It applies only to clients that register
+themselves; clients defined in the realm file (the test clients, the Phase 3 web app) have exact
+callbacks fixed by us. An installation hosted publicly that wants Claude Desktop's built-in
+connectors would add Anthropic's callback deliberately.
+
+**How it's set up in Keycloak,** and what testing found:
+
+- Keycloak's default "Trusted Hosts" policy refused every MCP client. Set to `localhost`, it then
+  refused the MCP Inspector too: besides its callback, the Inspector sends `client_uri`, a link to
+  its project page on GitHub, and Trusted Hosts checks that link against the same list. Allowing
+  `github.com` would also have allowed callbacks to `github.com`, and Keycloak won't let Trusted
+  Hosts check neither the sender nor the client's addresses.
+- So Trusted Hosts is removed for self-registration, and a **client policy** checks only the
+  callbacks: Keycloak's `secure-redirect-uris-enforcer`, permitting `http` on `localhost` and
+  `127.0.0.1` only, applied when a client registers *and* when it changes its registration later.
+- Keycloak's other defaults for self-registered clients stay: consent required, "full scope" off (the
+  client gets only the roles and scopes it's allowed), only the realm's offered scopes, and at most
+  100 clients (lowered from 200; rate-limiting the registration endpoint at the proxy is DS-42,
+  because Caddy needs a plugin for it).
+
+| Registration attempt | Result |
+| --- | --- |
+| The Inspector's (a `localhost` callback plus a GitHub `client_uri`) | Registered |
+| A callback to another site, to `github.com`, or to `localhost.evil.example` | Refused |
+| A wildcard callback, a custom app scheme, no callback, or one good plus one bad callback | Refused |
+| Changing the callback to another site after registering | Refused |
+| An unknown scope | Refused |
+
+**Client ID Metadata Documents** (CIMD, where the client ID is a URL to the client's own
+description): Keycloak 26.7.5 has it, but as an *experimental* feature that is off. DepScout doesn't
+switch on experimental features, so MCP clients use DCR; this is re-checked on later Keycloak
+versions.
+
+**The audience comes with the DepScout scopes.** A self-registered client gets only Keycloak's
+`basic` scope by default, not the realm's other default scopes, so a separate "audience" scope never
+reached its tokens, and the server rightly refused them. Instead, each of DepScout's tool scopes
+adds `aud: depscout-mcp` itself: any token carrying a DepScout permission is addressed to DepScout,
+whichever client asked for it. A token without any DepScout scope has no audience and is refused,
+which is right, since it could use nothing. A side effect for later: these tokens carry no roles
+(`realm_access`), because "full scope" is off for self-registered clients; scope checks (DS-37) work,
+but a check on roles wouldn't for these clients.
+
+#### What the consent screen shows, and which scopes are offered
+
+The consent screen lists what the client **asked for**, not what it will get. Clients ask for every
+scope they're offered, so the MCP Inspector asked for all of DepScout's scopes. The token then
+carries only what the person's roles allow: `dev-user` sees "Download and analyse package releases"
+on the consent screen, but its token has no `analysis:static`.
+
+Clients read the offered scopes from two lists:
+
+- **DepScout's metadata** (`scopes_supported`, set in `auth.py`). It offers five scopes, not six:
+  `analysis:sandbox` stays defined in the realm, but isn't offered until the sandbox tool exists
+  (Phase 5), so the consent screen shows only permissions that open something.
+- **Keycloak's own metadata**, which offers `offline_access`. MCP clients ask for it to get a
+  long-lasting refresh token.
+
+**Offline tokens.** An *offline* refresh token keeps working after the sign-in session ends, so it is
+a long-lived credential on the user's machine; with Keycloak's defaults it lasts 30 days without use,
+with no maximum. Keycloak gives every account the `offline_access` role, so the Inspector really did
+receive one. Blocking them isn't possible without breaking logins:
+
+- removing the `offline_access` scope makes Keycloak refuse the whole login request of any client
+  that asks for it ("invalid scope");
+- removing the role makes Keycloak refuse to issue *any* tokens to such a client ("Offline tokens not
+  allowed for the user or client").
+
+So the realm caps offline sessions with the same limits as normal sign-ins (8 hours without use, 24
+hours at most): an offline token is then no more lasting than a normal login. One difference
+remains: logging out of Keycloak in the browser doesn't end offline sessions; an admin can, under
+the user's sessions in the admin console.
+
+#### Tokens, refresh tokens and the sign-in session
+
+Three different things, with different lifetimes:
+
+| | What it is | Lifetime | When it ends |
+| --- | --- | --- | --- |
+| **Access token** | The key card sent with every request | 5 minutes | The client quietly gets a new one with the refresh token |
+| **Refresh token** | Lets the client get new access tokens without asking you | Tied to the sign-in session | Stops working when the session ends |
+| **Keycloak sign-in session** | Keycloak's own record, on its server, that you logged in | Ends after **8 hours without use**, or **24 hours** at most | Refreshing fails, and the client sends you to log in again |
+
+Each refresh counts as use, so while a client is calling DepScout the session stays alive, up to the
+24-hour maximum. Unused for more than 8 hours, the next call opens the browser to log in again (if
+your browser still has Keycloak's cookie, possibly without typing a password). Offline sessions
+have the same limits (above).
+
+#### Connecting from Claude Desktop
+
+Claude Desktop can use DepScout in three ways:
+
+| Way | How it connects | Login | Works with |
+| --- | --- | --- | --- |
+| **stdio** (local mode) | Claude Desktop starts `depscout-mcp` itself, on your machine | None | Your own machine |
+| **The `mcp-remote` bridge** | Claude Desktop starts `mcp-remote` as a local stdio server; the bridge connects to `https://.../mcp` from your machine | The bridge registers itself, opens your browser, and receives the callback on `localhost` | The local stack, and a company's internal server |
+| **Built-in connectors** (*Settings → Connectors*) | From Anthropic's cloud | Callback on `claude.ai` | Only a publicly hosted DepScout with a publicly trusted certificate |
+
+The built-in connectors can't reach the local stack: to Anthropic's servers, `localhost` is their
+own machine, `192.168.x.x` is meaningless, and Caddy's local certificate isn't trusted. On 25
+October Claude Desktop did connect to `depscout-mcp --http`, through `mcp-remote` 0.15.2 (its log
+shows "Connecting to remote server: http://127.0.0.1:8000/mcp"). With login, the bridge's entry
+points at `https://localhost/mcp`, pins its version (`npx` otherwise fetches whatever is newest,
+which is third-party code), and tells Node to trust Caddy's root:
+
+```json
+"depscout": {
+  "command": "npx",
+  "args": ["-y", "mcp-remote@0.15.2", "https://localhost/mcp"],
+  "env": { "NODE_EXTRA_CA_CERTS": "C:\\Users\\you\\depscout\\caddy-root.crt" }
+}
+```
+
+The bridge keeps its tokens in your user folder, so you log in once until the sign-in session ends.
+
+**A team on a self-hosted internal server** can connect the same way, since the bridge runs on each
+person's laptop, if: their laptop reaches the server (company network or VPN); Node on their laptop
+trusts the server's certificate (a company authority is usually in the operating system's list, but
+Node uses its own list, so `NODE_EXTRA_CA_CERTS` may still be needed; a Let's Encrypt certificate
+works everywhere); `DEPSCOUT_PUBLIC_HOST` is the internal name, so the login page opens in their
+browser; and they have a Keycloak account. The callback is no problem: it goes to `localhost` on
+their own laptop.
+
+**"Not secure" on the login page.** The login page opens in your browser, which has its own list of
+trusted authorities and doesn't know Caddy's local one: the connection is encrypted, but the browser
+can't verify who signed the certificate. `NODE_EXTRA_CA_CERTS` only teaches Node (the client) to
+trust it. To remove the warning, add `caddy-root.crt` to the browser's list: on Windows, double-click
+it, *Install Certificate*, *Current User*, *Trusted Root Certification Authorities* (Chrome and Edge
+use the Windows list; Firefox has its own). Remove it when you stop using the stack.
+
+#### Roles, who changes them, and self-registration
+
+**The `verified` role.** PLAN.md's scope table gives `analysis:static` to "user (verified tier),
+admin, superadmin": some ordinary users, not all. A realm expresses "some users" with a role, so
+DS-34 added `verified`. The tools behind that scope (`diff_versions`, `static_scan`) download whole
+releases, unpack possibly hostile archives and run GuardDog: the most expensive and riskiest work
+DepScout does, so they're kept for trusted users. Nothing makes a user verified automatically: an
+admin gives the role in Keycloak. What "verified" should mean (approved by an admin, a member of a
+team, signed in through the company's single sign-on) is still an open decision. One oddity: the
+plan also puts `typosquat_check` under `analysis:static`, though it only compares a name against a
+list; DS-37, which enforces the scope-to-tool mapping, settles that.
+
+**Who can change roles.** Keycloak's administrators: today only the `admin` account created at
+first start, which manages all of Keycloak and can give or remove any role for any user in the admin
+console. Keycloak itself warns that this is a temporary bootstrap account; a real installation
+creates a permanent admin with two-factor authentication and removes it. DepScout's `superadmin`
+has no say in Keycloak: it's a DepScout role, meaningful only inside DepScout's tokens, and gives no
+access to the admin console. That separation is deliberate (see "Keycloak and OAuth, simply"):
+otherwise whoever gets DepScout's top role could also hand out roles, including to themselves. If
+DepScout's admins should manage roles later, there are two ways: limited Keycloak admin rights on
+the `depscout` realm only ("manage users", not "manage the realm"; Keycloak can narrow this to
+"may only assign these roles", to be checked on our version), or, in Phase 3, the web app's admin
+pages changing roles through Keycloak's admin API with a service account allowed to do only that.
+The second is where rules such as "a team admin can add people to their own team, nothing else"
+would live.
+
+**Allowing people to register themselves.** Today registration is off (`registrationAllowed:
+false`): accounts exist only if an admin creates them or they come from single sign-on. This is
+different from the *client* registration above, where apps register themselves. If it's turned on,
+Keycloak's login page gets a **Register** link, and anyone who can reach it can create an account.
+New accounts get the default role, `user`, so they can use the metadata, version, provenance, OSV
+and assessment tools and read their own jobs at once (not static analysis, which needs `verified`),
+with no email check, no approval and, until DS-42, no limits per user. Before turning it on, an
+installation would want some of these:
+
+| Safeguard | How |
+| --- | --- |
+| Email verification | A Keycloak setting; needs the email server (planned, see §5.6) |
+| Admin approval | New accounts get a "pending" role with no tool scopes until an admin approves them |
+| Only company addresses | Restrict registration to the company's email domain, or skip it and use the company's single sign-on (Entra ID, Google) |
+| Limits per user | DS-42: rate limits keyed by user |
+| Bot protection | Keycloak's built-in CAPTCHA option |
+
+For an internal installation, registration stays off, with single sign-on or invitations instead,
+so everyone has a real, known identity. Open registration fits only a public service, and there it
+needs approval and per-user limits.
+
+#### What isn't done yet
+
+- **All tools for every login:** limiting tools by scope, including hiding them from the tool list,
+  is DS-37.
+- **`static_scan` fails with "GuardDog not installed"** in the Compose stack: the server image has no
+  scanner on purpose (it faces the network), and the workers that have it arrive in DS-40. The job
+  reports a failure with its reason, never "nothing found", and `assess_package` ends in
+  `needs_review` for the same reason.
+- **Rate-limiting registration** is DS-42.
+
+**Tests (DS-36):** 18 in `test_auth.py`, using tokens signed with a throwaway key in place of
+Keycloak's, so no Keycloak or network is needed: settings (from the environment, defaults, switched
+off only explicitly, bad values stop the server), a valid user token and a machine token reach the
+tools, a missing token gets 401 pointing to the metadata, expired, wrongly addressed, unaddressed,
+foreign-issuer, foreign-key and malformed tokens all get 401 (not a tool error), the metadata's
+content, `/health` without a token, and the client's token never reaching PyPI or OSV (that GitHub
+gets only the server's own token is tested in the core tests). One more starts
+`depscout-mcp --http` without the settings and checks it refuses to start.
 
 ## 6. Testing and labelled packages
 

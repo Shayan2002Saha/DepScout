@@ -1,8 +1,9 @@
 """Run the DepScout MCP server: ``uv run depscout-mcp`` (stdio) or ``depscout-mcp --http``.
 
 stdio is the local, single-user mode: stdout carries the MCP protocol, so every log line goes to
-stderr. ``--http`` serves Streamable HTTP for remote use; its settings come from the environment
-(see ``depscout_mcp.http_transport``). Logs go to stderr in both modes.
+stderr. ``--http`` serves Streamable HTTP for remote use, with a login required (see
+``depscout_mcp.auth``); its settings come from the environment (see also
+``depscout_mcp.http_transport``). Logs go to stderr in both modes.
 """
 
 import argparse
@@ -11,6 +12,7 @@ import os
 import sys
 
 from depscout_mcp import __version__
+from depscout_mcp.auth import AuthConfigError, AuthSettings, auth_provider
 from depscout_mcp.http_transport import HttpSettings, run_http
 from depscout_mcp.server import create_server
 
@@ -37,9 +39,20 @@ def main(argv: list[str] | None = None) -> None:
         force=True,
     )
     if args.http:
-        settings = HttpSettings.from_env()  # a bad setting stops the server before it starts
+        # A bad or missing setting stops the server before it starts, rather than running open.
+        try:
+            settings = HttpSettings.from_env()
+            auth = AuthSettings.from_env(os.environ)
+        except (AuthConfigError, ValueError) as error:
+            logger.error("can't start: %s", error)
+            sys.exit(2)
         logger.info("DepScout MCP server %s starting on HTTP", __version__)
-        run_http(create_server(), settings)
+        if auth is None:
+            logger.warning("DEPSCOUT_AUTH=off: no login required; use only on this machine")
+            run_http(create_server(), settings)
+        else:
+            logger.info("login required: tokens from %s for %s", auth.issuer, auth.audience)
+            run_http(create_server(auth=auth_provider(auth)), settings)
     else:
         logger.info("DepScout MCP server %s starting on stdio", __version__)
         create_server().run(transport="stdio", show_banner=False)
