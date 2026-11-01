@@ -5,7 +5,7 @@
 #   docker compose -f deploy/compose/docker-compose.yml down   # stop (add -v to delete data)
 #
 # Only the proxy is reachable from outside: https://localhost/mcp (the MCP server) and
-# https://localhost/auth (Keycloak). The worker joins in DS-40, and OAuth on the server in DS-36.
+# https://localhost/auth (Keycloak). The server requires a login (DS-36); the worker joins in DS-40.
 
 name: depscout
 
@@ -118,6 +118,11 @@ services:
       replicas: ${DEPSCOUT_SERVER_COPIES:-1}
     environment:
       DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost}
+      # Login (DS-36): tokens name the realm's public address as their issuer, while the server
+      # fetches Keycloak's public keys over the internal network.
+      DEPSCOUT_PUBLIC_URL: https://${DEPSCOUT_PUBLIC_HOST:-localhost}
+      DEPSCOUT_AUTH_ISSUER: https://${DEPSCOUT_PUBLIC_HOST:-localhost}/auth/realms/depscout
+      DEPSCOUT_AUTH_JWKS_URL: http://keycloak:8080/auth/realms/depscout/protocol/openid-connect/certs
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     tmpfs: [/tmp]
@@ -132,6 +137,9 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    depends_on:
+      keycloak:
+        condition: service_healthy
     # edge: reached by the proxy, and out to PyPI, OSV and GitHub. data: Redis (used from DS-40).
     networks: [edge, data]
 

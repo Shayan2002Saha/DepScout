@@ -22,7 +22,8 @@ handle /auth/* {
 
 # The MCP server copies. Stateless HTTP (ADR-0003): any copy can answer any request, so
 # requests are spread round-robin, and a copy that fails is skipped for 30 seconds.
-@mcp path /mcp /mcp/* /health
+# The MCP endpoint, its health check, and the metadata that tells clients where to log in.
+@mcp path /mcp /mcp/* /health /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
 handle @mcp {
 	reverse_proxy {
 		dynamic a mcp-server 8000 {
