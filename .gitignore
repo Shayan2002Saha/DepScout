@@ -19,6 +19,8 @@ htmlcov/
 .env
 .env.*
 !.env.example
+# Certificates copied out of the local stack (Caddy's root) for clients to trust
+*.crt
 
 # Editors and OS
 .vscode/
