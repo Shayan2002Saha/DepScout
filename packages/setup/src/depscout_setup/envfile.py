@@ -22,6 +22,7 @@ GENERATED: dict[str, str] = {
     "DEPSCOUT_TEST_CLIENT_SECRET": "the depscout-dev-test Keycloak client",
     "DEPSCOUT_DEV_USER_PASSWORD": "the dev-user test account",
     "DEPSCOUT_DEV_ADMIN_PASSWORD": "the dev-admin test account",
+    "DEPSCOUT_DEV_OUTSIDER_PASSWORD": "the dev-outsider test account",
 }
 
 SECRET_BYTES = 32  # 256 bits; token_urlsafe gives 43 characters from [A-Za-z0-9_-]

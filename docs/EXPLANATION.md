@@ -25,6 +25,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    6. [The local Compose stack (DS-34)](#56-the-local-compose-stack-ds-34)
    7. [Logging in to the MCP server (DS-36)](#57-logging-in-to-the-mcp-server-ds-36)
    8. [Which tools a login can use (DS-37, the Phase 2 gate)](#58-which-tools-a-login-can-use-ds-37-the-phase-2-gate)
+   9. [Who can see a job (DS-38)](#59-who-can-see-a-job-ds-38)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -2990,9 +2991,12 @@ versions.
 reached its tokens, and the server rightly refused them. Instead, each of DepScout's tool scopes
 adds `aud: depscout-mcp` itself: any token carrying a DepScout permission is addressed to DepScout,
 whichever client asked for it. A token without any DepScout scope has no audience and is refused,
-which is right, since it could use nothing. A side effect for later: these tokens carry no roles
-(`realm_access`), because "full scope" is off for self-registered clients; scope checks (DS-37) work,
-but a check on roles wouldn't for these clients.
+which is right, since it could use nothing. A side effect for later: roles (`realm_access`) are
+unreliable in these tokens. A client that lists its scopes when it registers gets no `roles` scope,
+so its tokens carry no roles; one that lists none gets the realm's defaults, but with "full scope"
+off its tokens still show only the roles linked to the requested scopes (checked in DS-38: `user`,
+never `admin`). Scope checks (DS-37) work either way; a check on roles wouldn't, which is why teams
+travel in a `groups` claim instead (§5.9).
 
 #### What the consent screen shows, and which scopes are offered
 
@@ -3310,14 +3314,14 @@ practice this rarely matters: clients ask for every advertised scope (§5.7), an
 they've been shown.
 
 **No `require_roles`.** FastMCP can also require a *role* for a tool. No tool in the plan needs a
-role beyond its scope, and tokens from clients that registered themselves carry no roles at all
-(§5.7), so a role check would lock those clients out. Roles stay Keycloak's business: they decide
+role beyond its scope, and tokens from clients that registered themselves carry no roles or only
+some, depending on how the client registered (§5.7), so a role check would lock those clients out. Roles stay Keycloak's business: they decide
 which scopes a person gets.
 
 #### Still open
 
-- **Jobs aren't private yet.** `jobs:read` lets anyone read any job whose ID they know: the ID is
-  hard to guess, but it is the only protection. Tying jobs to their owner (or a team admin) is DS-38.
+- **Jobs weren't private:** `jobs:read` let anyone read any job whose ID they knew. DS-38 tied jobs
+  to their owner and team admins (§5.9).
 - **What "verified" means** (the role behind `analysis:static`) is still undecided: today an admin
   gives it by hand (§5.7).
 
@@ -3326,6 +3330,88 @@ and prompt has exactly one known scope; what a user, an admin, a service account
 token and a token without DepScout scopes see; calling a hidden tool by name is refused while the same
 token can still use what it's allowed; the prompt is refused without `assess:run`; and without a
 login nothing is filtered. One DS-36 test was updated: a user's token now sees 8 tools, not 10.
+
+### 5.9 Who can see a job (DS-38)
+
+*Built in DS-38* (`depscout_core/jobs.py`, `depscout_mcp/auth.py`, the realm's groups). Scopes
+(§5.8) decide *which tools* a login may use; `jobs:read` lets someone ask about jobs at all. This
+decides *which jobs*: a job is visible only to the person who started it, and to the admins of
+that person's teams.
+
+#### How it works
+
+When a job is submitted, the runner records its owner (an `Identity`): the token's subject (`sub`),
+the teams the person belongs to, and the teams they administer. On `get_job_status` and
+`get_job_result`, one rule compares the caller with the owner (`may_see` in `jobs.py`):
+
+- the same subject: the owner sees their job;
+- an admin of one of the owner's teams sees it;
+- anyone else gets **"no job with this ID"**, the very answer given for an ID that was never used.
+  Nobody can even tell whether someone else's job ID exists.
+
+The rule lives in the core, next to the job runner, so DS-40's Redis runner uses the same function
+instead of a copy; the owner is kept in the runner's own record (ADR-0003), not in the `JobInfo`
+clients see, so the tool contract didn't change. A job's ID was already 128 random bits, hard to
+guess; now guessing one wouldn't help either.
+
+**It follows the person, not the app.** The subject is the same whichever app the person uses and
+across token refreshes, so a job started from Claude Code can be followed in the MCP Inspector. Their
+own jobs stay theirs even if they leave a team; only team admins' access depends on teams.
+
+**Without a login nothing changes.** Over stdio, or HTTP with `DEPSCOUT_AUTH=off`, there is no token,
+so jobs have no owner and stay visible to anyone, as before: there is no one to protect them for. One
+case is closed off: a valid token that names no subject is refused when it submits a job, because
+that job would otherwise have no owner and be visible to everyone. Keycloak always sets a subject;
+the server doesn't rely on that.
+
+#### Teams are Keycloak groups
+
+Nothing defined teams before DS-38. They are Keycloak groups:
+
+| Group | Meaning |
+| --- | --- |
+| `/teams/<name>` | A member of team `<name>` |
+| `/teams/<name>/admins` | An admin of team `<name>` (also counts as a member) |
+
+A mapper on each DepScout scope (like the audience, §5.7) adds a `groups` claim listing the person's
+groups by path, for example `["/teams/dev", "/teams/dev/admins"]`; the server turns those paths into
+teams and ignores any other group. PLAN.md already says team membership lives in Keycloak, and Phase
+3's `memberships` table mirrors it. An admin adds someone to a team in Keycloak's admin console
+(*Groups*), or later through the web app.
+
+**Why groups, not the `admin` role.** Roles are unreliable in tokens from clients that registered
+themselves, the ones people actually use (Claude Code, `mcp-remote`): a client that lists its scopes
+when it registers gets no roles in its tokens, one that lists none gets only the roles linked to the
+scopes it asked for (`user`, never `admin`). A check on the `admin` role would fail exactly for
+those clients. The `groups` claim travels with every DepScout scope, whichever client asked.
+
+#### Checked live
+
+`dev-user` started an assessment through the proxy; then each test account asked for it:
+
+| Who | Groups in their token | Result |
+| --- | --- | --- |
+| `dev-user` (the owner) | `/teams/dev` | Sees it |
+| `dev-admin` | `/teams/dev`, `/teams/dev/admins` | Sees it (an admin of the owner's team) |
+| `dev-outsider` | none | "no job with this ID" |
+
+A self-registered client's token (the login flow of §5.7) also carried `groups: ["/teams/dev"]`, and
+its job worked. The realm has one sample team, `dev`; `dev-outsider` is a third test account, in no
+team, with its password generated by `depscout-setup` like the others.
+
+#### Still open
+
+- Jobs still live in one server process's memory; DS-40 moves them, with their owners, to Redis.
+- An *ordinary* teammate doesn't see a colleague's jobs; whether team members should share jobs (or
+  reports, in Phase 3) is a product decision for later.
+
+**Tests (DS-38):** in the core (`test_jobs.py`): who may see a job (owner, the owner with different
+teams now, a team admin, a teammate, another team's admin, an outsider, no login), a job without an
+owner is visible to all, and someone else's job gives exactly the "no job" answer of a missing ID. In
+the server (`test_ownership.py`, over HTTP with tokens carrying `groups`): the owner (also with a new
+token) and their team admin see a job, a teammate, another team's admin and an outsider don't; the
+same answer for someone else's and a missing job; someone who leaves the team keeps their jobs; a
+token without a subject can't submit; and reading teams from group paths, ignoring anything else.
 
 ## 6. Testing and labelled packages
 

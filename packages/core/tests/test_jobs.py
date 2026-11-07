@@ -10,6 +10,7 @@ from core_testing import FakeSleep, Release, RoutedServer, Scenario, wheel
 from pydantic import BaseModel, ValidationError
 
 from depscout_core.jobs import (
+    Identity,
     InMemoryJobRunner,
     JobRequest,
     JobState,
@@ -17,6 +18,7 @@ from depscout_core.jobs import (
     UnknownJobError,
     get_job_result,
     get_job_status,
+    may_see,
 )
 from depscout_core.registry.diff import DiffRequest, diff_versions
 from depscout_core.registry.pypi import PyPIClient
@@ -226,3 +228,50 @@ async def test_diff_versions_runs_as_a_job() -> None:
     assert outcome.result is not None
     assert outcome.result["status"] == "completed"
     assert outcome.result["data"]["added"] == 1
+
+
+# --- Who may see a job ----------------------------------------------------------------------
+
+ALICE = Identity(subject="alice", teams=frozenset({"dev"}))
+BOB = Identity(subject="bob", teams=frozenset({"dev"}))  # same team, not an admin
+DEV_ADMIN = Identity(subject="carol", teams=frozenset({"dev"}), admin_of=frozenset({"dev"}))
+OPS_ADMIN = Identity(subject="dave", teams=frozenset({"ops"}), admin_of=frozenset({"ops"}))
+OUTSIDER = Identity(subject="erin")
+
+
+@pytest.mark.parametrize(
+    ("caller", "allowed"),
+    [
+        (ALICE, True),  # the owner
+        (Identity(subject="alice"), True),  # the owner, whatever their teams now
+        (DEV_ADMIN, True),  # an admin of the owner's team
+        (BOB, False),  # a teammate who isn't an admin
+        (OPS_ADMIN, False),  # an admin of another team
+        (OUTSIDER, False),
+        (None, False),  # no login
+    ],
+)
+def test_who_may_see_a_job(caller: Identity | None, allowed: bool) -> None:
+    assert may_see(ALICE, caller) is allowed
+
+
+def test_a_job_without_an_owner_is_visible_to_all() -> None:
+    """Submitted without a login (stdio): there is no one to protect it for."""
+    assert may_see(None, None) and may_see(None, OUTSIDER)
+
+
+async def test_someone_elses_job_looks_like_no_job() -> None:
+    runner = InMemoryJobRunner()
+    job = await runner.submit("demo_check", held(asyncio.Event()), owner=ALICE)
+    assert (await runner.status(job.job_id, ALICE)).job_id == job.job_id
+    assert (await runner.result(job.job_id, DEV_ADMIN)).job.job_id == job.job_id
+    with pytest.raises(UnknownJobError) as stranger:
+        await runner.status(job.job_id, BOB)
+    with pytest.raises(UnknownJobError) as missing:
+        await runner.status("x" * 22, BOB)
+    assert str(stranger.value) == str(missing.value)  # nothing tells them the ID is in use
+    with pytest.raises(UnknownJobError):
+        await runner.result(job.job_id, OUTSIDER)
+    with pytest.raises(UnknownJobError):
+        await get_job_result(runner, JobRequest(job_id=job.job_id), None)
+    await runner.aclose()

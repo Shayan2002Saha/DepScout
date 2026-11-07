@@ -8,6 +8,10 @@ long, so a slow check is *submitted* and the caller gets a job ID straight away,
 ``JobRunner`` is the interface; ``InMemoryJobRunner`` keeps jobs in this process's memory, which
 is all a local, single-user stdio server needs. A Redis-backed runner can implement the same
 interface later (Phase 2) without changing the checks. See docs/adr/0001.
+
+A job remembers who submitted it. With a login (HTTP mode), only that person, or an admin of one
+of their teams, can see it; anyone else is told there is no such job, exactly as for an ID that was
+never used. Without a login (stdio), jobs have no owner and anyone can see them.
 """
 
 import asyncio
@@ -71,6 +75,28 @@ class JobOutcome(StrictModel):
     )
 
 
+@dataclass(frozen=True)
+class Identity:
+    """Who owns a job, or who is asking about one: the login's subject and teams.
+
+    ``subject`` identifies the person (the same across their apps and token refreshes);
+    ``teams`` are the teams they belong to, and ``admin_of`` the teams they administer.
+    """
+
+    subject: str
+    teams: frozenset[str] = frozenset()
+    admin_of: frozenset[str] = frozenset()
+
+
+def may_see(owner: Identity | None, caller: Identity | None) -> bool:
+    """Whether ``caller`` may see a job submitted by ``owner`` (every runner uses this rule)."""
+    if owner is None:
+        return True  # submitted without a login (stdio): there is no one to protect it for
+    if caller is None:
+        return False
+    return caller.subject == owner.subject or bool(caller.admin_of & owner.teams)
+
+
 class JobsError(Exception):
     """A job request could not be served. ``reason`` is safe to show to users."""
 
@@ -88,14 +114,17 @@ class RunnerFullError(JobsError):
 
 
 class JobRunner(Protocol):
-    async def submit(self, kind: str, work: Work) -> JobInfo: ...
-    async def status(self, job_id: str) -> JobInfo: ...
-    async def result(self, job_id: str) -> JobOutcome: ...
+    """Runs jobs; ``owner`` and ``caller`` are None without a login (see ``may_see``)."""
+
+    async def submit(self, kind: str, work: Work, owner: Identity | None = None) -> JobInfo: ...
+    async def status(self, job_id: str, caller: Identity | None = None) -> JobInfo: ...
+    async def result(self, job_id: str, caller: Identity | None = None) -> JobOutcome: ...
 
 
 @dataclass
 class _Job:
     info: JobInfo
+    owner: Identity | None = None
     task: "asyncio.Task[None] | None" = None
     result: dict[str, Any] | None = field(default=None, repr=False)
 
@@ -128,7 +157,7 @@ class InMemoryJobRunner:
         self._now = now
         self._jobs: dict[str, _Job] = {}
 
-    async def submit(self, kind: str, work: Work) -> JobInfo:
+    async def submit(self, kind: str, work: Work, owner: Identity | None = None) -> JobInfo:
         """Start ``work`` in the background and return straight away with its job ID."""
         self._forget_expired()
         unfinished = sum(1 for job in self._jobs.values() if job.info.state not in FINISHED)
@@ -145,17 +174,18 @@ class InMemoryJobRunner:
                 finished_at=None,
                 expires_at=None,
                 error=None,
-            )
+            ),
+            owner=owner,
         )
         self._jobs[job_id] = job
         job.task = asyncio.create_task(self._run(job, work), name=f"depscout-job-{kind}")
         return job.info
 
-    async def status(self, job_id: str) -> JobInfo:
-        return self._get(job_id).info
+    async def status(self, job_id: str, caller: Identity | None = None) -> JobInfo:
+        return self._get(job_id, caller).info
 
-    async def result(self, job_id: str) -> JobOutcome:
-        job = self._get(job_id)
+    async def result(self, job_id: str, caller: Identity | None = None) -> JobOutcome:
+        job = self._get(job_id, caller)
         return JobOutcome(job=job.info, result=job.result)
 
     async def aclose(self) -> None:
@@ -205,10 +235,12 @@ class InMemoryJobRunner:
     def _update(job: _Job, **changes: Any) -> None:
         job.info = job.info.model_copy(update=changes)
 
-    def _get(self, job_id: str) -> _Job:
+    def _get(self, job_id: str, caller: Identity | None) -> _Job:
         self._forget_expired()
         job = self._jobs.get(job_id)
-        if job is None:
+        # Someone else's job gets the same answer as a job that doesn't exist, so an ID reveals
+        # nothing about whether, or by whom, it is used.
+        if job is None or not may_see(job.owner, caller):
             raise UnknownJobError("no job with this ID (it may have finished and expired)")
         return job
 
@@ -230,11 +262,15 @@ class JobRequest(StrictModel):
     job_id: str = Field(pattern=_JOB_ID)
 
 
-async def get_job_status(runner: JobRunner, request: JobRequest) -> JobInfo:
+async def get_job_status(
+    runner: JobRunner, request: JobRequest, caller: Identity | None = None
+) -> JobInfo:
     """Where a submitted job is: queued, running, succeeded or failed. Cheap; poll this."""
-    return await runner.status(request.job_id)
+    return await runner.status(request.job_id, caller)
 
 
-async def get_job_result(runner: JobRunner, request: JobRequest) -> JobOutcome:
+async def get_job_result(
+    runner: JobRunner, request: JobRequest, caller: Identity | None = None
+) -> JobOutcome:
     """The job's result once it has succeeded (``result`` is None until then)."""
-    return await runner.result(request.job_id)
+    return await runner.result(request.job_id, caller)

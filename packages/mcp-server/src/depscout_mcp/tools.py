@@ -38,6 +38,7 @@ from depscout_core.registry.provenance import (
     check_provenance,
 )
 from depscout_core.vuln.osv import OsvReport, OsvRequest, osv_lookup
+from depscout_mcp.auth import current_caller
 from depscout_mcp.server import Services
 
 Name = Annotated[PackageName, Field(description="PyPI project name, e.g. 'requests'.")]
@@ -260,7 +261,8 @@ def _services(ctx: Context) -> Services:
 
 async def _submit(ctx: Context, kind: str, work: Any) -> JobInfo:
     try:
-        return await _services(ctx).runner.submit(kind, work)
+        # The job belongs to whoever submitted it (no one, without a login).
+        return await _services(ctx).runner.submit(kind, work, owner=current_caller())
     except JobsError as error:
         raise ToolError(error.reason) from error
 
@@ -271,7 +273,7 @@ async def _job_call[T](call: Any, ctx: Context, job_id: str) -> T:
     except ValueError as error:
         raise ToolError("not a valid job_id") from error
     try:
-        result: T = await call(_services(ctx).runner, request)
+        result: T = await call(_services(ctx).runner, request, current_caller())
     except JobsError as error:
         raise ToolError(error.reason) from error
     return result

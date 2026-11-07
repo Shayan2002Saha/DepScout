@@ -147,6 +147,19 @@
             "access.token.claim": "true",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -167,6 +180,19 @@
           "config": {
             "included.client.audience": "depscout-mcp",
             "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
             "introspection.token.claim": "true"
           }
         }
@@ -191,6 +217,19 @@
             "access.token.claim": "true",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -211,6 +250,19 @@
           "config": {
             "included.client.audience": "depscout-mcp",
             "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
             "introspection.token.claim": "true"
           }
         }
@@ -235,6 +287,19 @@
             "access.token.claim": "true",
             "introspection.token.claim": "true"
           }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -255,6 +320,19 @@
           "config": {
             "included.client.audience": "depscout-mcp",
             "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "teams (groups)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
             "introspection.token.claim": "true"
           }
         }
@@ -401,6 +479,21 @@
       ]
     }
   ],
+  "groups": [
+    {
+      "name": "teams",
+      "subGroups": [
+        {
+          "name": "dev",
+          "subGroups": [
+            {
+              "name": "admins"
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "users": [
     {
       "username": "dev-user",
@@ -418,6 +511,9 @@
       ],
       "realmRoles": [
         "default-roles-depscout"
+      ],
+      "groups": [
+        "/teams/dev"
       ]
     },
     {
@@ -437,6 +533,28 @@
       "realmRoles": [
         "default-roles-depscout",
         "admin"
+      ],
+      "groups": [
+        "/teams/dev",
+        "/teams/dev/admins"
+      ]
+    },
+    {
+      "username": "dev-outsider",
+      "email": "dev-outsider@depscout.invalid",
+      "emailVerified": true,
+      "firstName": "Dev",
+      "lastName": "Outsider",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEPSCOUT_DEV_OUTSIDER_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "default-roles-depscout"
       ]
     },
     {
