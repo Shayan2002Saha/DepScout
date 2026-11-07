@@ -24,6 +24,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    5. [Looking ahead: running remotely, logging in and permissions (Phase 2)](#55-looking-ahead-running-remotely-logging-in-and-permissions-phase-2)
    6. [The local Compose stack (DS-34)](#56-the-local-compose-stack-ds-34)
    7. [Logging in to the MCP server (DS-36)](#57-logging-in-to-the-mcp-server-ds-36)
+   8. [Which tools a login can use (DS-37, the Phase 2 gate)](#58-which-tools-a-login-can-use-ds-37-the-phase-2-gate)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -2179,13 +2180,13 @@ writes them into the token, with the roles:
 ```
 
 **The MCP server decides which tools each scope opens.** The scope-to-tool mapping lives in DepScout's
-code, because it is part of each tool's definition (today the scope tag in `tools.py`; DS-37 makes it
-enforced): `registry:read` for metadata, versions and provenance; `vuln:read` for `osv_lookup`;
-`analysis:static` for typosquat, diff and static scan; `assess:run` for `assess_package`; `jobs:read`
-for the job tools. On `tools/list` the server checks the token (signature, expiry, audience), reads
-its `scope` list (it does not look at the role to work out scopes; Keycloak already did) and lists
-only the tools whose scope is in it. The token above sees everything except the three
-`analysis:static` tools, which PLAN.md gives to "verified" users.
+code, because it is part of each tool's definition (the scope tag in `tools.py`, enforced since
+DS-37, §5.8): `registry:read` for metadata, versions, provenance and the typosquat check;
+`vuln:read` for `osv_lookup`; `analysis:static` for the version diff and static scan; `assess:run`
+for `assess_package`; `jobs:read` for the job tools. On `tools/list` the server checks the token
+(signature, expiry, audience), reads its `scope` list (it does not look at the role to work out
+scopes; Keycloak already did) and lists only the tools whose scope is in it. The token above sees
+everything except the two `analysis:static` tools, which PLAN.md gives to "verified" users.
 
 In Keycloak, scopes are linked only to roles that don't contain other roles: a composite role in a
 scope link counts as every role it contains, which would pass the scope on to all of them (found in
@@ -2869,8 +2870,8 @@ server's **protected-resource metadata**: a small public document at
 ```
 
 FastMCP builds and serves this document from what `auth.py` gives it: the issuer, the public address
-(`DEPSCOUT_PUBLIC_URL`) and the advertised scopes. Which *tools* a token's scopes open is DS-37: until
-then every valid login sees all ten tools. `/health` stays open, for the proxy and container checks.
+(`DEPSCOUT_PUBLIC_URL`) and the advertised scopes. Which *tools* a token's scopes open is the next
+step (§5.8, DS-37). `/health` stays open, for the proxy and container checks.
 
 **Two addresses for Keycloak.** The issuer in tokens is the public address
 (`https://localhost/auth/realms/depscout`), because that's where browsers and clients reach
@@ -3127,10 +3128,116 @@ For an internal installation, registration stays off, with single sign-on or inv
 so everyone has a real, known identity. Open registration fits only a public service, and there it
 needs approval and per-user limits.
 
+#### Running HTTP mode outside Compose
+
+The server reads its settings only from its process environment; DepScout's code never reads a
+`.env` file itself. `deploy/compose/.env` is read by Docker Compose, which fills the `${...}`
+placeholders in `docker-compose.yml` and passes the results into each container's environment. The
+server's login settings aren't even in that file: Compose builds them from `DEPSCOUT_PUBLIC_HOST`
+(for example `https://${DEPSCOUT_PUBLIC_HOST}/auth/realms/depscout`).
+
+So `uv run depscout-mcp --http` gets nothing from that file; the settings are given in the shell, or
+loaded by uv from a file of your own:
+
+```bash
+DEPSCOUT_AUTH=off uv run depscout-mcp --http          # no login, this machine only
+uv run --env-file my-http.env depscout-mcp --http     # settings kept in a file
+```
+
+HTTP mode needs `DEPSCOUT_AUTH_ISSUER` and `DEPSCOUT_PUBLIC_URL`, or `DEPSCOUT_AUTH=off`; the rest
+have defaults. A `uv`-run server can't easily use the stack's Keycloak: inside Compose the server
+fetches Keycloak's keys at `http://keycloak:8080`, a name that exists only on the Compose network,
+so from your shell it would have to go through the proxy (`https://localhost/auth/...`) with Caddy's
+root trusted (`SSL_CERT_FILE`), and `DEPSCOUT_PUBLIC_URL` would have to be the address clients really
+use (`http://127.0.0.1:8000`), or the metadata would send them to the wrong place. For a server with
+logins, the Compose stack is the intended way; `uv run ... --http` with `DEPSCOUT_AUTH=off` is for
+quick local tries.
+
+**How the job runner will be chosen.** Today every job runs in memory, Redis or not: no DepScout code
+talks to Redis until DS-40, and the stack's Redis container is unused so far. The plan for DS-40 is
+**configuration, not detection**: with `DEPSCOUT_REDIS_URL` set, the server uses Redis and the
+workers; without it, memory. The server won't look for a running Redis and switch by itself, which
+would silently change where jobs live between one start and the next. A `uv`-run server would use
+the stack's Redis only if pointed at it, and today couldn't reach it anyway: it sits on an internal
+network with no published port, behind a password, by design. If it did, the stack's workers would
+take its jobs too, which is fine while both run the same DepScout version.
+
+#### HTTPS, certificates, and which addresses work where
+
+**What "HTTPS, except on localhost" means.** The MCP authorization rules build on OAuth 2.1, and both
+require HTTPS for everything that carries login secrets: the login server's addresses (login page,
+token endpoint, client registration), the MCP server when tokens are sent to it, and every callback
+except `http://localhost` and `http://127.0.0.1`. Passwords, one-time codes and tokens cross the
+network in those requests; over plain HTTP, anyone on the path (shared Wi-Fi, a compromised router)
+could read them. Loopback is the exception because traffic to `localhost` never leaves the machine.
+
+**Why the local stack needs a certificate anyway.** The rules *allow* plain HTTP on `localhost`; they
+don't require HTTPS there. The certificate comes from our choice to serve the stack as
+`https://localhost`: once a client speaks HTTPS, it checks who signed the certificate, whatever the
+address. That choice makes the stack behave like production (the issuer in tokens has the same
+form, Keycloak's cookie and redirect handling is the same, and there's no separate HTTP-only setup
+that could hide bugs). The alternative, serving plain `http://localhost` on this machine, would need
+no trust step, but would differ from production in exactly the area DS-36 is about; it hasn't been
+tested with Keycloak's login through the proxy. On 25 October, before any login, Claude Desktop did
+connect over plain `http://127.0.0.1:8000/mcp` through `mcp-remote`, which the rules allow.
+
+**Services inside the stack.** Every container has its own `localhost`: the container itself, not
+the machine and not the proxy. A container connecting to `https://localhost/mcp` would knock on its
+own port 443 and fail before any certificate question arises. Containers reach each other by their
+Compose names over the private network, as the server already fetches Keycloak's keys from
+`http://keycloak:8080`. The Phase 3 agent workers will do the same:
+
+| The worker calls... | Certificate needed? |
+| --- | --- |
+| Internal addresses (`http://keycloak:8080`, `http://mcp-server:8000`) | No: plain HTTP on the private network; HTTPS stops at the proxy (the server's host check would allow the name `mcp-server`) |
+| The proxy by its Compose name (`https://proxy/mcp`) | Doesn't work as is: the certificate is for the public name, not `proxy` |
+| The public address, with a Let's Encrypt certificate | No: Python already trusts Let's Encrypt |
+| The public address, with Caddy's local certificate or a company authority | Yes: the *root* of whoever signed it, in `SSL_CERT_FILE` |
+| A worker started with `uv` on the machine itself, using `https://localhost/mcp` | Yes: Caddy's root, like any other client on the machine |
+
+What a client needs is always the root of the authority that signed the certificate, never the
+server's own certificate, and only when that authority isn't already trusted. HTTPS at the edge and
+plain HTTP inside the private network is the usual design; encrypting the internal traffic too (for
+example with a Kubernetes service mesh) is a Phase 5 decision.
+
+**`localhost` is the stack's name, not just where it listens.** The proxy already listens on every
+address of the machine (`http://192.168.29.11/mcp` answers with a redirect), but `localhost` appears
+in three places that stop other machines from using it:
+
+1. Caddy chooses what to serve by the name in the request: its site is defined for `localhost`, so a
+   request naming `192.168.29.11` gets `421 Misdirected Request`.
+2. The MCP server's host-name check (DS-35, against DNS rebinding) accepts only `localhost` and the
+   names in `DEPSCOUT_HTTP_ALLOWED_HOSTS`.
+3. Logins hand out full addresses. The metadata says the resource is `https://localhost/mcp` and the
+   login server `https://localhost/auth/realms/depscout`, and Keycloak redirects browsers to its
+   configured address. On a colleague's computer `localhost` is their own machine, so their client
+   and browser go there and find nothing.
+
+Any address handed to clients must mean *this* server to *every* client: the IP, or a name pointing
+at it. Serving both names at once doesn't work well: Keycloak puts one issuer in each token and the
+metadata names one resource, so logins would only work through one of them (Keycloak can derive its
+address per request, but then tokens carry different issuers and every part must accept all of
+them). Without a login it would be different: October's `depscout-mcp --http`, listening on all
+addresses with the IP allowed as a host name, would work by IP, but as an open server on the
+network, which the DS-36 guard now refuses unless `DEPSCOUT_AUTH=off`.
+
+**Using the machine's IP instead.** Set `DEPSCOUT_PUBLIC_HOST=192.168.29.11` in `deploy/compose/.env`
+and recreate the containers (`docker compose -f deploy/compose/docker-compose.yml up -d`). Caddy
+then makes a certificate for that address from the same local authority (the root already trusted
+stays valid), Keycloak names it in the issuer, and the server expects it and accepts it as a host
+name. Clients use `https://192.168.29.11/mcp`; `https://localhost/mcp` stops working; everyone logs
+in again, because existing tokens name the old issuer (self-registered clients stay registered, since
+their callbacks are on each user's own machine). Every machine that connects, and its browser, must
+trust Caddy's root, and on WSL other machines reach it only with WSL's "mirrored" networking and
+ports 80 and 443 allowed by Windows Firewall (not tested from another machine). Two cautions: the IP
+must stay the same (a DHCP reservation in the router, or better a name), or the certificate and issuer
+stop matching; and the proxy blocks Keycloak's admin console only for non-private addresses, so on a
+`192.168.x.x` network everyone on it can reach the admin login page, which a shared network would want
+narrowed to this machine.
+
 #### What isn't done yet
 
-- **All tools for every login:** limiting tools by scope, including hiding them from the tool list,
-  is DS-37.
+- **All tools for every login:** limiting tools by scope came next, in DS-37 (§5.8).
 - **`static_scan` fails with "GuardDog not installed"** in the Compose stack: the server image has no
   scanner on purpose (it faces the network), and the workers that have it arrive in DS-40. The job
   reports a failure with its reason, never "nothing found", and `assess_package` ends in
@@ -3145,6 +3252,80 @@ foreign-issuer, foreign-key and malformed tokens all get 401 (not a tool error),
 content, `/health` without a token, and the client's token never reaching PyPI or OSV (that GitHub
 gets only the server's own token is tested in the core tests). One more starts
 `depscout-mcp --http` without the settings and checks it refuses to start.
+
+### 5.8 Which tools a login can use (DS-37, the Phase 2 gate)
+
+*Built in DS-37* (`depscout_mcp/auth.py`, the scope tags in `tools.py` and `prompts.py`). Phase 2's
+gate (PLAN.md): **an OAuth client sees only the tools its scopes allow**. Since DS-36 the server
+knows *who* is calling; now it decides *what* they may use.
+
+#### How it works
+
+Each tool, and the `assess-dependency` prompt, carries exactly one tag: the OAuth scope it needs.
+Over HTTP with a login, FastMCP's `AuthMiddleware` holds one rule per scope ("a component tagged
+`analysis:static` needs a token with `analysis:static`"), and applies them in two places:
+
+- **`tools/list` and `prompts/list`** show only what the token's scopes allow;
+- **every call** is checked again. Hiding isn't the protection: tool names are public (the code is
+  open source), and nothing stops a client from calling a tool it wasn't shown. A refused call gets
+  a tool error naming what's missing, such as "Authorization failed for tool 'static_scan':
+  insufficient scope (required: analysis:static)".
+
+The middleware is added only when login is on. Over stdio, and over HTTP with `DEPSCOUT_AUTH=off`,
+there's no token to check, and every tool stays available, as before.
+
+**The trap, and the test against it.** A rule only guards components that *carry* its tag: a tool
+added later without a scope tag would be open to every logged-in client, and nothing would complain.
+So a test checks that every tool and prompt has exactly one tag, and that it's one of the known
+scopes. The tool contract (`tests/tool_contract.json`) also records each tool's tag, so moving a
+tool to another scope fails a test until the contract is regenerated on purpose.
+
+#### What each role sees
+
+| Who | Scopes in the token | Tools | Not shown |
+| --- | --- | --- | --- |
+| `user` (and `dev-user`) | `registry:read`, `vuln:read`, `assess:run`, `jobs:read` | 8 | `diff_versions`, `static_scan` |
+| `verified` or `admin` (`dev-admin`) | the same plus `analysis:static` | 10 | none |
+| The dev-test service account (role `user`) | as `user` | 8 | `diff_versions`, `static_scan` |
+| A token with only `jobs:read` | `jobs:read` | 2 (the job tools) | everything else, and the prompt |
+| A token with no DepScout scope | none | 0 | everything |
+
+Checked live through the proxy with Keycloak's own tokens: `dev-user` and the service account see 8
+tools and calling `static_scan` by name is refused; `dev-admin` sees all 10 and the call starts a
+job. The prompt needs `assess:run`, because all it does is tell the model to run `assess_package`.
+
+**`typosquat_check` moved to `registry:read`.** PLAN.md had put it under `analysis:static`, with the
+version diff and the static scan. But it only compares a name against a list shipped with DepScout:
+no download, no GuardDog. `analysis:static` exists to keep the expensive work on possibly hostile
+archives for trusted users; the typosquat check is one of the most useful quick checks, so every
+user gets it. PLAN.md's scope table was updated to match, and its `assess:run` row now names
+`assess_package` (and `run_assessment` from Phase 3).
+
+#### Two choices
+
+**A refused call is a tool error, not HTTP 403.** That's FastMCP's behaviour (ADR-0003 records it).
+With a 403, a client could notice a missing scope and ask the user for more permissions on the spot
+("step-up"); with a tool error it can't, so clients must ask for the scopes they need at login. In
+practice this rarely matters: clients ask for every advertised scope (§5.7), and only call tools
+they've been shown.
+
+**No `require_roles`.** FastMCP can also require a *role* for a tool. No tool in the plan needs a
+role beyond its scope, and tokens from clients that registered themselves carry no roles at all
+(§5.7), so a role check would lock those clients out. Roles stay Keycloak's business: they decide
+which scopes a person gets.
+
+#### Still open
+
+- **Jobs aren't private yet.** `jobs:read` lets anyone read any job whose ID they know: the ID is
+  hard to guess, but it is the only protection. Tying jobs to their owner (or a team admin) is DS-38.
+- **What "verified" means** (the role behind `analysis:static`) is still undecided: today an admin
+  gives it by hand (§5.7).
+
+**Tests (DS-37):** 10 in `test_scopes.py`, with tokens carrying each role's real scopes: every tool
+and prompt has exactly one known scope; what a user, an admin, a service account, a `jobs:read`-only
+token and a token without DepScout scopes see; calling a hidden tool by name is refused while the same
+token can still use what it's allowed; the prompt is refused without `assess:run`; and without a
+login nothing is filtered. One DS-36 test was updated: a user's token now sees 8 tools, not 10.
 
 ## 6. Testing and labelled packages
 

@@ -128,11 +128,11 @@ Keycloak is the single source of truth: roles live in the identity provider, map
 
 | Scope | Tools covered | Default roles |
 | --- | --- | --- |
-| `registry:read` | metadata, versions, provenance, dependency tree | user, admin, superadmin |
+| `registry:read` | metadata, versions, provenance, dependency tree, typosquat check | user, admin, superadmin |
 | `vuln:read` | advisory and OSV lookups | user, admin, superadmin |
-| `analysis:static` | version diff, static scan, typosquat check | user (verified tier), admin, superadmin |
+| `analysis:static` | version diff, static scan (download and unpack releases) | user (verified tier), admin, superadmin |
 | `analysis:sandbox` | sandboxed install | admin, superadmin; users only with approval |
-| `assess:run` | composite `run_assessment` tool | user, admin, superadmin |
+| `assess:run` | `assess_package` (deterministic composite) and, from Phase 3, `run_assessment` | user, admin, superadmin |
 | `jobs:read` | job status and results for the caller's own jobs | all |
 
 ### Rules
@@ -275,7 +275,7 @@ One MCP server process exposes every tool, each with its own scope; tools are gr
 | registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; Phase 5, with the sandbox |
 | registry | `diff_versions` | `analysis:static` | Yes | Downloads two artifacts, diffs files and install hooks |
 | vuln | `osv_lookup` | `vuln:read` | No | OSV.dev advisories for a package and version |
-| analysis | `typosquat_check` | `analysis:static` | No | Edit distance against popular package names |
+| analysis | `typosquat_check` | `registry:read` | No | Edit distance against popular package names (local list, no download) |
 | analysis | `static_scan` | `analysis:static` | Yes | GuardDog source-code rules (YARA) over the artifact |
 | analysis | `sandbox_install` | `analysis:sandbox` | Yes | Isolated install with honeytokens, network and process capture |
 | assess | `assess_package` | `assess:run` | Yes | Deterministic composite (no LLM): runs the checks and applies fixed outcome rules; Phase 1 baseline and small-model fallback |

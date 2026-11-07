@@ -5340,7 +5340,7 @@
    "meta": {
     "fastmcp": {
      "tags": [
-      "analysis:static"
+      "registry:read"
      ]
     }
    },

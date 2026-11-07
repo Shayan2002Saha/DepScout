@@ -239,10 +239,11 @@ file, choose *Install Certificate*, *Current User*, and *Trusted Root Certificat
   }
   ```
 
-For now: every valid login sees all tools, because limiting tools by scope is the next step
-(DS-37); `static_scan` fails with "GuardDog not installed", because the server image has no
-scanner and the workers that do arrive in DS-40; and the server runs as one copy, because each copy
-keeps its own jobs until they move to Redis (DS-40).
+Each login sees, and may call, only the tools its role allows: `dev-user` gets 8 of the 10 (not
+`diff_versions` or `static_scan`, which need the `verified` or `admin` role), `dev-admin` all 10.
+For now `static_scan` fails with "GuardDog not installed", because the server image has no scanner
+and the workers that do arrive in DS-40; and the server runs as one copy, because each copy keeps
+its own jobs until they move to Redis (DS-40).
 
 ## Limitations
 
@@ -255,10 +256,10 @@ keeps its own jobs until they move to Redis (DS-40).
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.
 - **First releases always get `needs_review`,** because there is no earlier release to compare with.
-- **Tools aren't limited by scope yet.** HTTP mode requires a login, but every valid login sees
-  every tool until scope checks arrive (DS-37). The stdio server has no login (per the MCP spec).
-  Jobs live in the server's memory: they are lost on restart and aren't shared between server
-  copies.
+- **Jobs aren't private yet.** Over HTTP, anyone allowed to read jobs can read any job whose ID
+  they know, until jobs are tied to their owner (DS-38). The stdio server has no login (per the MCP
+  spec). Jobs live in the server's memory: they are lost on restart and aren't shared between
+  server copies.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and

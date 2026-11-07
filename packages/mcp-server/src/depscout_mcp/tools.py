@@ -47,7 +47,8 @@ JobId = Annotated[str, Field(description="The job_id returned when the job was s
 # Every tool only reads public data; the network-facing ones talk to PyPI, GitHub or OSV.
 LOOKUP = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
 LOCAL = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
-# Scopes from PLAN.md, recorded as tags; enforced once OAuth exists (stdio mode has none).
+# Each tool's OAuth scope (PLAN.md, "Tool scopes"), as its one tag. Over HTTP with a login, a token
+# sees and may call only the tools whose scope it carries (auth.py); stdio has no login.
 REGISTRY, VULN, STATIC, ASSESS, JOBS = (
     {"registry:read"},
     {"vuln:read"},
@@ -147,7 +148,7 @@ def register_tools(server: FastMCP[Any]) -> None:
             "projects; no network access. A similar name alone proves nothing." + STATUS_NOTE
         ),
         annotations=LOCAL,
-        tags=STATIC,
+        tags=REGISTRY,
     )
     async def typosquat_check_tool(name: Name, ctx: Context) -> CheckResult[TyposquatReport]:
         popular = _services(ctx).checkers.popular

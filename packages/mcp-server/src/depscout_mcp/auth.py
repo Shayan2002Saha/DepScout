@@ -21,8 +21,9 @@ Settings, from the environment (stdio mode needs none: the MCP spec has no OAuth
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from fastmcp.server.auth import RemoteAuthProvider
+from fastmcp.server.auth import RemoteAuthProvider, restrict_tag
 from fastmcp.server.auth.providers.jwt import JWTVerifier
+from fastmcp.server.middleware.authorization import AuthMiddleware
 from pydantic import AnyHttpUrl
 
 DEFAULT_AUDIENCE = "depscout-mcp"
@@ -105,3 +106,14 @@ def auth_provider(settings: AuthSettings, public_key: str | None = None) -> Remo
         scopes_supported=list(ADVERTISED_SCOPES),
         resource_name=RESOURCE_NAME,
     )
+
+
+def scope_gate() -> AuthMiddleware:
+    """Each tool and prompt needs its scope: hidden from lists, and refused when called, otherwise.
+
+    Every component carries exactly one scope tag (tools.py, prompts.py), and each tag requires
+    the scope of the same name. A component without a tag would be open to every logged-in
+    client, so a test checks that none exists. A refused call is a tool error, not HTTP 403:
+    clients ask for their scopes at login, and are only shown what those allow.
+    """
+    return AuthMiddleware(auth=[restrict_tag(scope, scopes=[scope]) for scope in SCOPES])
