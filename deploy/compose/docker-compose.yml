@@ -62,6 +62,7 @@ services:
       DEPSCOUT_TEST_CLIENT_SECRET: ${DEPSCOUT_TEST_CLIENT_SECRET:?run uv run depscout-setup first}
       DEPSCOUT_DEV_USER_PASSWORD: ${DEPSCOUT_DEV_USER_PASSWORD:?run uv run depscout-setup first}
       DEPSCOUT_DEV_ADMIN_PASSWORD: ${DEPSCOUT_DEV_ADMIN_PASSWORD:?run uv run depscout-setup first}
+      DEPSCOUT_DEV_OUTSIDER_PASSWORD: ${DEPSCOUT_DEV_OUTSIDER_PASSWORD:?run uv run depscout-setup first}
     volumes:
       - keycloak-data:/opt/keycloak/data
       - ./keycloak/depscout-realm.json:/opt/keycloak/data/import/depscout-realm.json:ro

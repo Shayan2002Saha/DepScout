@@ -195,8 +195,10 @@ Back that file up, and never commit it (git ignores it).
 | `https://localhost/mcp` | The MCP server |
 | `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
 
-Two test accounts are created on the first start: `dev-user` and `dev-admin`, with their passwords
-in `.env`.
+Three test accounts are created on the first start, with their passwords in `.env`: `dev-user`
+(role `user`, a member of team `dev`), `dev-admin` (role `admin`, an admin of team `dev`) and
+`dev-outsider` (role `user`, in no team). Teams are Keycloak groups: a job is visible to the person
+who started it and the admins of their teams.
 
 **The certificate.** On `localhost`, Caddy signs its own certificate with a local certificate
 authority, which your browser and tools don't know yet. Copy its root certificate out and give it
@@ -256,10 +258,10 @@ its own jobs until they move to Redis (DS-40).
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.
 - **First releases always get `needs_review`,** because there is no earlier release to compare with.
-- **Jobs aren't private yet.** Over HTTP, anyone allowed to read jobs can read any job whose ID
-  they know, until jobs are tied to their owner (DS-38). The stdio server has no login (per the MCP
-  spec). Jobs live in the server's memory: they are lost on restart and aren't shared between
-  server copies.
+- **Jobs live in the server's memory.** They are lost on restart and aren't shared between server
+  copies, until they move to Redis. Over HTTP a job is visible only to the person who started it
+  and the admins of their teams; the stdio server has no login (per the MCP spec), so its jobs have
+  no owner.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and

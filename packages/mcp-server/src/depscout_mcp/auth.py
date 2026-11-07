@@ -18,13 +18,18 @@ Settings, from the environment (stdio mode needs none: the MCP spec has no OAuth
   missing issuer stops the server from starting, so it can't silently run open.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import RemoteAuthProvider, restrict_tag
 from fastmcp.server.auth.providers.jwt import JWTVerifier
+from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware.authorization import AuthMiddleware
 from pydantic import AnyHttpUrl
+
+from depscout_core.jobs import Identity
 
 DEFAULT_AUDIENCE = "depscout-mcp"
 KEYCLOAK_JWKS_PATH = "/protocol/openid-connect/certs"
@@ -117,3 +122,45 @@ def scope_gate() -> AuthMiddleware:
     clients ask for their scopes at login, and are only shown what those allow.
     """
     return AuthMiddleware(auth=[restrict_tag(scope, scopes=[scope]) for scope in SCOPES])
+
+
+# Teams are Keycloak groups: /teams/<name> for members, /teams/<name>/admins for its admins. The
+# token's "groups" claim lists the person's groups by path (a mapper on each DepScout scope).
+TEAMS_GROUP = "/teams/"
+ADMINS_SUBGROUP = "admins"
+
+
+def identity_from_claims(claims: Mapping[str, Any]) -> Identity | None:
+    """The person behind a token, with their teams, or None if the token names no subject."""
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject:
+        return None
+    groups = claims.get("groups")
+    paths: Iterable[Any] = groups if isinstance(groups, list) else ()
+    teams: set[str] = set()
+    admin_of: set[str] = set()
+    for path in paths:
+        if not isinstance(path, str) or not path.startswith(TEAMS_GROUP):
+            continue
+        parts = path[len(TEAMS_GROUP) :].split("/")
+        if len(parts) == 1 and parts[0]:
+            teams.add(parts[0])
+        elif len(parts) == 2 and parts[0] and parts[1] == ADMINS_SUBGROUP:
+            teams.add(parts[0])
+            admin_of.add(parts[0])
+    return Identity(subject=subject, teams=frozenset(teams), admin_of=frozenset(admin_of))
+
+
+def current_caller() -> Identity | None:
+    """Who is calling, from the request's token; None without a login (stdio, DEPSCOUT_AUTH=off).
+
+    A token that names no subject is refused rather than treated as "no login": a job submitted
+    with it would have no owner, and so be visible to everyone.
+    """
+    token = get_access_token()
+    if token is None:
+        return None
+    caller = identity_from_claims(token.claims)
+    if caller is None:
+        raise ToolError("this login doesn't say who you are (no subject); log in again")
+    return caller
