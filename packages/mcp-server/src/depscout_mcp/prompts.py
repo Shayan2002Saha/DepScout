@@ -34,6 +34,8 @@ def register_prompts(server: FastMCP[Any]) -> None:
     @server.prompt(
         name="assess-dependency",
         description="Assess a PyPI package with DepScout and explain the outcome with evidence.",
+        # It only tells the model to run assess_package, so it needs that tool's scope.
+        tags={"assess:run"},
     )
     def assess_dependency(
         package: Annotated[str, Field(description="PyPI project name, e.g. 'requests'.")],

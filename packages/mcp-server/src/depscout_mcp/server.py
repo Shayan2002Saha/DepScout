@@ -95,6 +95,10 @@ def create_server(
         mask_error_details=True,
     )
     server.add_middleware(ClientCapabilitiesLog())
+    if auth is not None:
+        from depscout_mcp.auth import scope_gate
+
+        server.add_middleware(scope_gate())  # without a login there's no token to check
     register_tools(server)
     register_prompts(server)
 

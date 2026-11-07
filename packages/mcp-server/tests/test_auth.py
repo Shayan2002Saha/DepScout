@@ -127,7 +127,8 @@ async def test_a_valid_token_reaches_the_tools(tmp_path: Path) -> None:
         running(tmp_path) as base_url,
         Client(f"{base_url}{MCP_PATH}", auth=token()) as client,
     ):
-        assert len(await client.list_tools()) == 10
+        # A user's scopes open 8 of the 10 tools (the scope gate is tested in test_scopes.py).
+        assert len(await client.list_tools()) == 8
         result = await client.call_tool("typosquat_check", {"name": "demo"})
         assert result.structured_content is not None
 
