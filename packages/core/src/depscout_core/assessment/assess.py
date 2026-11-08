@@ -7,7 +7,8 @@ LLM pipeline, which will start from this function's result.
 
 import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,7 +26,8 @@ from depscout_core.assessment.rules import (
     WeighedFinding,
     decide,
 )
-from depscout_core.github import GitHubClient
+from depscout_core.github import GitHubClient, github_token_from_env
+from depscout_core.http import HttpFetcher
 from depscout_core.models import (
     AssessmentOutcome,
     CheckResult,
@@ -96,6 +98,22 @@ class Checkers:
     osv: OsvClient
     scanner: GuardDogScanner | None
     popular: PopularProjects | None = None  # None: the bundled snapshot
+
+
+@asynccontextmanager
+async def live_checkers() -> AsyncIterator[Checkers]:
+    """The real PyPI, GitHub and OSV clients and GuardDog (if installed); closed afterwards.
+
+    The MCP server and the workers both build theirs here, so they reach the outside world in the
+    same way. A GitHub token, if set in ``GITHUB_TOKEN``, is the process's own.
+    """
+    async with HttpFetcher() as fetcher:
+        yield Checkers(
+            pypi=PyPIClient(fetcher),
+            github=GitHubClient(fetcher, token=github_token_from_env()),
+            osv=OsvClient(fetcher),
+            scanner=GuardDogScanner.locate(),
+        )
 
 
 # --- The assessment -------------------------------------------------------------------------

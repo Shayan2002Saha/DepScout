@@ -19,6 +19,14 @@ jobs:
     name: Lint, type-check, test
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # A real Redis for the job-queue tests (marked `redis`): a local container on the runner, not
+    # the internet. The tests wipe it, and run as users limited by the stack's ACL rules.
+    services:
+      redis:
+        image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
     steps:
       # Actions are pinned to full commit SHAs (a tag can be moved to point at other code).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,8 +63,14 @@ jobs:
       - name: mypy
         run: uv run mypy
 
+      - name: Start a TLS Redis for the TLS test (throwaway certificate authority)
+        run: scripts/start_test_redis_tls.sh | sed 's/^export //' >> "$GITHUB_ENV"
+
       - name: pytest
         env:
+          DEPSCOUT_TEST_REDIS_URL: redis://localhost:6379/0
+          # Fail, rather than skip, the Redis and TLS tests if either Redis is missing.
+          DEPSCOUT_REQUIRE_REDIS: "1"
           DEPSCOUT_GUARDDOG: tools/scanners/.venv/bin/guarddog
           # Fail, rather than skip, the real-GuardDog tests if the scanner is missing.
           DEPSCOUT_REQUIRE_GUARDDOG: "1"

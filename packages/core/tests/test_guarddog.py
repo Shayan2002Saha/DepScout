@@ -48,15 +48,45 @@ async def test_secrets_in_the_environment_are_not_passed_on(
     env = await GuardDogScanner(script).scan(target, home)
     assert "GITHUB_TOKEN" not in env and "AWS_SECRET_ACCESS_KEY" not in env
     assert env["HOME"] == str(home) and env["TMPDIR"] == str(home)
+    # GuardDog's cache of popular packages goes to the scan's folder, not its own install.
+    assert env["GUARDDOG_TOP_PACKAGES_CACHE_LOCATION"] == str(home / "guarddog-lists")
+    # No internet: a source scan needs none, and GuardDog's list downloads have no time limit.
+    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == env["ALL_PROXY"] == "http://127.0.0.1:9"
     assert set(env) <= {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
         "PATH",
         "HOME",
         "TMPDIR",
+        "GUARDDOG_TOP_PACKAGES_CACHE_LOCATION",
         "LANG",
         "PYTHONDONTWRITEBYTECODE",
         "NO_COLOR",
         "LC_CTYPE",
     }
+
+
+async def test_each_scan_starts_from_a_copy_of_the_bundled_lists(tmp_path: Path) -> None:
+    """GuardDog's lists of popular packages are copied into the scan's folder, and only there."""
+    install = tmp_path / "venv"
+    bundled = install / "lib/python3.12/site-packages/guarddog/analyzer/metadata/resources"
+    bundled.mkdir(parents=True)
+    (bundled / "top_go_packages.json").write_text('{"packages": ["fmt"]}')
+    (install / "bin").mkdir()
+    script = fake_scanner(
+        install / "bin",
+        "lists = os.environ['GUARDDOG_TOP_PACKAGES_CACHE_LOCATION']\n"
+        "open(os.path.join(lists, 'top_go_packages.json'), 'w').write('refreshed')\n"
+        "print(json.dumps({'lists': lists, 'files': sorted(os.listdir(lists))}))",
+    )
+    target, home = dirs(tmp_path)
+    report = await GuardDogScanner(script).scan(target, home)
+    assert report == {"lists": str(home / "guarddog-lists"), "files": ["top_go_packages.json"]}
+    assert (bundled / "top_go_packages.json").read_text() == '{"packages": ["fmt"]}'  # untouched
 
 
 async def test_hanging_scanner_and_its_children_are_killed(tmp_path: Path) -> None:

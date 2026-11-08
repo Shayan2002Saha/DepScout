@@ -11,6 +11,7 @@ on:
       - pyproject.toml
       - uv.lock
       - packages/*/pyproject.toml
+      - apps/*/pyproject.toml
       - tools/scanners/pyproject.toml
       - tools/scanners/uv.lock
       - deploy/compose/**
@@ -23,6 +24,7 @@ on:
       - pyproject.toml
       - uv.lock
       - packages/*/pyproject.toml
+      - apps/*/pyproject.toml
       - tools/scanners/pyproject.toml
       - tools/scanners/uv.lock
       - deploy/compose/**
@@ -55,7 +57,14 @@ jobs:
         run: |
           docker run --rm --network none depscout-server:ci depscout-mcp --version
           docker run --rm --network none depscout-server:ci id -u | grep -qx 10001
-          docker run --rm --network none depscout-worker:ci
+          docker run --rm --network none depscout-worker:ci /opt/scanners/bin/guarddog --version
+          docker run --rm --network none depscout-worker:ci id -u | grep -qx 10001
+          # The worker carries no MCP server: FastMCP isn't even installed.
+          docker run --rm --network none depscout-worker:ci python -c \
+            "import importlib.util as u, depscout_worker; assert u.find_spec('fastmcp') is None"
+          # Without a Redis address it refuses to start, with a clear message (exit 2).
+          docker run --rm --network none depscout-worker:ci depscout-worker 2>&1 \
+            | grep -q DEPSCOUT_REDIS_URL
 
       - name: Check the Caddyfile
         run: |

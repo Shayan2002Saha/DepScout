@@ -6,6 +6,7 @@ server starts and closed when it stops, through FastMCP's lifespan. Tests pass t
 ``services`` factory to run the real tools against a fake network.
 """
 
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -16,15 +17,12 @@ from fastmcp.server.auth import AuthProvider
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from depscout_core.analysis.guarddog import GuardDogScanner
-from depscout_core.assessment.assess import Checkers
-from depscout_core.github import GitHubClient, github_token_from_env
-from depscout_core.http import HttpFetcher
+from depscout_core.assessment.assess import Checkers, live_checkers
 from depscout_core.jobs import InMemoryJobRunner, JobRunner
-from depscout_core.registry.pypi import PyPIClient
 from depscout_core.tasks import TASKS
-from depscout_core.vuln.osv import OsvClient
 from depscout_mcp import __version__
+from depscout_queue.connection import CA_ENV_VAR, redis_url
+from depscout_queue.runner import ArqJobRunner
 
 INSTRUCTIONS = """\
 DepScout checks whether a PyPI package release is safe to adopt, and shows the evidence.
@@ -55,20 +53,24 @@ ServicesFactory = Callable[[], AbstractAsyncContextManager[Services]]
 
 @asynccontextmanager
 async def live_services() -> AsyncIterator[Services]:
-    """The real network, GuardDog if installed, and an in-memory job runner."""
-    async with HttpFetcher() as fetcher:
-        checkers = Checkers(
-            pypi=PyPIClient(fetcher),
-            github=GitHubClient(fetcher, token=github_token_from_env()),
-            osv=OsvClient(fetcher),
-            scanner=GuardDogScanner.locate(),
-        )
-        # Jobs are submitted as data and run from the task table (depscout_core.tasks).
-        runner = InMemoryJobRunner(checkers, TASKS)
+    """The real network, GuardDog if installed, and a job runner.
+
+    With ``DEPSCOUT_REDIS_URL`` set, jobs go to Redis for the workers (``depscout-worker``) and
+    are shared by every server copy; without it, they run in this process's memory, as a local
+    stdio server needs. The choice is made by configuration, never by looking for a Redis.
+    """
+    async with live_checkers() as checkers:
+        url = redis_url()
+        runner: JobRunner
+        if url is None:
+            # Jobs are submitted as data and run from the task table (depscout_core.tasks).
+            runner = InMemoryJobRunner(checkers, TASKS)
+        else:
+            runner = await ArqJobRunner.connect(url, TASKS, ca_file=os.environ.get(CA_ENV_VAR))
         try:
             yield Services(checkers=checkers, runner=runner)
         finally:
-            await runner.aclose()  # cancel unfinished jobs before the connections close
+            await runner.aclose()  # cancel unfinished jobs, or close Redis, before the network
 
 
 def create_server(

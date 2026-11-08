@@ -1,0 +1,18 @@
+[project]
+name = "depscout-queue"
+version = "0.0.1"
+description = "DepScout jobs on Redis: the arq-based JobRunner and the worker's task wrappers (JSON only)"
+requires-python = ">=3.12"
+dependencies = [
+    "depscout-core",
+    # Pinned exactly: arq is in maintenance mode, and its pickle defaults are a security trap
+    # (ADR-0003). It brings redis<6 with hiredis.
+    "arq==0.28.0",
+]
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

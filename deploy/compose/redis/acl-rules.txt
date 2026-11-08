@@ -1,0 +1,1 @@
+~arq:* ~depscout:* resetchannels -@all +get +set +psetex +setex +exists +del +incrby +expire +pexpire +zadd +zrange +zrangebyscore +zrem +zremrangebyscore +zscore +zcard +multi +exec +discard +watch +unwatch +ping +info +dbsize +client|setinfo

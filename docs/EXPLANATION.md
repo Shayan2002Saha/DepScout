@@ -27,6 +27,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    8. [Which tools a login can use (DS-37, the Phase 2 gate)](#58-which-tools-a-login-can-use-ds-37-the-phase-2-gate)
    9. [Who can see a job (DS-38)](#59-who-can-see-a-job-ds-38)
    10. [Jobs as data (DS-39)](#510-jobs-as-data-ds-39)
+   11. [Jobs on Redis: the arq runner and the worker (DS-40)](#511-jobs-on-redis-the-arq-runner-and-the-worker-ds-40)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1394,8 +1395,8 @@ Stress-run 30 times with no failures.
 
 ### 5.3 Looking ahead: jobs on Redis (Phase 2)
 
-*Planned, not built.* Written during DS-25 to explain how the in-memory job runner (§5.2) will grow
-for the remote, multi-user server.
+*Planned in DS-25; built in DS-40, see §5.11.* Written during DS-25 to explain how the in-memory job
+runner (§5.2) will grow for the remote, multi-user server.
 
 > **Update 2026-10-24 (DS-33): the job library is arq, not Docket.** The DS-33 spike found that Docket
 > stores job arguments and results with pickle, with no way to change it, so anyone who can write to
@@ -1977,7 +1978,7 @@ checked against the versions pinned in Phase 2.
 
 #### The containers, and one Compose file
 
-*Built in DS-34: see §5.6. The worker container joins in DS-40.*
+*Built in DS-34 and DS-40: see §5.6 and §5.11.*
 
 By the end of Phase 2, `docker compose up` (DS-34) starts the whole remote setup on one machine:
 
@@ -2538,10 +2539,11 @@ docker compose -f deploy/compose/docker-compose.yml down           # stop (-v al
 | --- | --- | --- |
 | `proxy` | Caddy 2.11.4 | The only container with published ports (80 and 443): HTTPS, routing, limits |
 | `keycloak` | Keycloak 26.7.5 | Logins and tokens, served at `/auth` |
-| `redis` | Redis 8.10.1 | Job queue and records (used from DS-40), with append-only persistence |
-| `mcp-server` | `depscout-server:dev`, built here | `depscout-mcp --http` (§5.1) |
+| `redis` | Redis 8.10.1 | Job queue and records, with append-only persistence and an ACL user (§5.11) |
+| `mcp-server` | `depscout-server:dev`, built here | `depscout-mcp --http` (§5.1), two copies |
+| `worker` | `depscout-worker:dev`, built here | `depscout-worker`: runs the slow checks taken from Redis (§5.11) |
 
-The worker joins in DS-40, when there is a `depscout-worker` program to run. Every image is pinned
+The worker joined in DS-40. Every image is pinned
 by digest, to a build at least two weeks old. The containers sit on two networks: `edge` (proxy,
 Keycloak, server; with internet access, which the server needs for PyPI, OSV and GitHub) and `data`
 (Redis and the server), which is *internal*: Redis has no route to the internet and no published
@@ -2740,10 +2742,11 @@ network address without the proxy, which is why it listens only on `127.0.0.1` b
 #### Server copies and jobs
 
 The proxy spreads requests round-robin across server copies (checked: with two copies, each got
-half), and stateless HTTP (ADR-0003) means any copy can answer any request. But until jobs move to
-Redis (DS-40), each copy keeps its own: with two copies, three of six status checks for a job went
-to the copy that hadn't started it and were told the job didn't exist. So the number of copies is a
-setting, `DEPSCOUT_SERVER_COPIES`, which defaults to 1; DS-40 makes it 2.
+half), and stateless HTTP (ADR-0003) means any copy can answer any request. Until jobs moved to
+Redis, each copy kept its own: with two copies, three of six status checks for a job went to the
+copy that hadn't started it and were told the job didn't exist, so the stack ran one copy. Since
+DS-40 jobs live in Redis, and `DEPSCOUT_SERVER_COPIES` defaults to 2 (an existing `.env` keeps the
+value it has; change it by hand).
 
 #### The web app later, and the MCP server on its own
 
@@ -3486,6 +3489,166 @@ the JSON; the request really goes through JSON (a value of `"5"` arrives as `5`)
 `diff_versions` runs from the task table; and the table names exactly the three slow tools. The
 assessment test runs through the table too.
 
+### 5.11 Jobs on Redis: the arq runner and the worker (DS-40)
+
+*Built in DS-40* (`packages/queue`, `apps/workers`; decision in
+[ADR-0003](adr/0003-remote-mode-jobs-sessions-auth.md)). The plan of §5.3, built: slow checks run
+on separate worker processes, and jobs live in Redis, so they survive a restart and every server
+copy can answer for every job.
+
+#### How it works
+
+1. **The server queues.** With `DEPSCOUT_REDIS_URL` set, `submit` writes DepScout's own job record
+   to Redis (task, owner, DepScout version, creation time; `depscout:job:<id>`) and puts the job on
+   arq's queue: the task name and its request as JSON (§5.10). The server never runs a slow check
+   itself. Without the setting it keeps the in-memory runner, as local stdio needs: the choice is
+   made by configuration, never by looking for a Redis.
+2. **A worker runs.** `depscout-worker` takes the job, checks the version stamp (server and worker
+   must run the same DepScout, so a job means the same to both), validates the request again from
+   its JSON, runs the task from the table with its own `Checkers` (its own PyPI, GitHub and OSV
+   clients, and GuardDog) inside DepScout's own time limit, and stores the result as JSON.
+3. **Clients poll as before.** `get_job_status` and `get_job_result` read the record (to check who
+   may see the job, §5.9) and arq's state:
+
+   | arq | DepScout |
+   | --- | --- |
+   | `deferred`, `queued` | `queued` |
+   | `in_progress` | `running` |
+   | `complete`, and the task succeeded | `succeeded` |
+   | `complete`, and the task, or arq, reported a failure | `failed` |
+
+   Redis knows a job is running but not since when, so `started_at` stays empty until the job
+   finishes; then both times appear.
+
+**Where the code lives.** `packages/queue` holds what both sides share: the runner the server uses,
+the worker's task wrappers, the JSON rules and the connection settings. `apps/workers` is the worker
+program. The worker depends on the core and the queue library only: it has no MCP server, and its
+image doesn't even contain FastMCP (504 MB down to 395 MB). The worker unpacks hostile packages, so
+it should carry as little as possible.
+
+#### ADR-0003's conditions, as built
+
+- **JSON only, never pickle.** arq stores everything with pickle unless told otherwise, and
+  unpickling data from Redis can run code. DepScout gives arq its own JSON reader and writer, on
+  the server's side and the worker's; the reader refuses anything that isn't JSON. A test plants a
+  pickle in Redis whose payload would create a file when unpickled: reading the job fails, and the
+  file is never created.
+- **arq's `Job` is created in one place only.** It reads with pickle unless given the JSON reader, so
+  only `ArqJobRunner._arq_job` creates one, always with it; a test parses every DepScout source file
+  and fails if anything else does, or if any arq connection lacks the JSON reader and writer.
+- **Errors are DepScout's own `{kind, message}`.** Each task catches its own crashes and returns a
+  masked error, as the in-memory runner does. When arq itself fails a job (a timeout, a worker
+  shutdown, too many tries) it stores the exception as the result; an exception can't be written as
+  JSON, and arq would then quietly store *nothing*, so DepScout's writer turns it into a masked
+  `{kind, message}` instead (no exception message, which could quote package text).
+- **At most two tries.** Every task here downloads and unpacks releases, so each may run twice at
+  most. arq retries only when a worker shut down or died during a job, never after an ordinary
+  error.
+- **Time limits per task:** 300 seconds, `assess_package` 600. arq's own limit is 30 seconds longer,
+  so DepScout's fires first and the job says "timeout" clearly.
+- **No arguments or results in the logs.** arq logs every job's arguments at INFO whatever its
+  `log_results` setting says, so its job logger is set to WARNING; DepScout logs its own lines, with
+  the job ID and task name only.
+- **The owner lives in DepScout's record,** not arq's, and the visibility rule is the same function
+  as for the in-memory runner (§5.9).
+- **TLS checks the host name.** With a `rediss://` address, DepScout always checks that Redis's
+  certificate names the host it connected to. arq's own address parsing leaves that check off, so
+  turning it on is DepScout's job (below).
+
+**At least once.** If a worker dies in the middle of a job, arq runs the job again once the dead
+worker's claim on it expires: after the longest time limit among that worker's tasks, plus 10
+seconds. So a task may run twice; DepScout's tasks only read public data, so that's safe. Tested by
+killing a worker process mid-job: another worker finished it.
+
+#### Redis's access control (ACL)
+
+Until DS-40, Redis had one password that unlocked everything. Whoever had it could run any command
+on any data: `FLUSHALL` (delete everything), `CONFIG SET` (change Redis's settings; a known attack
+uses it to make Redis write a file of the attacker's choosing on its server, which can lead to
+running code there), scripts and admin commands. The workers hold that password, and they unpack
+hostile archives.
+
+Now Redis has named users. The all-powerful `default` user is switched off, and DepScout logs in as
+`depscout`, which may use only keys starting with `arq:` and `depscout:`, and only the 25 commands the
+job queue needs (`deploy/compose/redis/acl-rules.txt`): reading and writing those keys, arq's sorted
+sets, transactions, `PING`, `INFO` and `DBSIZE`. No `CONFIG`, `FLUSHALL`, `KEYS`, scripts or admin
+commands. Checked on the stack: `depscout` is refused `FLUSHALL` and `CONFIG GET`, and the old
+password no longer logs in as `default`. A stolen login can still read and tamper with DepScout's own
+job data, but can't wipe everything, reconfigure Redis, or use it as a stepping stone; separate
+users for the server and the workers could narrow it further later.
+
+The rules file is the single source: the stack builds Redis's user list from it at start-up, and
+**every Redis test runs as a fresh user limited by the same file**. That's how the list was found,
+not guessed: the tests caught three commands missing from the first draft. `SELECT` (switching
+databases: DepScout uses database 0 only, so it stays forbidden and the tests use database 0),
+`DBSIZE` (arq reports a few statistics when a worker starts) and `INCRBY` (redis-py's `incr()` sends
+it; arq counts a job's tries with it).
+
+#### The TLS test
+
+TLS (the encryption behind HTTPS) can protect a Redis connection too: a `rediss://` address. It does
+two things: it encrypts, and it checks who is at the other end, by the server's certificate, which
+must be signed by a trusted authority **and** name the host the client asked for. arq's settings
+leave the second check off by default: traffic is encrypted, but any trusted certificate is
+accepted, even one for a different machine, so someone between the server and Redis holding any
+certificate from the same authority could pose as Redis.
+
+DepScout turns it on, and a test proves the setting takes effect. `scripts/start_test_redis_tls.sh`
+makes a throwaway certificate authority and a Redis certificate for the name `localhost` only, and
+starts a Redis that speaks only TLS. Then: connecting as `localhost` works; connecting to
+`127.0.0.1`, a name the certificate doesn't list, is refused; and, as a control, the same `127.0.0.1`
+connection with arq's default setting is accepted, which shows the test detects the difference. If
+the setting were ever lost (say, by a library upgrade), the second test would fail. In the Compose
+stack Redis is on the same private network, so the connection is plain; TLS matters when Redis runs
+on another host (a managed cloud Redis, or Kubernetes in Phase 5), and `DEPSCOUT_REDIS_CA` names the
+authority if it isn't a public one.
+
+#### GuardDog on the worker
+
+Running GuardDog on the read-only worker exposed three problems, fixed in the core (each scan's
+environment, `analysis/guarddog.py`) and tested with the real GuardDog:
+
+1. **It wrote into its own installation.** On start-up GuardDog refreshes lists of popular packages
+   (for metadata rules DepScout never runs) and saves them inside its installed package. On the
+   worker that's read-only, so the scan failed; on a developer's machine it silently changed the
+   scanner's environment, and since uv hard-links installed files from its cache, uv's cached copy
+   too. Each scan now points GuardDog at its own folder.
+2. **It can't start without its bundled lists** (the Go list has nowhere to be downloaded from). So
+   each scan's folder starts with a copy of them, about 750 KB.
+3. **Its downloads have no time limit.** One slow website stalled a scan until DepScout's 120-second
+   limit killed it, and the assessment then rightly ended in `needs_review` (it happened in two of
+   four runs). A source-code scan needs no internet, so GuardDog now gets none: its proxy is a closed
+   local port, every download fails at once, and the copied lists are used. A program could ignore
+   proxy settings, so this isn't a security boundary; DS-43 adds real network isolation for the
+   worker.
+
+#### Checked live
+
+Through the proxy, as `dev-admin`, on the Compose stack with two server copies and one worker:
+`static_scan`, `diff_versions` and `assess_package` all ran on the worker; four assessments in a row
+took 2 to 4 seconds, with all seven checks completed; status checks were answered by both server
+copies (20 and 22 requests); restarting both copies in the middle of an assessment lost nothing (it
+finished and was read back); and the worker's log names only job IDs and task names.
+
+**What a client notices:** assessments and static scans complete in the stack (before, the server
+had no GuardDog); a job survives a server restart, and any copy answers for it; `started_at` stays
+empty while a job runs; a job may sit `queued` for up to half a second until a worker takes it; and
+if no worker is running, jobs stay `queued` (making that visible is DS-41).
+
+**Tests (DS-40):** without Redis (`packages/queue/tests/test_safety.py`): JSON in and out, a pickle
+refused without being unpickled, exceptions stored masked, arq `Job`s made in one place only, every
+arq connection reading and writing JSON, TLS settings, and addresses refused without repeating the
+password. With a real Redis, as an ACL-limited user (`test_redis_jobs.py`): a job queued, run by a
+worker and read back; someone else's job looks like no job; a crash, a timeout and a version
+mismatch reported masked; too many tries reported masked; a planted pickle never unpickled; only
+DepScout's keys used; and a worker killed mid-job, its job finished by another. TLS
+(`test_tls.py`): the three cases above. The server (`test_redis_runner.py`): Redis chosen only by
+configuration, and an assessment submitted through the MCP tools and run by a worker through Redis
+with the real task table. The worker program (`apps/workers/tests`): it refuses to start without
+Redis or with a bad address (without repeating the password), and never loads FastMCP or any other
+MCP, web or LLM package. In CI a Redis service container and the TLS Redis run alongside, and these
+tests must run there rather than be skipped.
+
 ## 6. Testing and labelled packages
 
 ### 6.1 The labelled set
@@ -3595,6 +3758,7 @@ configuration and the behaviour of a real model.
 | In-process client (`test_server.py`, `test_contract.py`) | Same Python program | Protocol handling, tools, jobs, schemas, errors |
 | Subprocess (`test_stdio.py`) | Separate process, over stdio | Startup, message framing, stdout kept clean |
 | HTTP (`test_http_transport.py`) | The real HTTP stack on 127.0.0.1, in-process and as a separate process | Stateless requests, health, host checks, the `--http` entry point |
+| Redis (`test_redis_runner.py`, `packages/queue/tests`) | A real Redis, as a user limited by the stack's ACL rules; workers in-process or as a separate process | Jobs through Redis and a worker, crash recovery, no pickle, the ACL rules, TLS host checking |
 | MCP Inspector and Claude Desktop (by hand) | Started by a real client, through `wsl.exe` | Real clients and the launch configuration work end to end |
 
 ## 7. Using DepScout from MCP clients

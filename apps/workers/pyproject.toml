@@ -1,0 +1,20 @@
+[project]
+name = "depscout-worker"
+version = "0.0.1"
+description = "DepScout worker: takes jobs from Redis and runs the slow checks (no MCP server inside)"
+requires-python = ">=3.12"
+dependencies = [
+    "depscout-core",
+    "depscout-queue",
+]
+
+[project.scripts]
+depscout-worker = "depscout_worker.__main__:main"
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+depscout-queue = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

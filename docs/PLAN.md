@@ -521,12 +521,14 @@ depscout/
 │   │   ├── registry/          # pypi.py, provenance.py, diff.py, tree.py
 │   │   ├── vuln/              # osv.py
 │   │   ├── analysis/          # typosquat.py, static_scan.py
-│   │   └── models.py          # Pydantic inputs and outputs shared by all tools
+│   │   ├── models.py          # Pydantic inputs and outputs shared by all tools
+│   │   ├── jobs.py            # JobRunner interface, in-memory runner, who may see a job
+│   │   └── tasks.py           # task table: slow tools by name (jobs are submitted as data)
+│   ├── queue/                 # jobs on Redis: arq-based JobRunner and worker tasks (JSON only; ADR-0003)
 │   ├── mcp-server/            # FastMCP layer
 │   │   ├── tools.py           # every tool, grouped by area
 │   │   ├── auth/              # keycloak provider, scope map, require_roles
 │   │   ├── middleware/        # rate_limit.py, sanitize.py, abuse.py, telemetry.py
-│   │   ├── tasks/             # arq-based JobRunner (arq on Redis, JSON only; ADR-0003)
 │   │   ├── resources.py       # report:// and evidence://
 │   │   ├── prompts.py         # assess-dependency
 │   │   └── __main__.py        # stdio and http entry points
@@ -546,10 +548,10 @@ depscout/
 │   │   ├── rbac.py
 │   │   ├── secrets.py         # envelope encryption
 │   │   └── migrations/        # Alembic
-│   ├── workers/               # pipeline workers and tool workers entry points (depscout-worker)
+│   ├── workers/               # depscout-worker: runs queued tool jobs (no MCP server); pipeline workers later
 │   └── web/                   # React SPA
 ├── deploy/
-│   ├── compose/               # docker-compose.yml, keycloak realm export, .env.example
+│   ├── compose/               # docker-compose.yml, Caddyfile, keycloak realm, redis ACL rules, .env.example
 │   ├── helm/                  # chart per service, KEDA ScaledObjects
 │   └── grafana/               # dashboards as code
 ├── evals/

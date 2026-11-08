@@ -5,7 +5,8 @@
 #   docker compose -f deploy/compose/docker-compose.yml down   # stop (add -v to delete data)
 #
 # Only the proxy is reachable from outside: https://localhost/mcp (the MCP server) and
-# https://localhost/auth (Keycloak). The server requires a login (DS-36); the worker joins in DS-40.
+# https://localhost/auth (Keycloak). The server requires a login (DS-36) and queues slow checks on
+# Redis for the worker (DS-40).
 
 name: depscout
 
@@ -83,23 +84,28 @@ services:
   redis:
     image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
     restart: unless-stopped
-    # The password goes into a config file in memory, not onto the command line (where `ps` and
-    # `docker inspect` would show it). Append-only persistence keeps jobs across restarts.
+    # Access control (ADR-0003): the all-powerful default user is off; DepScout logs in as
+    # `depscout`, allowed only its own keys and the commands the job queue uses (redis/acl-rules.txt;
+    # no CONFIG, FLUSHALL, KEYS or scripts). The password goes into files in memory, not onto the
+    # command line (where `ps` and `docker inspect` would show it). Append-only persistence keeps
+    # jobs across restarts.
     entrypoint: ["sh", "-c"]
     command:
       - >-
-        printf 'requirepass %s\nappendonly yes\ndir /data\n' "$$REDIS_PASSWORD" > /tmp/redis.conf &&
+        printf 'user default off\nuser depscout on >%s %s\n' "$$REDIS_PASSWORD" "$$(cat /etc/redis/acl-rules.txt)" > /tmp/users.acl &&
+        printf 'aclfile /tmp/users.acl\nappendonly yes\ndir /data\n' > /tmp/redis.conf &&
         exec redis-server /tmp/redis.conf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?run uv run depscout-setup first}
       REDISCLI_AUTH: ${REDIS_PASSWORD} # lets the health check's redis-cli log in
     volumes:
       - redis-data:/data
+      - ./redis/acl-rules.txt:/etc/redis/acl-rules.txt:ro
     tmpfs: [/tmp]
     user: redis # the image's own entrypoint, which would switch to this user, is replaced above
     <<: *hardening
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli --user depscout ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -113,10 +119,9 @@ services:
     image: depscout-server:dev
     restart: unless-stopped
     deploy:
-      # Server copies behind the proxy. Stateless HTTP needs no stickiness, but until jobs move to
-      # Redis (DS-40) each copy keeps its own jobs, so with 2 a status request can reach the copy
-      # that doesn't know the job. DS-40 makes 2 the default.
-      replicas: ${DEPSCOUT_SERVER_COPIES:-1}
+      # Server copies behind the proxy. Stateless HTTP needs no stickiness, and jobs live in
+      # Redis, so any copy can answer for any job.
+      replicas: ${DEPSCOUT_SERVER_COPIES:-2}
     environment:
       DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost}
       # Login (DS-36): tokens name the realm's public address as their issuer, while the server
@@ -124,6 +129,8 @@ services:
       DEPSCOUT_PUBLIC_URL: https://${DEPSCOUT_PUBLIC_HOST:-localhost}
       DEPSCOUT_AUTH_ISSUER: https://${DEPSCOUT_PUBLIC_HOST:-localhost}/auth/realms/depscout
       DEPSCOUT_AUTH_JWKS_URL: http://keycloak:8080/auth/realms/depscout/protocol/openid-connect/certs
+      # Jobs go to Redis, for the workers (DS-40).
+      DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     tmpfs: [/tmp]
@@ -141,7 +148,29 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
-    # edge: reached by the proxy, and out to PyPI, OSV and GitHub. data: Redis (used from DS-40).
+      redis:
+        condition: service_healthy
+    # edge: reached by the proxy, and out to PyPI, OSV and GitHub. data: Redis.
+    networks: [edge, data]
+
+  worker:
+    build:
+      context: ../..
+      target: worker
+    image: depscout-worker:dev
+    restart: unless-stopped
+    # Takes jobs from Redis and runs the slow checks (downloads, diffs, GuardDog). No MCP server
+    # inside and no port. Its isolation (limits, no network for GuardDog) is DS-43.
+    environment:
+      DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
+      DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    tmpfs: [/tmp]
+    <<: *hardening
+    depends_on:
+      redis:
+        condition: service_healthy
+    # edge: out to PyPI, OSV and GitHub. data: Redis.
     networks: [edge, data]
 
 networks:

@@ -6,6 +6,9 @@
 !packages/*/pyproject.toml
 !packages/*/README.md
 !packages/*/src/**
+!apps/*/pyproject.toml
+!apps/*/README.md
+!apps/*/src/**
 !tools/scanners/pyproject.toml
 !tools/scanners/uv.lock
 **/__pycache__
