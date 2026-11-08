@@ -61,6 +61,15 @@ Check that everything works:
 DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog uv run pytest
 ```
 
+The job-queue tests need a Redis they may wipe, and are skipped without one. To run them too, start
+a throwaway Redis, and for the TLS test a TLS Redis:
+
+```bash
+docker run -d --rm --name depscout-test-redis -p 127.0.0.1:6390:6379 redis:8.10.1-alpine
+eval "$(scripts/start_test_redis_tls.sh)"
+DEPSCOUT_TEST_REDIS_URL=redis://127.0.0.1:6390/0 uv run pytest
+```
+
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
 ```bash
@@ -87,6 +96,8 @@ DEPSCOUT_AUTH=off uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, hea
 | `DEPSCOUT_AUTH_JWKS_URL` | HTTP mode: where to fetch Keycloak's public keys (default: the issuer's). |
 | `DEPSCOUT_AUTH_AUDIENCE` | HTTP mode: the audience tokens must name (default `depscout-mcp`). |
 | `DEPSCOUT_AUTH` | `off` runs HTTP mode without a login, for trying it on your own machine only. |
+| `DEPSCOUT_REDIS_URL` | HTTP mode: queue slow checks on this Redis for `depscout-worker` processes (`redis://` or `rediss://`); without it, jobs run in the server's memory. |
+| `DEPSCOUT_REDIS_CA` | The authority that signed Redis's TLS certificate, if it isn't a public one. |
 | `DEPSCOUT_HTTP_HOST` | HTTP mode: address to listen on (default `127.0.0.1`; `0.0.0.0` in a container). |
 | `DEPSCOUT_HTTP_PORT` | HTTP mode: port (default `8000`). |
 | `DEPSCOUT_HTTP_ALLOWED_HOSTS` | HTTP mode: comma-separated host names clients may use besides localhost, such as the proxy's public name. Other names are refused. |
@@ -177,8 +188,8 @@ The report also lists every finding with how it was weighed, and each check's re
 ## Running the remote stack (Docker Compose)
 
 The remote, multi-user setup runs as containers: a Caddy proxy (the one public entry point, with
-HTTPS), Keycloak (logins), Redis (jobs, from DS-40) and the MCP server over HTTP. You need Docker
-with Compose.
+HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, and a
+worker that runs the slow checks. You need Docker with Compose.
 
 ```bash
 uv run depscout-setup                                              # once: creates deploy/compose/.env
@@ -243,9 +254,9 @@ file, choose *Install Certificate*, *Current User*, and *Trusted Root Certificat
 
 Each login sees, and may call, only the tools its role allows: `dev-user` gets 8 of the 10 (not
 `diff_versions` or `static_scan`, which need the `verified` or `admin` role), `dev-admin` all 10.
-For now `static_scan` fails with "GuardDog not installed", because the server image has no scanner
-and the workers that do arrive in DS-40; and the server runs as one copy, because each copy keeps
-its own jobs until they move to Redis (DS-40).
+Slow checks run as jobs on the worker, which has GuardDog; jobs live in Redis, so any server copy
+answers for any job, and a restart loses none. A job is visible only to the person who started it
+and the admins of their teams.
 
 ## Limitations
 
@@ -258,10 +269,9 @@ its own jobs until they move to Redis (DS-40).
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.
 - **First releases always get `needs_review`,** because there is no earlier release to compare with.
-- **Jobs live in the server's memory.** They are lost on restart and aren't shared between server
-  copies, until they move to Redis. Over HTTP a job is visible only to the person who started it
-  and the admins of their teams; the stdio server has no login (per the MCP spec), so its jobs have
-  no owner.
+- **Local mode keeps jobs in memory.** The stdio server (and HTTP mode without
+  `DEPSCOUT_REDIS_URL`) loses its jobs on restart, and has no login (per the MCP spec), so its
+  jobs have no owner. The Compose stack keeps jobs in Redis.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and

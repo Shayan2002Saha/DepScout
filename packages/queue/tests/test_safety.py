@@ -1,0 +1,119 @@
+"""The JSON-only rules of ADR-0003, checked without Redis: no pickle, masked errors, TLS checks."""
+
+import ast
+import asyncio
+import pickle
+from pathlib import Path
+
+import pytest
+from arq.worker import JobExecutionFailed
+
+from depscout_queue.connection import redis_settings, redis_url
+from depscout_queue.serialization import ERROR_KEY, dumps, loads
+
+ROOT = Path(__file__).parents[3]
+SOURCES = [*ROOT.glob("packages/*/src/**/*.py"), *ROOT.glob("apps/*/src/**/*.py")]
+
+
+class Exploit:
+    """A pickle that would create a marker file when unpickled."""
+
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        return (Path.touch, (str(self.marker),))
+
+
+# --- JSON, never pickle ---------------------------------------------------------------------
+
+
+def test_json_goes_in_and_out() -> None:
+    value = {"ok": True, "result": {"name": "demo", "score": [1, 2]}}
+    assert loads(dumps(value)) == value
+
+
+def test_a_pickle_is_refused_without_being_unpickled(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    with pytest.raises(ValueError, match="isn't JSON"):
+        loads(pickle.dumps(Exploit(marker)))
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "message"),
+    [
+        (TimeoutError(), "timeout", "did not finish within its time limit"),
+        (asyncio.CancelledError(), "shutdown", "cancelled"),
+        (JobExecutionFailed("max 2 retries exceeded"), "error", "gave up after too many tries"),
+        (ValueError("text from /home/x/secret-package"), "error", "internal error (ValueError)"),
+    ],
+)
+def test_exceptions_are_stored_masked(error: BaseException, kind: str, message: str) -> None:
+    stored = loads(dumps({"s": False, "r": error}))
+    assert stored["r"] == {ERROR_KEY: {"kind": kind, "message": message}}
+    assert "secret-package" not in dumps({"r": error}).decode()
+
+
+def test_other_objects_are_refused() -> None:
+    with pytest.raises(TypeError, match="can't be stored as JSON"):
+        dumps({"r": object()})
+
+
+# --- Only one place makes arq Jobs, and every arq connection reads JSON ----------------------
+
+
+def _calls(name: str) -> list[tuple[Path, ast.Call]]:
+    found = []
+    for path in SOURCES:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                func = node.func
+                called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+                if called == name:
+                    found.append((path, node))
+    return found
+
+
+def test_arq_jobs_are_made_in_one_place_only() -> None:
+    """arq's Job reads with pickle unless given a deserializer; only _arq_job makes one."""
+    places = _calls("Job")
+    assert [path.name for path, _ in places] == ["runner.py"]
+    ((_, call),) = places
+    assert any(k.arg == "_deserializer" for k in call.keywords)
+
+
+@pytest.mark.parametrize("name", ["create_pool", "Worker"])
+def test_every_arq_connection_reads_and_writes_json(name: str) -> None:
+    places = _calls(name)
+    assert places, f"no {name}(...) found"
+    for path, call in places:
+        keywords = {k.arg for k in call.keywords}
+        assert {"job_serializer", "job_deserializer"} <= keywords, f"{path.name}: {name} pickles"
+
+
+# --- Connecting -----------------------------------------------------------------------------
+
+
+def test_tls_always_checks_the_host_name(tmp_path: Path) -> None:
+    ca = tmp_path / "ca.pem"
+    settings = redis_settings("rediss://depscout:secret@redis.example:6380/0", str(ca))
+    assert settings.ssl and settings.ssl_check_hostname
+    assert settings.ssl_cert_reqs == "required" and settings.ssl_ca_certs == str(ca)
+
+
+def test_plain_redis_on_a_private_network() -> None:
+    settings = redis_settings("redis://depscout:secret@redis:6379/0")
+    assert not settings.ssl
+    assert (settings.host, settings.username, settings.password) == ("redis", "depscout", "secret")
+
+
+def test_a_bad_address_is_refused_without_repeating_it() -> None:
+    with pytest.raises(ValueError, match="redis:// or rediss://") as caught:
+        redis_settings("http://user:hunter2@redis:6379")
+    assert "hunter2" not in str(caught.value)
+
+
+def test_the_address_comes_from_the_environment() -> None:
+    assert redis_url({}) is None
+    assert redis_url({"DEPSCOUT_REDIS_URL": " redis://redis:6379/0 "}) == "redis://redis:6379/0"

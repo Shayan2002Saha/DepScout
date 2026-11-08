@@ -137,6 +137,22 @@ class InvalidRequestError(JobsError):
     """The request doesn't fit the task's request model (after a trip through JSON)."""
 
 
+def prepare_submission[C](
+    tasks: Mapping[str, Task[C]], task: str, request: BaseModel
+) -> tuple[Task[C], dict[str, Any], BaseModel]:
+    """Check a submission, as every runner does: the task, its request as JSON, and the request
+    validated again from that JSON, as a worker in another process will receive it."""
+    spec = tasks.get(task)
+    if spec is None:
+        raise UnknownTaskError(f"no task named {task[:100]!r}")
+    payload = request.model_dump(mode="json")
+    try:
+        parsed = spec.request_model.model_validate(payload)
+    except ValidationError as error:
+        raise InvalidRequestError(f"the request doesn't fit task {task!r}") from error
+    return spec, payload, parsed
+
+
 class JobRunner(Protocol):
     """Runs jobs; ``owner`` and ``caller`` are None without a login (see ``may_see``)."""
 
@@ -190,15 +206,7 @@ class InMemoryJobRunner[C]:
 
     async def submit(self, task: str, request: BaseModel, owner: Identity | None = None) -> JobInfo:
         """Start ``task`` on ``request`` in the background; return straight away with its ID."""
-        spec = self._tasks.get(task)
-        if spec is None:
-            raise UnknownTaskError(f"no task named {task[:100]!r}")
-        payload = request.model_dump(mode="json")
-        try:
-            # From JSON, as a worker in another process would receive it.
-            parsed = spec.request_model.model_validate(payload)
-        except ValidationError as error:
-            raise InvalidRequestError(f"the request doesn't fit task {task!r}") from error
+        spec, payload, parsed = prepare_submission(self._tasks, task, request)
         self._forget_expired()
         unfinished = sum(1 for job in self._jobs.values() if job.info.state not in FINISHED)
         if unfinished >= self._max_jobs:

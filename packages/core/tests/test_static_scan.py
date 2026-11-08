@@ -310,3 +310,17 @@ async def test_real_guarddog_finds_nothing_in_a_clean_package(
     result, _ = await scan(Scenario([release("1.0", CLEAN_SETUP)]), real_guarddog)
     assert result.status is CheckStatus.COMPLETED, result.reason
     assert result.findings == ()
+
+
+@pytest.mark.guarddog
+async def test_real_guarddog_leaves_its_own_installation_untouched(
+    real_guarddog: GuardDogScanner,
+) -> None:
+    """It refreshes its lists of popular packages; the copies it writes stay in the scan folder."""
+    install = real_guarddog.executable.parent.parent
+    lists = list(install.glob("lib/python3*/site-packages/guarddog/analyzer/metadata/resources/*"))
+    assert lists, "GuardDog's bundled lists weren't found"
+    before = {path: path.stat().st_mtime_ns for path in lists}
+    result, _ = await scan(Scenario([release("1.0", CLEAN_SETUP)]), real_guarddog)
+    assert result.status is CheckStatus.COMPLETED, result.reason
+    assert {path: path.stat().st_mtime_ns for path in lists} == before

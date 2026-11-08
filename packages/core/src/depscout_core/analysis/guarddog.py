@@ -66,7 +66,7 @@ class GuardDogScanner:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_clean_environment(self.executable, workdir),
+            env=_clean_environment(self.executable, workdir, _seed_cache(self.executable, workdir)),
             cwd=workdir,
             start_new_session=True,  # its own process group, so it can be killed as a whole
         )
@@ -106,12 +106,52 @@ def _which(name: str) -> Path | None:
     return Path(found) if found else None
 
 
-def _clean_environment(executable: Path, workdir: Path) -> dict[str, str]:
-    """A minimal environment built from scratch: nothing is inherited from DepScout's own."""
+# A closed local port (discard): any download GuardDog tries fails at once.
+NO_INTERNET = "http://127.0.0.1:9"
+# Where a GuardDog installation keeps its bundled lists of popular packages.
+_BUNDLED_LISTS = "lib/python3*/site-packages/guarddog/analyzer/metadata/resources"
+
+
+def _seed_cache(executable: Path, workdir: Path) -> Path:
+    """A copy of GuardDog's bundled lists of popular packages, in the scan's own folder.
+
+    GuardDog loads these lists on start-up (for metadata rules DepScout never runs), refreshes
+    the stale ones from the internet, and saves them back. By default it saves into its own
+    installed package, which would change the scanner on every machine and fails on a read-only
+    worker; and it can't start without the lists (the Go one has no download). So each scan gets
+    its own copy to start from, and nothing GuardDog writes leaves the scan's folder.
+    """
+    cache = workdir / "guarddog-lists"
+    cache.mkdir(exist_ok=True)
+    for bundled in executable.parent.parent.glob(_BUNDLED_LISTS):
+        for item in bundled.iterdir():
+            if item.is_file() and item.suffix in {".json", ".txt"}:
+                shutil.copyfile(item, cache / item.name)
+        break
+    return cache
+
+
+def _clean_environment(executable: Path, workdir: Path, lists: Path) -> dict[str, str]:
+    """A minimal environment built from scratch: nothing is inherited from DepScout's own.
+
+    Everything GuardDog writes stays in the scan's own folder, including its lists of popular
+    packages (``_seed_cache``). And it gets no internet: a source-code scan needs none, but on
+    start-up GuardDog refreshes those lists from three websites with no time limit, so one slow
+    site stalled a scan until DepScout's limit killed it. Its proxy is a closed local port, so
+    every download fails at once and the copied lists are used. (A program could ignore proxy
+    settings; real network isolation for the worker is DS-43.)
+    """
     return {
+        "HTTP_PROXY": NO_INTERNET,
+        "HTTPS_PROXY": NO_INTERNET,
+        "ALL_PROXY": NO_INTERNET,
+        "http_proxy": NO_INTERNET,
+        "https_proxy": NO_INTERNET,
+        "all_proxy": NO_INTERNET,
         "PATH": os.pathsep.join([str(executable.parent), "/usr/bin", "/bin"]),
         "HOME": str(workdir),
         "TMPDIR": str(workdir),
+        "GUARDDOG_TOP_PACKAGES_CACHE_LOCATION": str(lists),
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "NO_COLOR": "1",
