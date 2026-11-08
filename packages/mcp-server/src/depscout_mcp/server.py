@@ -22,6 +22,7 @@ from depscout_core.github import GitHubClient, github_token_from_env
 from depscout_core.http import HttpFetcher
 from depscout_core.jobs import InMemoryJobRunner, JobRunner
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.tasks import TASKS
 from depscout_core.vuln.osv import OsvClient
 from depscout_mcp import __version__
 
@@ -56,17 +57,16 @@ ServicesFactory = Callable[[], AbstractAsyncContextManager[Services]]
 async def live_services() -> AsyncIterator[Services]:
     """The real network, GuardDog if installed, and an in-memory job runner."""
     async with HttpFetcher() as fetcher:
-        runner = InMemoryJobRunner()
+        checkers = Checkers(
+            pypi=PyPIClient(fetcher),
+            github=GitHubClient(fetcher, token=github_token_from_env()),
+            osv=OsvClient(fetcher),
+            scanner=GuardDogScanner.locate(),
+        )
+        # Jobs are submitted as data and run from the task table (depscout_core.tasks).
+        runner = InMemoryJobRunner(checkers, TASKS)
         try:
-            yield Services(
-                checkers=Checkers(
-                    pypi=PyPIClient(fetcher),
-                    github=GitHubClient(fetcher, token=github_token_from_env()),
-                    osv=OsvClient(fetcher),
-                    scanner=GuardDogScanner.locate(),
-                ),
-                runner=runner,
-            )
+            yield Services(checkers=checkers, runner=runner)
         finally:
             await runner.aclose()  # cancel unfinished jobs before the connections close
 

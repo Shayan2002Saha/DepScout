@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -9,25 +9,82 @@ from core_testing import Artifact as FakeArtifact
 from core_testing import FakeSleep, Release, RoutedServer, Scenario, wheel
 from pydantic import BaseModel, ValidationError
 
+from depscout_core.assessment.assess import Checkers
+from depscout_core.github import GitHubClient
 from depscout_core.jobs import (
     Identity,
     InMemoryJobRunner,
+    InvalidRequestError,
     JobRequest,
     JobState,
     RunnerFullError,
+    Task,
     UnknownJobError,
+    UnknownTaskError,
     get_job_result,
     get_job_status,
     may_see,
 )
-from depscout_core.registry.diff import DiffRequest, diff_versions
+from depscout_core.models import StrictModel
+from depscout_core.registry.diff import DiffRequest
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.tasks import TASKS
+from depscout_core.vuln.osv import OsvClient
 
 pytestmark = pytest.mark.anyio
 
 
 class Answer(BaseModel):
     value: int
+
+
+class HeldRequest(StrictModel):
+    gate: str = "default"  # the job finishes once its gate is opened
+    value: int = 42
+
+
+class NoRequest(StrictModel):
+    pass
+
+
+class Gates:
+    """The test tasks' context: named gates a test opens to let jobs finish."""
+
+    def __init__(self) -> None:
+        self.events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self.cancelled = asyncio.Event()
+
+    def open(self, name: str = "default") -> None:
+        self.events[name].set()
+
+
+async def _held(gates: Gates, request: HeldRequest) -> Answer:
+    await gates.events[request.gate].wait()
+    return Answer(value=request.value)
+
+
+async def _slow(gates: Gates, request: NoRequest) -> Answer:
+    try:
+        await asyncio.sleep(30)
+    finally:
+        gates.cancelled.set()
+    return Answer(value=0)
+
+
+async def _crash(gates: Gates, request: NoRequest) -> Answer:
+    raise ValueError("text from /home/someone/secret-package/setup.py")
+
+
+TEST_TASKS: dict[str, Task[Gates]] = {
+    "held": Task(HeldRequest, _held),
+    "slow": Task(NoRequest, _slow),
+    "crash": Task(NoRequest, _crash),
+}
+
+
+def runner_with(**limits: Any) -> tuple[InMemoryJobRunner[Gates], Gates]:
+    gates = Gates()
+    return InMemoryJobRunner(gates, TEST_TASKS, **limits), gates
 
 
 class Clock:
@@ -38,7 +95,7 @@ class Clock:
         return self.now
 
 
-async def wait_for(runner: InMemoryJobRunner, job_id: str, *states: JobState) -> JobState:
+async def wait_for(runner: InMemoryJobRunner[Any], job_id: str, *states: JobState) -> JobState:
     for _ in range(500):
         state = (await runner.status(job_id)).state
         if state in states:
@@ -47,25 +104,17 @@ async def wait_for(runner: InMemoryJobRunner, job_id: str, *states: JobState) ->
     raise AssertionError(f"job never reached {states}")
 
 
-def held(release: asyncio.Event, value: int = 42) -> Callable[[], Awaitable[Answer]]:
-    async def work() -> Answer:
-        await release.wait()
-        return Answer(value=value)
-
-    return work
-
-
 # --- The normal path ------------------------------------------------------------------------
 
 
 async def test_submit_returns_at_once_then_poll_until_done() -> None:
-    runner = InMemoryJobRunner()
-    release = asyncio.Event()
-    job = await runner.submit("demo_check", held(release))
+    runner, gates = runner_with()
+    job = await runner.submit("held", HeldRequest())
     assert job.state is JobState.QUEUED  # returned before the work even started
+    assert job.kind == "held"  # the task's name
     assert await wait_for(runner, job.job_id, JobState.RUNNING) is JobState.RUNNING
     assert (await runner.result(job.job_id)).result is None  # not finished yet
-    release.set()
+    gates.open()
     await wait_for(runner, job.job_id, JobState.SUCCEEDED)
     outcome = await runner.result(job.job_id)
     assert outcome.result == {"value": 42}
@@ -74,10 +123,9 @@ async def test_submit_returns_at_once_then_poll_until_done() -> None:
 
 
 async def test_the_tool_functions_wrap_the_runner() -> None:
-    runner = InMemoryJobRunner()
-    release = asyncio.Event()
-    release.set()
-    job = await runner.submit("demo_check", held(release, 7))
+    runner, gates = runner_with()
+    gates.open()
+    job = await runner.submit("held", HeldRequest(value=7))
     await wait_for(runner, job.job_id, JobState.SUCCEEDED)
     request = JobRequest(job_id=job.job_id)
     assert (await get_job_status(runner, request)).state is JobState.SUCCEEDED
@@ -85,45 +133,81 @@ async def test_the_tool_functions_wrap_the_runner() -> None:
 
 
 async def test_job_ids_are_unique_and_unguessable() -> None:
-    runner = InMemoryJobRunner()
-    release = asyncio.Event()
-    ids = {(await runner.submit("x", held(release))).job_id for _ in range(50)}
+    runner, _ = runner_with()
+    ids = {(await runner.submit("held", HeldRequest())).job_id for _ in range(50)}
     assert len(ids) == 50
     assert all(len(job_id) >= 20 for job_id in ids)
     await runner.aclose()
+
+
+# --- Jobs are data --------------------------------------------------------------------------
+
+
+async def test_an_unknown_task_is_refused() -> None:
+    runner, _ = runner_with()
+    with pytest.raises(UnknownTaskError, match="no task named 'rm_rf'"):
+        await runner.submit("rm_rf", NoRequest())
+
+
+class Unrelated(BaseModel):
+    colour: str
+
+
+async def test_a_request_with_unknown_fields_is_refused() -> None:
+    runner, _ = runner_with()
+    with pytest.raises(InvalidRequestError, match="doesn't fit task 'held'"):
+        await runner.submit("held", Unrelated(colour="red"))
+
+
+async def test_what_counts_is_the_json_not_the_python_class() -> None:
+    """{"value": 1} is a valid HeldRequest, whatever model produced it."""
+    runner, _ = runner_with()
+    job = await runner.submit("held", Answer(value=1))
+    assert job.kind == "held"
+    await runner.aclose()
+
+
+async def test_a_value_of_the_wrong_kind_is_refused() -> None:
+    class BadValue(BaseModel):
+        value: str
+
+    runner, _ = runner_with()
+    with pytest.raises(InvalidRequestError):
+        await runner.submit("held", BadValue(value="not a number"))
+
+
+async def test_the_request_goes_through_json() -> None:
+    """The runner validates the request from its JSON, as a worker in another process would."""
+    runner, gates = runner_with()
+    gates.open()
+
+    class Looser(BaseModel):
+        gate: str
+        value: str  # a string here, but the task's model says int
+
+    job = await runner.submit("held", Looser(gate="default", value="5"))
+    await wait_for(runner, job.job_id, JobState.SUCCEEDED)
+    assert (await runner.result(job.job_id)).result == {"value": 5}
 
 
 # --- Failures ---------------------------------------------------------------------------------
 
 
 async def test_slow_job_times_out_and_its_work_is_cancelled() -> None:
-    runner = InMemoryJobRunner(timeout=0.1)
-    cancelled = asyncio.Event()
-
-    async def slow() -> Answer:
-        try:
-            await asyncio.sleep(30)
-        finally:
-            cancelled.set()
-        return Answer(value=0)
-
-    job = await runner.submit("slow_check", slow)
+    runner, gates = runner_with(timeout=0.1)
+    job = await runner.submit("slow", NoRequest())
     await wait_for(runner, job.job_id, JobState.FAILED)
     info = await runner.status(job.job_id)
     assert info.error is not None and info.error.kind == "timeout"
-    assert cancelled.is_set()
+    assert gates.cancelled.is_set()
 
 
 async def test_crash_is_a_failed_job_without_leaking_the_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    runner = InMemoryJobRunner()
-
-    async def crash() -> Answer:
-        raise ValueError("text from /home/someone/secret-package/setup.py")
-
+    runner, _ = runner_with()
     with caplog.at_level(logging.ERROR, logger="depscout_core.jobs"):
-        job = await runner.submit("buggy_check", crash)
+        job = await runner.submit("crash", NoRequest())
         await wait_for(runner, job.job_id, JobState.FAILED)
     info = await runner.status(job.job_id)
     assert info.error is not None
@@ -134,7 +218,7 @@ async def test_crash_is_a_failed_job_without_leaking_the_message(
 
 
 async def test_unknown_or_malformed_job_ids() -> None:
-    runner = InMemoryJobRunner()
+    runner, _ = runner_with()
     with pytest.raises(UnknownJobError, match="may have finished and expired"):
         await runner.status("a" * 22)
     with pytest.raises(ValidationError):
@@ -142,8 +226,8 @@ async def test_unknown_or_malformed_job_ids() -> None:
 
 
 async def test_shutdown_cancels_unfinished_jobs() -> None:
-    runner = InMemoryJobRunner()
-    job = await runner.submit("x", held(asyncio.Event()))
+    runner, _ = runner_with()
+    job = await runner.submit("held", HeldRequest(gate="never"))
     await wait_for(runner, job.job_id, JobState.RUNNING)
     await runner.aclose()
     info = await runner.status(job.job_id)
@@ -155,37 +239,34 @@ async def test_shutdown_cancels_unfinished_jobs() -> None:
 
 
 async def test_concurrency_limit_queues_extra_jobs() -> None:
-    runner = InMemoryJobRunner(concurrency=1)
-    first_release, second_release = asyncio.Event(), asyncio.Event()
-    first = await runner.submit("a", held(first_release))
-    second = await runner.submit("b", held(second_release))
+    runner, gates = runner_with(concurrency=1)
+    first = await runner.submit("held", HeldRequest(gate="first"))
+    second = await runner.submit("held", HeldRequest(gate="second"))
     await wait_for(runner, first.job_id, JobState.RUNNING)
     await asyncio.sleep(0.05)
     assert (await runner.status(second.job_id)).state is JobState.QUEUED
-    first_release.set()
-    second_release.set()
+    gates.open("first")
+    gates.open("second")
     await wait_for(runner, second.job_id, JobState.SUCCEEDED)
 
 
 async def test_too_many_unfinished_jobs_are_refused() -> None:
-    runner = InMemoryJobRunner(max_jobs=2)
-    release = asyncio.Event()
-    jobs = [await runner.submit("x", held(release)) for _ in range(2)]
+    runner, gates = runner_with(max_jobs=2)
+    jobs = [await runner.submit("held", HeldRequest()) for _ in range(2)]
     with pytest.raises(RunnerFullError):
-        await runner.submit("x", held(release))
-    release.set()
+        await runner.submit("held", HeldRequest())
+    gates.open()
     for job in jobs:
         await wait_for(runner, job.job_id, JobState.SUCCEEDED)
-    await runner.submit("x", held(release))  # room again once jobs have finished
+    await runner.submit("held", HeldRequest())  # room again once jobs have finished
 
 
 async def test_finished_jobs_expire_but_running_ones_never_do() -> None:
     clock = Clock()
-    runner = InMemoryJobRunner(ttl=60, now=clock)
-    done_release, running_release = asyncio.Event(), asyncio.Event()
-    done_release.set()
-    done = await runner.submit("done", held(done_release))
-    running = await runner.submit("running", held(running_release))
+    runner, gates = runner_with(ttl=60, now=clock)
+    gates.open("done")
+    done = await runner.submit("held", HeldRequest(gate="done"))
+    running = await runner.submit("held", HeldRequest(gate="running"))
     await wait_for(runner, done.job_id, JobState.SUCCEEDED)
     clock.now += timedelta(seconds=59)
     assert (await runner.status(done.job_id)).state is JobState.SUCCEEDED
@@ -201,13 +282,13 @@ async def test_finished_jobs_expire_but_running_ones_never_do() -> None:
 )
 def test_limits_must_be_positive(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        InMemoryJobRunner(**kwargs)
+        runner_with(**kwargs)
 
 
-# --- A real check through the runner --------------------------------------------------------
+# --- A real check through the task table ----------------------------------------------------
 
 
-async def test_diff_versions_runs_as_a_job() -> None:
+async def test_diff_versions_runs_as_a_job_from_the_task_table() -> None:
     files = {"demo/__init__.py": b"x = 1\n"}
     scenario = Scenario(
         [
@@ -216,18 +297,19 @@ async def test_diff_versions_runs_as_a_job() -> None:
         ]
     )
     server = RoutedServer(scenario.routes())
-    runner = InMemoryJobRunner()
     async with server.fetcher(FakeSleep()) as fetcher:
-        client = PyPIClient(fetcher)
-        job = await runner.submit(
-            "diff_versions",
-            lambda: diff_versions(client, DiffRequest(name="demo", to_version="1.1")),
-        )
+        checkers = Checkers(PyPIClient(fetcher), GitHubClient(fetcher), OsvClient(fetcher), None)
+        runner = InMemoryJobRunner(checkers, TASKS)
+        job = await runner.submit("diff_versions", DiffRequest(name="demo", to_version="1.1"))
         await wait_for(runner, job.job_id, JobState.SUCCEEDED)
     outcome = await runner.result(job.job_id)
     assert outcome.result is not None
     assert outcome.result["status"] == "completed"
     assert outcome.result["data"]["added"] == 1
+
+
+def test_the_task_table_names_the_slow_tools() -> None:
+    assert set(TASKS) == {"diff_versions", "static_scan", "assess_package"}
 
 
 # --- Who may see a job ----------------------------------------------------------------------
@@ -261,8 +343,8 @@ def test_a_job_without_an_owner_is_visible_to_all() -> None:
 
 
 async def test_someone_elses_job_looks_like_no_job() -> None:
-    runner = InMemoryJobRunner()
-    job = await runner.submit("demo_check", held(asyncio.Event()), owner=ALICE)
+    runner, _ = runner_with()
+    job = await runner.submit("held", HeldRequest(gate="never"), owner=ALICE)
     assert (await runner.status(job.job_id, ALICE)).job_id == job.job_id
     assert (await runner.result(job.job_id, DEV_ADMIN)).job.job_id == job.job_id
     with pytest.raises(UnknownJobError) as stranger:

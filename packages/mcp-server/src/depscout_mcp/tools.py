@@ -14,16 +14,16 @@ from typing import Annotated, Any
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
-from depscout_core.analysis.static_scan import ScanRequest, static_scan
+from depscout_core.analysis.static_scan import ScanRequest
 from depscout_core.analysis.typosquat import TyposquatReport, TyposquatRequest, typosquat_check
-from depscout_core.assessment.assess import AssessRequest, assess_package
+from depscout_core.assessment.assess import AssessRequest
 from depscout_core.jobs import JobInfo, JobOutcome, JobRequest, JobsError
 from depscout_core.jobs import get_job_result as core_get_job_result
 from depscout_core.jobs import get_job_status as core_get_job_status
 from depscout_core.models import CheckResult, OptionalVersion, PackageName, PackageVersion
-from depscout_core.registry.diff import DiffRequest, diff_versions
+from depscout_core.registry.diff import DiffRequest
 from depscout_core.registry.metadata import (
     MetadataRequest,
     PackageMetadata,
@@ -175,9 +175,8 @@ def register_tools(server: FastMCP[Any]) -> None:
             Field(description="Release to compare with. Default: the one uploaded just before."),
         ] = None,
     ) -> JobInfo:
-        checkers = _services(ctx).checkers
         request = DiffRequest(name=name, to_version=to_version, from_version=from_version)
-        return await _submit(ctx, "diff_versions", lambda: diff_versions(checkers.pypi, request))
+        return await _submit(ctx, "diff_versions", request)
 
     @server.tool(
         name="static_scan",
@@ -191,11 +190,8 @@ def register_tools(server: FastMCP[Any]) -> None:
         tags=STATIC,
     )
     async def static_scan_tool(name: Name, version: Version, ctx: Context) -> JobInfo:
-        checkers = _services(ctx).checkers
         request = ScanRequest(name=name, version=version)
-        return await _submit(
-            ctx, "static_scan", lambda: static_scan(checkers.pypi, checkers.scanner, request)
-        )
+        return await _submit(ctx, "static_scan", request)
 
     @server.tool(
         name="assess_package",
@@ -222,9 +218,8 @@ def register_tools(server: FastMCP[Any]) -> None:
             Field(description="Release to diff against. Default: the one uploaded just before."),
         ] = None,
     ) -> JobInfo:
-        checkers = _services(ctx).checkers
         request = AssessRequest(name=name, version=version, compare_to=compare_to)
-        return await _submit(ctx, "assess_package", lambda: assess_package(checkers, request))
+        return await _submit(ctx, "assess_package", request)
 
     @server.tool(
         name="get_job_status",
@@ -259,10 +254,11 @@ def _services(ctx: Context) -> Services:
     return services
 
 
-async def _submit(ctx: Context, kind: str, work: Any) -> JobInfo:
+async def _submit(ctx: Context, task: str, request: BaseModel) -> JobInfo:
+    """Submit a job as data: a task name from the task table, and its request."""
     try:
         # The job belongs to whoever submitted it (no one, without a login).
-        return await _services(ctx).runner.submit(kind, work, owner=current_caller())
+        return await _services(ctx).runner.submit(task, request, owner=current_caller())
     except JobsError as error:
         raise ToolError(error.reason) from error
 
