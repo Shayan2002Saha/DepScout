@@ -25,6 +25,7 @@ from depscout_core.jobs import InMemoryJobRunner, JobState
 from depscout_core.models import CheckResult, CheckStatus, Outcome, Severity, UntrustedContent
 from depscout_core.registry.metadata import ReleaseFile, VersionInfo, VersionList
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.tasks import TASKS
 from depscout_core.vuln.osv import QUERY_URL, Advisory, AffectedRange, OsvClient, OsvReport
 
 pytestmark = pytest.mark.anyio
@@ -199,7 +200,6 @@ async def test_a_crashing_check_fails_alone(tmp_path: Path) -> None:
 
 async def test_assessment_runs_as_a_job(tmp_path: Path) -> None:
     server = RoutedServer(scenario(release("1.0", CODE), release("1.1", CODE)).routes())
-    runner = InMemoryJobRunner()
     async with server.fetcher(FakeSleep()) as fetcher:
         checkers = Checkers(
             PyPIClient(fetcher),
@@ -208,9 +208,8 @@ async def test_assessment_runs_as_a_job(tmp_path: Path) -> None:
             fake_guarddog(tmp_path, guarddog_report([])),
             POPULAR,
         )
-        job = await runner.submit(
-            "assess_package", lambda: assess_package(checkers, AssessRequest(name="demo"))
-        )
+        runner = InMemoryJobRunner(checkers, TASKS)
+        job = await runner.submit("assess_package", AssessRequest(name="demo"))
         for _ in range(500):
             if (await runner.status(job.job_id)).state is JobState.SUCCEEDED:
                 break

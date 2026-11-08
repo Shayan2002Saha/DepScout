@@ -26,6 +26,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    7. [Logging in to the MCP server (DS-36)](#57-logging-in-to-the-mcp-server-ds-36)
    8. [Which tools a login can use (DS-37, the Phase 2 gate)](#58-which-tools-a-login-can-use-ds-37-the-phase-2-gate)
    9. [Who can see a job (DS-38)](#59-who-can-see-a-job-ds-38)
+   10. [Jobs as data (DS-39)](#510-jobs-as-data-ds-39)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -1353,7 +1354,8 @@ and carries on, then asks about it later with two quick tools:
 
 It's like dropping off film to be developed: you get a ticket at once, and come back with it later.
 
-**`JobRunner`** is the interface (submit, status, result). **`InMemoryJobRunner`** is the only
+**`JobRunner`** is the interface (submit, status, result; since DS-39 a job is submitted as data,
+§5.10). **`InMemoryJobRunner`** is the only
 implementation for now: it keeps jobs in the memory of the running server, which is all a local,
 single-user server needs. Its rules:
 
@@ -1511,9 +1513,10 @@ result back as JSON. The MCP server never runs a slow check itself. Server and w
 same DepScout version, so a job means the same thing to both; the job record carries a version
 stamp to catch a mismatch.
 
-**One change this needs.** Today `submit(kind, work)` takes `work` as a Python function (the
-`lambda` in `tools.py`). A function can be called within one process but can't be written into
-Redis for another process to run, so the Redis runner needs the work described as data:
+**One change this needs** (*done in DS-39, §5.10*). Today `submit(kind, work)` takes `work` as a
+Python function (the `lambda` in `tools.py`). A function can be called within one process but can't
+be written into Redis for another process to run, so the Redis runner needs the work described as
+data:
 `submit("assess_package", request)`. It's a small change, in `tools.py` and the runner only; the
 checks themselves don't change. ADR-0001's "implements the same interface" should be read with this
 in mind.
@@ -3412,6 +3415,76 @@ the server (`test_ownership.py`, over HTTP with tokens carrying `groups`): the o
 token) and their team admin see a job, a teammate, another team's admin and an outsider don't; the
 same answer for someone else's and a missing job; someone who leaves the team keeps their jobs; a
 token without a subject can't submit; and reading teams from group paths, ignoring anything else.
+
+### 5.10 Jobs as data (DS-39)
+
+*Built in DS-39* (`depscout_core/tasks.py`, `depscout_core/jobs.py`). The first step of slice 3
+(jobs on Redis): the change §5.3 described as "one change this needs".
+
+#### Why a function can't travel
+
+Until DS-39, each slow tool handed the runner a Python function that remembered live objects, for
+example `lambda: diff_versions(checkers.pypi, request)`: "run this, with this PyPI client". That
+works only while the runner lives in the same process, because a function and the network
+connection it holds exist only in that process's memory. A worker in another process (DS-40), or
+another container, can only be sent **data**: what to run, and with what arguments, as text.
+
+So a job is now submitted as a **task name** and its **request**:
+
+```python
+await runner.submit("diff_versions", DiffRequest(name="idna", to_version="3.10"), owner=caller)
+```
+
+#### The task table
+
+`depscout_core/tasks.py` says what each name stands for:
+
+| Task | Request model | Runs |
+| --- | --- | --- |
+| `diff_versions` | `DiffRequest` | `diff_versions(checkers.pypi, request)` |
+| `static_scan` | `ScanRequest` | `static_scan(checkers.pypi, checkers.scanner, request)` |
+| `assess_package` | `AssessRequest` | `assess_package(checkers, request)` |
+
+The names are the tool names, and appear to clients as a job's `kind`. What a task needs to reach
+the outside world (the PyPI, GitHub and OSV clients and GuardDog: the `Checkers`) isn't part of the
+job; whoever runs it supplies their own. The server gives its runner one when it starts; in DS-40 a
+worker will build its own the same way, in its own process. The table lives in the core, next to
+the checks, so the server and the workers read the same one; `jobs.py` itself stays generic and is
+*given* the table, so it never depends on the checks.
+
+#### What happens on submit
+
+1. The runner looks the name up in the table; an unknown name is refused ("no task named ...").
+2. It turns the request into JSON, and validates it again *from that JSON* against the task's
+   request model, as a worker in another process will. A request with unknown fields, or a value of
+   the wrong kind, is refused.
+3. The job is stored as the task name, the request as JSON, and its owner (§5.9): exactly what DS-40
+   will put in Redis.
+4. The task's function runs with the runner's `Checkers` and the validated request; its result is
+   kept as JSON, as before.
+
+What counts is the JSON, not the Python class: `{"value": 1}` is a valid request for any model with a
+`value` field, whatever object produced it. That is precisely the property a worker in another
+process relies on, so it is now tested.
+
+**The in-memory runner makes the JSON trip too,** though it doesn't need to: a request or result that
+wouldn't survive JSON then fails now, in the ordinary tests and in local mode, rather than only once
+jobs travel through Redis. It costs microseconds per job.
+
+**Nothing changed for clients.** The tools take the same inputs and return the same job; the tool
+contract test is unchanged. Ownership (§5.9) travels with the job as before, and stdio behaves as it
+did.
+
+**Checked live** through the Compose stack, as `dev-admin`: `diff_versions` on `idna 3.10`
+succeeded, and `assess_package` ended in `needs_review`, as expected while the server image has no
+GuardDog (the static scan can't run until the workers arrive in DS-40).
+
+**Tests (DS-39):** the core job tests now submit tasks from a small test table (`held` waits for a
+gate the test opens, `slow` times out, `crash` fails) instead of functions; new: an unknown task is
+refused; a request with unknown fields, or a value of the wrong kind, is refused; what counts is
+the JSON; the request really goes through JSON (a value of `"5"` arrives as `5`); a real
+`diff_versions` runs from the task table; and the table names exactly the three slow tools. The
+assessment test runs through the table too.
 
 ## 6. Testing and labelled packages
 

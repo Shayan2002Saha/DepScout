@@ -18,6 +18,7 @@ from depscout_core.assessment.assess import Checkers
 from depscout_core.github import GitHubClient
 from depscout_core.jobs import InMemoryJobRunner
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.tasks import TASKS
 from depscout_core.vuln.osv import OsvClient
 from depscout_mcp.http_transport import HttpSettings, serve_http
 from depscout_mcp.server import Services, ServicesFactory
@@ -36,18 +37,16 @@ def fake_services(
     async def services() -> AsyncIterator[Services]:
         fake = network or RoutedServer(TWO_RELEASES.routes())
         async with fake.fetcher(FakeSleep()) as fetcher:
-            runner = InMemoryJobRunner()
+            checkers = Checkers(
+                pypi=PyPIClient(fetcher),
+                github=GitHubClient(fetcher),
+                osv=OsvClient(fetcher),
+                scanner=scanner,
+                popular=POPULAR,
+            )
+            runner = InMemoryJobRunner(checkers, TASKS)
             try:
-                yield Services(
-                    checkers=Checkers(
-                        pypi=PyPIClient(fetcher),
-                        github=GitHubClient(fetcher),
-                        osv=OsvClient(fetcher),
-                        scanner=scanner,
-                        popular=POPULAR,
-                    ),
-                    runner=runner,
-                )
+                yield Services(checkers=checkers, runner=runner)
             finally:
                 await runner.aclose()
                 if closed is not None:

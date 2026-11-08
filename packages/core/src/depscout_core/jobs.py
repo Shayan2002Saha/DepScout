@@ -9,6 +9,12 @@ long, so a slow check is *submitted* and the caller gets a job ID straight away,
 is all a local, single-user stdio server needs. A Redis-backed runner can implement the same
 interface later (Phase 2) without changing the checks. See docs/adr/0001.
 
+A job is submitted as data, never as a Python function: the name of a task and its request, which
+must survive a trip through JSON. The task table (``depscout_core.tasks``) says which request model
+and function each name stands for, so a worker in another process can run the same job from the
+same data. This runner makes that JSON trip too, so a request or result that wouldn't survive it
+fails here, not only once jobs travel through Redis.
+
 A job remembers who submitted it. With a login (HTTP mode), only that person, or an admin of one
 of their teams, can see it; anyone else is told there is no such job, exactly as for an ID that was
 never used. Without a login (stdio), jobs have no owner and anyone can see them.
@@ -17,13 +23,13 @@ never used. Without a login (stdio), jobs have no owner and anyone can see them.
 import asyncio
 import logging
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from depscout_core.models import StrictModel
 
@@ -35,7 +41,17 @@ DEFAULT_MAX_JOBS = 100
 DEFAULT_CONCURRENCY = 4
 _JOB_ID = r"^[A-Za-z0-9_-]{16,64}$"
 
-Work = Callable[[], Awaitable[BaseModel]]
+
+@dataclass(frozen=True)
+class Task[C]:
+    """What a task name stands for: its request model, and the function that runs it.
+
+    ``run`` receives what the checks need to reach the outside world (``C``, the server's or
+    worker's ``Checkers``) and the request, already validated.
+    """
+
+    request_model: type[BaseModel]
+    run: Callable[[C, Any], Awaitable[BaseModel]]
 
 
 class JobState(StrEnum):
@@ -113,10 +129,20 @@ class RunnerFullError(JobsError):
     """Too many unfinished jobs; try again once some have finished."""
 
 
+class UnknownTaskError(JobsError):
+    """The task name isn't in the task table."""
+
+
+class InvalidRequestError(JobsError):
+    """The request doesn't fit the task's request model (after a trip through JSON)."""
+
+
 class JobRunner(Protocol):
     """Runs jobs; ``owner`` and ``caller`` are None without a login (see ``may_see``)."""
 
-    async def submit(self, kind: str, work: Work, owner: Identity | None = None) -> JobInfo: ...
+    async def submit(
+        self, task: str, request: BaseModel, owner: Identity | None = None
+    ) -> JobInfo: ...
     async def status(self, job_id: str, caller: Identity | None = None) -> JobInfo: ...
     async def result(self, job_id: str, caller: Identity | None = None) -> JobOutcome: ...
 
@@ -124,13 +150,14 @@ class JobRunner(Protocol):
 @dataclass
 class _Job:
     info: JobInfo
+    request: dict[str, Any] = field(repr=False)  # the request as JSON, as a worker would get it
     owner: Identity | None = None
-    task: "asyncio.Task[None] | None" = None
+    running: "asyncio.Task[None] | None" = None
     result: dict[str, Any] | None = field(default=None, repr=False)
 
 
-class InMemoryJobRunner:
-    """Jobs held in this process's memory.
+class InMemoryJobRunner[C]:
+    """Jobs held in this process's memory, run from ``tasks`` with ``context`` (the Checkers).
 
     - At most ``concurrency`` jobs run at once; the rest wait as ``queued``.
     - Each job may run for at most ``timeout`` seconds, then it is cancelled and ``failed``.
@@ -141,6 +168,8 @@ class InMemoryJobRunner:
 
     def __init__(
         self,
+        context: C,
+        tasks: Mapping[str, Task[C]],
         *,
         timeout: float = DEFAULT_TIMEOUT,
         ttl: float = DEFAULT_TTL,
@@ -150,6 +179,8 @@ class InMemoryJobRunner:
     ) -> None:
         if min(timeout, ttl) <= 0 or min(max_jobs, concurrency) < 1:
             raise ValueError("timeout, ttl, max_jobs and concurrency must be positive")
+        self._context = context
+        self._tasks = tasks
         self._timeout = timeout
         self._ttl = timedelta(seconds=ttl)
         self._max_jobs = max_jobs
@@ -157,8 +188,17 @@ class InMemoryJobRunner:
         self._now = now
         self._jobs: dict[str, _Job] = {}
 
-    async def submit(self, kind: str, work: Work, owner: Identity | None = None) -> JobInfo:
-        """Start ``work`` in the background and return straight away with its job ID."""
+    async def submit(self, task: str, request: BaseModel, owner: Identity | None = None) -> JobInfo:
+        """Start ``task`` on ``request`` in the background; return straight away with its ID."""
+        spec = self._tasks.get(task)
+        if spec is None:
+            raise UnknownTaskError(f"no task named {task[:100]!r}")
+        payload = request.model_dump(mode="json")
+        try:
+            # From JSON, as a worker in another process would receive it.
+            parsed = spec.request_model.model_validate(payload)
+        except ValidationError as error:
+            raise InvalidRequestError(f"the request doesn't fit task {task!r}") from error
         self._forget_expired()
         unfinished = sum(1 for job in self._jobs.values() if job.info.state not in FINISHED)
         if unfinished >= self._max_jobs:
@@ -167,7 +207,7 @@ class InMemoryJobRunner:
         job = _Job(
             info=JobInfo(
                 job_id=job_id,
-                kind=kind[:100],
+                kind=task,
                 state=JobState.QUEUED,
                 created_at=self._now(),
                 started_at=None,
@@ -175,10 +215,13 @@ class InMemoryJobRunner:
                 expires_at=None,
                 error=None,
             ),
+            request=payload,
             owner=owner,
         )
         self._jobs[job_id] = job
-        job.task = asyncio.create_task(self._run(job, work), name=f"depscout-job-{kind}")
+        job.running = asyncio.create_task(
+            self._run(job, lambda: spec.run(self._context, parsed)), name=f"depscout-job-{task}"
+        )
         return job.info
 
     async def status(self, job_id: str, caller: Identity | None = None) -> JobInfo:
@@ -190,12 +233,14 @@ class InMemoryJobRunner:
 
     async def aclose(self) -> None:
         """Cancel every unfinished job (for shutting the server down)."""
-        tasks = [job.task for job in self._jobs.values() if job.task and not job.task.done()]
+        tasks = [
+            job.running for job in self._jobs.values() if job.running and not job.running.done()
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _run(self, job: _Job, work: Work) -> None:
+    async def _run(self, job: _Job, work: Callable[[], Awaitable[BaseModel]]) -> None:
         try:
             async with self._slots:
                 self._update(job, state=JobState.RUNNING, started_at=self._now())
