@@ -343,12 +343,12 @@ async def test_running_out_of_temporary_space_fails_the_check(
     """A full /tmp (the worker's is size-limited, DS-43) is a failure, never "no changes"."""
     import errno
 
-    from depscout_core.registry import diff
+    from depscout_core.registry import artifacts
 
     async def full(*args: object, **kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(diff, "download_verified", full)
+    monkeypatch.setattr(artifacts, "download_verified", full)
     result, _ = await run(Scenario([bump("1.0"), bump("1.1")]), "1.1")
     assert result.status is CheckStatus.FAILED
     assert result.reason is not None and "not enough temporary space" in result.reason

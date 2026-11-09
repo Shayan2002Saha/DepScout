@@ -53,7 +53,7 @@ from depscout_core.registry.artifacts import (
     DigestMismatchError,
     artifact_info,
     digest_mismatch_result,
-    download_verified,
+    open_release,
     unsafe_archive_result,
 )
 from depscout_core.registry.metadata import (
@@ -67,6 +67,7 @@ from depscout_core.registry.metadata import (
     version_not_found_result,
 )
 from depscout_core.registry.pypi import DEFAULT_MAX_ARTIFACT_BYTES, PyPIClient
+from depscout_core.registry.release_cache import ReleaseCopy
 
 CHECK = "static_scan"
 MAX_RISKS = 50
@@ -180,6 +181,12 @@ class _RawReport(RawModel):
 # --- The check ------------------------------------------------------------------------------
 
 
+def _which_copy(copy: ReleaseCopy, filename: str) -> str:
+    if not copy.reused:
+        return filename
+    return f"a copy of {filename} downloaded at {copy.retrieved_at:%Y-%m-%d %H:%M UTC}"
+
+
 async def static_scan(
     client: PyPIClient,
     scanner: Scanner | None,
@@ -233,15 +240,13 @@ async def static_scan(
             base = Path(workdir) / f"artifact{index}"
             (base / "home").mkdir(parents=True)
             (base / "src").mkdir()
-            archive = base / "package.archive"  # never use the package's own filename
             try:
-                downloaded = await download_verified(
-                    client, file, archive, max_bytes=max_artifact_bytes
-                )
-                await asyncio.to_thread(
-                    extract_archive, archive, archive_kind(file.filename), base / "src",
-                    limits=limits,
-                )  # fmt: skip
+                # From the release cache if there is one (DS-44); unpacked into the scan folder.
+                async with open_release(client, file, base, max_bytes=max_artifact_bytes) as copy:
+                    await asyncio.to_thread(
+                        extract_archive, copy.path, archive_kind(file.filename), base / "src",
+                        limits=limits,
+                    )  # fmt: skip
                 raw = await scanner.scan(base / "src", base / "home")
             except FetchError as error:
                 return failed_check(CHECK, error)
@@ -284,10 +289,11 @@ async def static_scan(
             evidence.append(
                 Evidence(
                     source=file.url,
-                    retrieved_at=downloaded.retrieved_at,
+                    retrieved_at=copy.retrieved_at,
                     observation=(
-                        f"Scanned {file.filename} (SHA-256 matches PyPI) with GuardDog: "
-                        f"{len(report.risks)} risks, label {report.risk_score.label or 'none'}"
+                        f"Scanned {_which_copy(copy, file.filename)} (SHA-256 matches PyPI) "
+                        f"with GuardDog: {len(report.risks)} risks, "
+                        f"label {report.risk_score.label or 'none'}"
                     ),
                 )
             )

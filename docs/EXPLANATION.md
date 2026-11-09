@@ -31,6 +31,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    12. [What survives what (DS-41)](#512-what-survives-what-ds-41)
    13. [Rate limits (DS-42)](#513-rate-limits-ds-42)
    14. [Isolating the worker and the scanner (DS-43)](#514-isolating-the-worker-and-the-scanner-ds-43)
+   15. [Caching release files (DS-44)](#515-caching-release-files-ds-44)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -3990,6 +3991,90 @@ through the handoff, including with the real GuardDog, and failed, not clean, wi
 stopping on SIGTERM, and that it loads no MCP, Redis or LLM code. `test_static_scan.py` and
 `test_diff.py`: running out of temporary space fails the check. The image workflow checks the worker
 image has no GuardDog and the scanner image has no Redis client or MCP server.
+
+### 5.15 Caching release files (DS-44)
+
+*Built in DS-44* (`depscout_core/registry/release_cache.py`, `open_release` in `artifacts.py`,
+the PyPI client's `releases`, and the worker's `release-cache` volume).
+
+#### What was being fetched twice
+
+Measured live, in one process as a worker runs it, before DS-44:
+
+| Assessment | Requests | Package files |
+| --- | --- | --- |
+| idna 3.10, first time | 8: PyPI 2, files 4, OSV 1, GitHub 1 | 4, one of them twice |
+| idna 3.10 again, a minute later | 4: files only | the same 4 again |
+
+The diff needs the old and new release, and the static scan needs the new release's wheel and
+sdist, so one file was always downloaded twice; a repeat downloaded everything again. PyPI, OSV and
+GitHub answers were already cached inside each process (PyPI 5 minutes, OSV 10, GitHub tags an
+hour), which is why the repeat made none of those requests.
+
+#### How the cache works
+
+The PyPI client both checks share holds the cache, so within an assessment the diff and the scan
+share downloads without any change to the tools.
+
+- **Keyed by PyPI's SHA-256.** A check asks for a file by the digest in PyPI's current listing, so
+  a file PyPI removed or replaced is never asked for again.
+- **Checked on every reuse.** The cached copy is hashed again before each use. If it doesn't match
+  (a damaged disk, someone tampering with the volume), it is deleted and downloaded afresh.
+- **Honest evidence.** A reused file's evidence says so, with the time it was really downloaded:
+  "Reused a copy of idna-3.10-py3-none-any.whl downloaded at 2026-11-09 16:01 UTC; SHA-256 matches
+  PyPI".
+- **One download per file at a time.** Jobs that need the same file at once wait for one download.
+  A download goes to a temporary name and is renamed only once verified, so a failed or tampered
+  download leaves nothing behind.
+- **Bounded.** Over its size limit, the least recently used files are removed first, never one in
+  use. A file bigger than the whole cache is downloaded and used as before, without being kept.
+- **Still hostile data.** The files are stored under their digest, never their own name, never
+  imported or run, and read only by the archive code. The scanner doesn't see the cache; it still
+  gets only the unpacked copy in the scan folder (§5.14).
+
+**Where it lives.** In the Compose stack, on a disk-backed volume (`release-cache`) mounted only in
+the worker, capped at 2 GB (`DEPSCOUT_RELEASE_CACHE_SIZE`). It is on disk rather than in memory,
+so it doesn't count toward the worker's memory limit, and it survives restarts. The worker image
+creates the mount point owned by DepScout's user, so a new volume is writable while the rest of the
+filesystem stays read-only. In local mode (stdio, plain `uv run`), the cache is a temporary folder
+capped at 500 MB and removed when the process stops, so nothing is left on your machine.
+
+#### Measured effect
+
+| | Package-file downloads, before → after |
+| --- | --- |
+| Live: idna 3.10, requests 2.32.3, urllib3 2.2.3 (first time) | 4 → 3 each |
+| Live: idna 3.10 again | 4 → 0 (no requests at all) |
+| Labelled set, all 13 cases with a normal scanner | 49 → 38 (−22%), no outcome changes |
+
+Time saved is small for packages this size: a repeat assessment of idna took about a second both
+ways, because GuardDog's scan takes most of it. The cache mostly saves bandwidth and load on PyPI,
+and time on large packages. The labelled set now runs with a cache, as the worker does, so it
+guards the outcomes too.
+
+#### Why PyPI and OSV answers are not cached in Redis
+
+DS-44 first asked for PyPI and OSV answers cached in Redis, shared by every process. It wasn't
+built (the decision is on DS-44):
+
+- **Little to gain.** The per-process caches already absorb repeats inside the worker. A shared
+  cache would only save the requests a server copy and the worker both make for the same package
+  within minutes: about 3 small requests per assessment, to services behind a CDN.
+- **It would cross the isolation boundary.** The server trusts nothing the worker writes, except
+  job results in their own record. With a shared cache, a compromised worker could plant a fake
+  OSV answer ("no advisories for X") or fake PyPI metadata that every user's quick tools would then
+  read. Doing it safely needs separate Redis users for the server and the worker, a bigger change.
+- **Staleness.** A cached "no advisories" answer delays seeing a brand-new advisory for a
+  malicious package; short per-process caches keep that window small.
+- **Memory.** Some PyPI answers are several MB, and Redis has no memory limit set.
+
+It can be revisited together with per-role Redis users if traffic between processes ever matters.
+
+**Tests (DS-44):** `packages/core/tests/test_release_cache.py`: a file downloaded once then
+reused, and the evidence wording; a tampered copy downloaded again; five jobs at once sharing one
+download; least-recently-used removal that skips a file in use; a failed download leaving nothing;
+size settings, and the local temporary folder being removed; and in an assessment, the diff and
+the scan sharing a download (4 → 3) and a repeated assessment downloading nothing.
 
 ## 6. Testing and labelled packages
 

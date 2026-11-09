@@ -178,6 +178,9 @@ services:
     environment:
       DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
       DEPSCOUT_SCAN_DIR: /scans
+      # Downloaded release files, kept for reuse (DS-44): on disk, not in memory.
+      DEPSCOUT_RELEASE_CACHE: /releases
+      DEPSCOUT_RELEASE_CACHE_SIZE: ${DEPSCOUT_RELEASE_CACHE_SIZE:-2g}
       DEPSCOUT_WORKER_CONCURRENCY: ${DEPSCOUT_WORKER_CONCURRENCY:-2}
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
@@ -186,6 +189,7 @@ services:
     tmpfs: ["/tmp:size=${DEPSCOUT_WORKER_TMP:-512m}"]
     volumes:
       - scans:/scans
+      - release-cache:/releases
     deploy:
       resources:
         limits:
@@ -236,6 +240,9 @@ volumes:
   caddy-config: {}
   keycloak-data: {}
   redis-data: {}
+  # Release files the worker downloaded, keyed by SHA-256 and checked again on every reuse
+  # (DS-44). Only the worker mounts it; DepScout caps it at DEPSCOUT_RELEASE_CACHE_SIZE.
+  release-cache: {}
   # The scan folder the worker and the scanner share: in memory, size-capped, private to
   # DepScout's user (uid 10001 in both images). Changing its size needs `down` first: Docker
   # keeps a volume's options until the volume is removed.

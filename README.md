@@ -109,6 +109,8 @@ DEPSCOUT_AUTH=off uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, hea
 | `DEPSCOUT_SCAN_DIR` | Hand GuardDog scans to a separate `depscout-scanner` through this shared folder, instead of running GuardDog here (set in the Compose stack, where the scanner has no network). |
 | `DEPSCOUT_WORKER_CONCURRENCY` | `depscout-worker`: jobs run at once (default `2`). |
 | `DEPSCOUT_SCANNER_CONCURRENCY` | `depscout-scanner`: scans run at once (default `2`). |
+| `DEPSCOUT_RELEASE_CACHE` | A folder where downloaded release files are kept for reuse, checked against PyPI's SHA-256 each time. Without it, a temporary folder is used and removed when the process stops. |
+| `DEPSCOUT_RELEASE_CACHE_SIZE` | The release cache's size limit (default `2g` with `DEPSCOUT_RELEASE_CACHE`, else `500m`); the least recently used files go first. |
 
 ### Claude Code
 
@@ -215,6 +217,8 @@ Every DepScout container has CPU, memory, process and temporary-space limits, se
 [EXPLANATION §5.14](docs/EXPLANATION.md#514-isolating-the-worker-and-the-scanner-ds-43)). To change
 `DEPSCOUT_SCAN_SPACE`, run `docker compose down` first: Docker keeps a volume's options until the
 volume is removed.
+The worker also keeps downloaded release files on disk for reuse (`DEPSCOUT_RELEASE_CACHE_SIZE`,
+default 2 GB; see [EXPLANATION §5.15](docs/EXPLANATION.md#515-caching-release-files-ds-44)).
 
 | Address | What |
 | --- | --- |

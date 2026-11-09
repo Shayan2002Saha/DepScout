@@ -18,6 +18,7 @@ Run with ``evals/test_labelled.py``, which prints a results table at the end:
 
 import hashlib
 import json
+import secrets
 import sys
 import time
 from collections.abc import Callable
@@ -39,6 +40,7 @@ from depscout_core.assessment.assess import (
 from depscout_core.github import GitHubClient
 from depscout_core.models import CheckStatus, Outcome
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.registry.release_cache import ReleaseCache
 from depscout_core.vuln.osv import QUERY_URL, OsvClient
 
 DATASETS = Path(__file__).resolve().parent / "datasets"
@@ -400,9 +402,11 @@ async def run_case(case: Case, scanner: GuardDogScanner, workdir: Path) -> CaseR
         scanner = _crashing_scanner(workdir)
     server = RoutedServer(case.routes())
     started = time.monotonic()
+    # A release cache, as the worker has (DS-44): the diff and the scan share downloads.
+    releases = ReleaseCache(workdir / f"releases-{secrets.token_hex(4)}", 200 * 1024 * 1024)
     async with server.fetcher(FakeSleep()) as fetcher:
         checkers = Checkers(
-            pypi=PyPIClient(fetcher),
+            pypi=PyPIClient(fetcher, releases=releases),
             github=GitHubClient(fetcher),
             osv=OsvClient(fetcher),
             scanner=scanner,
