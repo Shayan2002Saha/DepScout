@@ -129,6 +129,17 @@ class RunnerFullError(JobsError):
     """Too many unfinished jobs; try again once some have finished."""
 
 
+class TooManyJobsError(JobsError):
+    """This user already has as many unfinished jobs as one user may have (DS-42)."""
+
+
+def too_many_jobs(unfinished: int, limit: int) -> TooManyJobsError:
+    return TooManyJobsError(
+        f"you already have {unfinished} unfinished jobs (the limit is {limit} per user); "
+        "wait for one to finish"
+    )
+
+
 class UnknownTaskError(JobsError):
     """The task name isn't in the task table."""
 
@@ -191,8 +202,10 @@ class InMemoryJobRunner[C]:
         ttl: float = DEFAULT_TTL,
         max_jobs: int = DEFAULT_MAX_JOBS,
         concurrency: int = DEFAULT_CONCURRENCY,
+        max_per_owner: int | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        """``max_per_owner`` caps each logged-in user's unfinished jobs (None: no cap)."""
         if min(timeout, ttl) <= 0 or min(max_jobs, concurrency) < 1:
             raise ValueError("timeout, ttl, max_jobs and concurrency must be positive")
         self._context = context
@@ -200,6 +213,7 @@ class InMemoryJobRunner[C]:
         self._timeout = timeout
         self._ttl = timedelta(seconds=ttl)
         self._max_jobs = max_jobs
+        self._max_per_owner = max_per_owner
         self._slots = asyncio.Semaphore(concurrency)
         self._now = now
         self._jobs: dict[str, _Job] = {}
@@ -211,6 +225,16 @@ class InMemoryJobRunner[C]:
         unfinished = sum(1 for job in self._jobs.values() if job.info.state not in FINISHED)
         if unfinished >= self._max_jobs:
             raise RunnerFullError(f"{unfinished} jobs are still running or queued; try again later")
+        if owner is not None and self._max_per_owner is not None:
+            theirs = sum(
+                1
+                for job in self._jobs.values()
+                if job.owner is not None
+                and job.owner.subject == owner.subject
+                and job.info.state not in FINISHED
+            )
+            if theirs >= self._max_per_owner:
+                raise too_many_jobs(theirs, self._max_per_owner)
         job_id = secrets.token_urlsafe(16)  # unguessable, so one caller can't read another's
         job = _Job(
             info=JobInfo(

@@ -9,7 +9,8 @@ server starts and closed when it stops, through FastMCP's lifespan. Tests pass t
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from fastmcp import FastMCP
@@ -19,9 +20,12 @@ from starlette.responses import JSONResponse, Response
 
 from depscout_core.assessment.assess import Checkers, live_checkers
 from depscout_core.jobs import InMemoryJobRunner, JobRunner
+from depscout_core.ratelimit import Counter, MemoryCounter
 from depscout_core.tasks import TASKS
 from depscout_mcp import __version__
+from depscout_mcp.ratelimit import LimitSettings, RateLimits
 from depscout_queue.connection import CA_ENV_VAR, redis_url
+from depscout_queue.ratelimit import RedisCounter
 from depscout_queue.runner import ArqJobRunner
 
 INSTRUCTIONS = """\
@@ -46,44 +50,66 @@ class Services:
 
     checkers: Checkers
     runner: JobRunner
+    # Counts calls for the per-user rate limits (used only with a login; DS-42).
+    limiter: Counter = field(default_factory=MemoryCounter)
 
 
 ServicesFactory = Callable[[], AbstractAsyncContextManager[Services]]
 
 
 @asynccontextmanager
-async def live_services() -> AsyncIterator[Services]:
+async def live_services(max_per_owner: int | None = None) -> AsyncIterator[Services]:
     """The real network, GuardDog if installed, and a job runner.
 
     With ``DEPSCOUT_REDIS_URL`` set, jobs go to Redis for the workers (``depscout-worker``) and
     are shared by every server copy; without it, they run in this process's memory, as a local
     stdio server needs. The choice is made by configuration, never by looking for a Redis.
+    Rate-limit counters follow the jobs: in Redis, shared by every server copy, or in memory.
+    ``max_per_owner`` caps each logged-in user's unfinished jobs (None: no cap, as in stdio).
     """
     async with live_checkers() as checkers:
         url = redis_url()
         runner: JobRunner
+        limiter: Counter
         if url is None:
             # Jobs are submitted as data and run from the task table (depscout_core.tasks).
-            runner = InMemoryJobRunner(checkers, TASKS)
+            runner = InMemoryJobRunner(checkers, TASKS, max_per_owner=max_per_owner)
+            limiter = MemoryCounter()
         else:
-            runner = await ArqJobRunner.connect(url, TASKS, ca_file=os.environ.get(CA_ENV_VAR))
+            arq_runner = await ArqJobRunner.connect(
+                url, TASKS, ca_file=os.environ.get(CA_ENV_VAR), max_per_owner=max_per_owner
+            )
+            runner, limiter = arq_runner, RedisCounter(arq_runner.connection)
         try:
-            yield Services(checkers=checkers, runner=runner)
+            yield Services(checkers=checkers, runner=runner, limiter=limiter)
         finally:
             await runner.aclose()  # cancel unfinished jobs, or close Redis, before the network
 
 
 def create_server(
-    services: ServicesFactory = live_services, auth: AuthProvider | None = None
+    services: ServicesFactory | None = None,
+    auth: AuthProvider | None = None,
+    limits: LimitSettings | None = None,
 ) -> FastMCP[Any]:
-    """The server. ``auth`` checks tokens in HTTP mode (``depscout_mcp.auth``); stdio has none."""
+    """The server. ``auth`` checks tokens in HTTP mode (``depscout_mcp.auth``); stdio has none.
+
+    Rate limits (``limits``, from the environment if not given) apply only with a login: without
+    one there is a single local user, and the settings aren't even read.
+    """
     from depscout_mcp.client_log import ClientCapabilitiesLog
     from depscout_mcp.prompts import register_prompts
     from depscout_mcp.tools import register_tools
 
+    if auth is not None and limits is None:
+        limits = LimitSettings.from_env()
+    if services is None:
+        cap = limits.active_jobs if auth is not None and limits is not None else None
+        services = partial(live_services, cap)
+    shared_services = services
+
     @asynccontextmanager
     async def lifespan(_server: FastMCP[Any]) -> AsyncIterator[dict[str, Any]]:
-        async with services() as shared:
+        async with shared_services() as shared:
             yield {"services": shared}
 
     server: FastMCP[Any] = FastMCP(
@@ -97,10 +123,12 @@ def create_server(
         mask_error_details=True,
     )
     server.add_middleware(ClientCapabilitiesLog())
-    if auth is not None:
+    if auth is not None and limits is not None:
         from depscout_mcp.auth import scope_gate
 
         server.add_middleware(scope_gate())  # without a login there's no token to check
+        # After the scope check, so calls to tools a token can't use don't spend its budget.
+        server.add_middleware(RateLimits(limits))
     register_tools(server)
     register_prompts(server)
 

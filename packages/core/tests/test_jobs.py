@@ -19,6 +19,7 @@ from depscout_core.jobs import (
     JobState,
     RunnerFullError,
     Task,
+    TooManyJobsError,
     UnknownJobError,
     UnknownTaskError,
     get_job_result,
@@ -356,4 +357,24 @@ async def test_someone_elses_job_looks_like_no_job() -> None:
         await runner.result(job.job_id, OUTSIDER)
     with pytest.raises(UnknownJobError):
         await get_job_result(runner, JobRequest(job_id=job.job_id), None)
+    await runner.aclose()
+
+
+# --- Unfinished jobs per user (DS-42) ---------------------------------------------------------
+
+
+async def test_each_user_may_have_only_so_many_unfinished_jobs() -> None:
+    runner, gates = runner_with(max_per_owner=2)
+    first = await runner.submit("held", HeldRequest(gate="a"), owner=ALICE)
+    await runner.submit("held", HeldRequest(gate="b"), owner=ALICE)
+    with pytest.raises(TooManyJobsError, match="you already have 2 unfinished jobs"):
+        await runner.submit("held", HeldRequest(gate="c"), owner=ALICE)
+    # Another user, even a teammate, has their own allowance; so does a caller without a login.
+    await runner.submit("held", HeldRequest(gate="c"), owner=BOB)
+    await runner.submit("held", HeldRequest(gate="c"))
+    gates.open("a")  # one of alice's jobs finishes, and frees a place
+    async with asyncio.timeout(5):
+        while (await runner.status(first.job_id, ALICE)).state is not JobState.SUCCEEDED:
+            await asyncio.sleep(0.01)
+    await runner.submit("held", HeldRequest(gate="c"), owner=ALICE)
     await runner.aclose()

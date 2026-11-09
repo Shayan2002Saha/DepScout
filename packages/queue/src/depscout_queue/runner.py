@@ -22,12 +22,12 @@ arriving later skips it) and is reported as failed: a timeout, "no worker picked
 import dataclasses
 import logging
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any, Self
+from typing import Any, Self, cast
 
 from arq.connections import ArqRedis, RedisSettings, create_pool
-from arq.constants import job_key_prefix
+from arq.constants import job_key_prefix, result_key_prefix
 from arq.jobs import Job, JobStatus
 from pydantic import BaseModel
 from redis.exceptions import RedisError
@@ -45,9 +45,17 @@ from depscout_core.jobs import (
     UnknownJobError,
     may_see,
     prepare_submission,
+    too_many_jobs,
 )
+from depscout_core.ratelimit import user_key
 from depscout_queue.connection import redis_settings
-from depscout_queue.keys import QUEUE_LIMIT, RECORD_PREFIX, RECORD_TTL, STARTED_PREFIX
+from depscout_queue.keys import (
+    ACTIVE_PREFIX,
+    QUEUE_LIMIT,
+    RECORD_PREFIX,
+    RECORD_TTL,
+    STARTED_PREFIX,
+)
 from depscout_queue.serialization import ERROR_KEY, EXPIRED, dumps, loads
 
 logger = logging.getLogger("depscout_queue.runner")
@@ -87,6 +95,7 @@ class ArqJobRunner:
         pool: ArqRedis | None = None,
         ttl: float = DEFAULT_TTL,
         queue_limit: timedelta = QUEUE_LIMIT,
+        max_per_owner: int | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
@@ -94,6 +103,7 @@ class ArqJobRunner:
         self._tasks = tasks
         self._ttl = timedelta(seconds=ttl)
         self._queue_limit = queue_limit
+        self._max_per_owner = max_per_owner
         self._now = now
 
     @classmethod
@@ -113,6 +123,32 @@ class ArqJobRunner:
         if self._pool is not None:
             await self._pool.aclose()
             self._pool = None
+
+    async def connection(self) -> ArqRedis:
+        """The Redis connection, for others sharing it (the rate-limit counter)."""
+        return await self._connection()
+
+    async def _unfinished(self, pool: ArqRedis, key: str) -> int:
+        """How many of a user's jobs are unfinished; finished or forgotten ones are dropped from
+        their set as they're seen, so the count corrects itself."""
+        # redis-py types these as sync-or-async; on this async client they are awaitable.
+        members = await cast(Awaitable[set[bytes]], pool.smembers(key))
+        job_ids = [member.decode() for member in members]
+        if not job_ids:
+            return 0
+        async with pool.pipeline(transaction=False) as pipe:
+            for job_id in job_ids:
+                pipe.exists(result_key_prefix + job_id)
+                pipe.exists(job_key_prefix + job_id)
+            found = await pipe.execute()
+        done = [
+            job_id
+            for job_id, has_result, has_job in zip(job_ids, found[0::2], found[1::2], strict=True)
+            if has_result or not has_job
+        ]
+        if done:
+            await cast(Awaitable[int], pool.srem(key, *done))
+        return len(job_ids) - len(done)
 
     async def _connection(self) -> ArqRedis:
         """The connection pool, (re)connecting if needed; JobsError if Redis can't be reached."""
@@ -140,7 +176,12 @@ class ArqJobRunner:
             "created_at": created.isoformat(),
         }
         pool = await self._connection()
+        active = ACTIVE_PREFIX + user_key(owner.subject) if owner is not None else None
         try:
+            if active is not None and self._max_per_owner is not None:
+                unfinished = await self._unfinished(pool, active)
+                if unfinished >= self._max_per_owner:
+                    raise too_many_jobs(unfinished, self._max_per_owner)
             await pool.set(RECORD_PREFIX + job_id, dumps(record), ex=RECORD_TTL)
             # The arq function's name is the task's; the worker checks the version stamp. A job
             # no worker starts within the queue limit expires, and a later worker skips it.
@@ -155,6 +196,16 @@ class ArqJobRunner:
             raise JobsError(UNAVAILABLE) from error
         if queued is None:
             raise JobsError("the job could not be queued; try again")
+        if active is not None:
+            try:
+                await cast(Awaitable[int], pool.sadd(active, job_id))
+                await pool.expire(active, RECORD_TTL)
+            except (RedisError, OSError) as error:
+                # The job is queued; only the count of this user's jobs misses it. Say so in the
+                # log rather than tell the user a queued job failed.
+                logger.warning(
+                    "job %s not added to its owner's count (%s)", job_id, type(error).__name__
+                )
         return _info(job_id, task, JobState.QUEUED, created)
 
     async def status(self, job_id: str, caller: Identity | None = None) -> JobInfo:

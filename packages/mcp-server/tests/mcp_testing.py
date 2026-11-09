@@ -17,6 +17,7 @@ from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.assessment.assess import Checkers
 from depscout_core.github import GitHubClient
 from depscout_core.jobs import InMemoryJobRunner
+from depscout_core.ratelimit import Counter, MemoryCounter
 from depscout_core.registry.pypi import PyPIClient
 from depscout_core.tasks import TASKS
 from depscout_core.vuln.osv import OsvClient
@@ -30,8 +31,10 @@ def fake_services(
     scanner: GuardDogScanner | None,
     closed: list[bool] | None = None,
     network: RoutedServer | None = None,
+    limiter: Counter | None = None,
 ) -> ServicesFactory:
-    """``network`` lets a test inspect the requests the tools sent."""
+    """``network`` lets a test inspect the requests the tools sent; ``limiter`` replaces the
+    rate-limit counter (say, one with a fixed clock)."""
 
     @asynccontextmanager
     async def services() -> AsyncIterator[Services]:
@@ -46,7 +49,7 @@ def fake_services(
             )
             runner = InMemoryJobRunner(checkers, TASKS)
             try:
-                yield Services(checkers=checkers, runner=runner)
+                yield Services(checkers=checkers, runner=runner, limiter=limiter or MemoryCounter())
             finally:
                 await runner.aclose()
                 if closed is not None:
