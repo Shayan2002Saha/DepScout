@@ -13,6 +13,7 @@ which is always deleted afterwards. Nothing in them is installed, imported or ru
 """
 
 import asyncio
+import errno
 import tempfile
 from collections import Counter
 from datetime import UTC, datetime
@@ -21,7 +22,8 @@ from typing import Any
 
 from pydantic import Field, ValidationError
 
-from depscout_core.analysis.guarddog import GuardDogScanner, ScannerError
+from depscout_core.analysis.guarddog import ScannerError
+from depscout_core.analysis.handoff import Scanner
 from depscout_core.archive import (
     ArchiveLimits,
     ArchiveTooLargeError,
@@ -180,7 +182,7 @@ class _RawReport(RawModel):
 
 async def static_scan(
     client: PyPIClient,
-    scanner: GuardDogScanner | None,
+    scanner: Scanner | None,
     request: ScanRequest,
     *,
     limits: ArchiveLimits | None = None,
@@ -224,7 +226,9 @@ async def static_scan(
 
     evidence = [document_evidence(document, f"PyPI release list for {name}")]
     scanned: list[tuple[ArtifactInfo, _RawReport]] = []
-    with tempfile.TemporaryDirectory(prefix="depscout-scan-") as workdir:
+    # Unpacked where the scanner can read it: anywhere for GuardDog run here, or the shared
+    # scan folder when scans are handed to a scanner with no network (DS-43).
+    with tempfile.TemporaryDirectory(prefix="depscout-scan-", dir=scanner.work_root) as workdir:
         for index, file in enumerate(files):
             base = Path(workdir) / f"artifact{index}"
             (base / "home").mkdir(parents=True)
@@ -256,6 +260,14 @@ async def static_scan(
                 )
             except ScannerError as error:
                 return CheckResult(check=CHECK, status=CheckStatus.FAILED, reason=error.reason)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                return CheckResult(
+                    check=CHECK,
+                    status=CheckStatus.FAILED,
+                    reason=f"{file.filename}: not enough temporary space to unpack and scan it",
+                )
             try:
                 report = _RawReport.model_validate(raw)
             except ValidationError:

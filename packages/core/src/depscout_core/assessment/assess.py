@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import Field
 
 from depscout_core.analysis.guarddog import GuardDogScanner
+from depscout_core.analysis.handoff import HandoffScanner, Scanner
 from depscout_core.analysis.static_scan import ScanRequest, static_scan
 from depscout_core.analysis.typosquat import PopularProjects, TyposquatRequest, typosquat_check
 from depscout_core.assessment.compact import compact_advisories, compact_versions
@@ -96,8 +97,14 @@ class Checkers:
     pypi: PyPIClient
     github: GitHubClient
     osv: OsvClient
-    scanner: GuardDogScanner | None
+    scanner: Scanner | None
     popular: PopularProjects | None = None  # None: the bundled snapshot
+
+
+def locate_scanner() -> Scanner | None:
+    """With ``DEPSCOUT_SCAN_DIR`` set, scans are handed to a scanner with no network (DS-43);
+    otherwise GuardDog runs here, if it is installed."""
+    return HandoffScanner.from_env() or GuardDogScanner.locate()
 
 
 @asynccontextmanager
@@ -112,7 +119,7 @@ async def live_checkers() -> AsyncIterator[Checkers]:
             pypi=PyPIClient(fetcher),
             github=GitHubClient(fetcher, token=github_token_from_env()),
             osv=OsvClient(fetcher),
-            scanner=GuardDogScanner.locate(),
+            scanner=locate_scanner(),
         )
 
 

@@ -61,3 +61,11 @@ def test_no_mcp_imports_in_the_worker_or_the_queue(package: str) -> None:
                 names = [node.module]
             for name in names:
                 assert name.split(".")[0] not in FORBIDDEN, f"{path.name} imports {name}"
+
+
+def test_a_bad_concurrency_is_refused() -> None:
+    done = start(
+        {"DEPSCOUT_REDIS_URL": "redis://redis:6379/0", "DEPSCOUT_WORKER_CONCURRENCY": "lots"}
+    )
+    assert done.returncode == 2
+    assert "DEPSCOUT_WORKER_CONCURRENCY must be a whole number" in done.stderr

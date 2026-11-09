@@ -335,3 +335,21 @@ async def test_temporary_files_are_always_removed(
     target = Artifact(wheel("1.1", BASE), declared_sha="0" * 64 if tampered else None)
     await run(Scenario([bump("1.0"), Release("1.1", [target])]), "1.1")
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_running_out_of_temporary_space_fails_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full /tmp (the worker's is size-limited, DS-43) is a failure, never "no changes"."""
+    import errno
+
+    from depscout_core.registry import diff
+
+    async def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(diff, "download_verified", full)
+    result, _ = await run(Scenario([bump("1.0"), bump("1.1")]), "1.1")
+    assert result.status is CheckStatus.FAILED
+    assert result.reason is not None and "not enough temporary space" in result.reason
+    assert result.findings == ()
