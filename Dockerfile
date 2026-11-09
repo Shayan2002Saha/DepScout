@@ -85,6 +85,9 @@ CMD ["depscout-mcp", "--http"]
 # No GuardDog: in the Compose stack, scans go to the scanner below (DEPSCOUT_SCAN_DIR).
 FROM runtime AS worker
 COPY --from=build-worker /app/.venv /app/.venv
+# Where the release-file cache's volume is mounted (DS-44). A new volume takes this folder's
+# owner, so DepScout's user can write to it while the rest of the filesystem stays read-only.
+RUN mkdir -m 0700 /releases && chown depscout:depscout /releases
 USER depscout
 CMD ["depscout-worker"]
 

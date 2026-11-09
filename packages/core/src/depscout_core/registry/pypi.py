@@ -21,6 +21,7 @@ from depscout_core.http import (
     InvalidResponseError,
 )
 from depscout_core.models import normalize_name, normalize_version
+from depscout_core.registry.release_cache import ReleaseCache
 
 PYPI_HOST = "pypi.org"
 FILES_HOST = "files.pythonhosted.org"
@@ -60,8 +61,11 @@ class PyPIClient:
         cache_ttl: float = 300.0,
         cache_entries: int = 256,
         clock: Callable[[], float] = time.monotonic,
+        releases: ReleaseCache | None = None,
     ) -> None:
+        """``releases`` keeps downloaded release files for reuse (DS-44); None: no reuse."""
         self._fetcher = fetcher
+        self.releases = releases
         self._cache: TTLCache[str, PyPIDocument] = TTLCache(
             ttl=cache_ttl, max_entries=cache_entries, clock=clock
         )

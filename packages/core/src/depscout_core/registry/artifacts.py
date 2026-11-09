@@ -4,6 +4,9 @@
 SHA-256 digests PyPI publishes, and report tampered or unsafe archives the same way.
 """
 
+import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -23,6 +26,7 @@ from depscout_core.models import (
 )
 from depscout_core.registry.metadata import ReleaseFile
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.registry.release_cache import ReleaseCopy
 
 
 class ArtifactInfo(StrictModel):
@@ -68,6 +72,30 @@ async def download_verified(
         dest.unlink(missing_ok=True)
         raise DigestMismatchError(downloaded.sha256)
     return downloaded
+
+
+@asynccontextmanager
+async def open_release(
+    client: PyPIClient, file: ReleaseFile, workdir: Path, *, max_bytes: int
+) -> AsyncIterator[ReleaseCopy]:
+    """A verified copy of ``file``, for as long as the ``with`` block runs.
+
+    From the client's release cache if it has one (downloaded once, reused while cached, checked
+    against PyPI's SHA-256 each time); otherwise downloaded into ``workdir``, which the caller
+    removes. Raises ``FetchError`` or ``DigestMismatchError`` like ``download_verified``.
+    """
+    cache = client.releases
+    if cache is None or file.size > cache.max_bytes:
+        dest = workdir / f"{secrets.token_hex(8)}.archive"  # never the package's own filename
+        downloaded = await download_verified(client, file, dest, max_bytes=max_bytes)
+        yield ReleaseCopy(dest, downloaded.retrieved_at, reused=False)
+        return
+
+    async def download(dest: Path) -> datetime:
+        return (await download_verified(client, file, dest, max_bytes=max_bytes)).retrieved_at
+
+    async with cache.use(file.sha256, download) as copy:
+        yield copy
 
 
 def digest_mismatch_result[T: BaseModel](

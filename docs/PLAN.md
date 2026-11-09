@@ -675,7 +675,7 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 | Sandbox escape or abuse | Host compromise, attacks on third parties | Hardened container, egress proxy, strict scope and quota, gVisor later |
 | Prompt injection via package content | Hijacked agent, misleading report | Server-side sanitization, tool-call guards, scope filtering, output grounding check |
 | Decision-model guards miscalibrated | Missed threats or too many false alarms | Hand-checked samples per eval run, thresholds in versioned policy, CI gate on false negatives |
-| Registry and GitHub API rate limits | Slow or failed lookups at scale | Caching with TTLs, conditional requests, per-upstream rate limiters |
+| Registry and GitHub API rate limits | Slow or failed lookups at scale | Caching with TTLs, conditional requests, per-upstream rate limiters. Today (DS-44): per-process caches for PyPI, OSV and GitHub answers, and a SHA-256-keyed release-file cache in the worker; a shared Redis cache for answers waits for per-role Redis users |
 | Scope creep across ecosystems | Nothing finished well | PyPI only |
 | Plan proves infeasible (signals too weak or noisy) | Effort spent on infrastructure for a product that does not work | Phase 1 is a short feasibility check on labelled packages before any infrastructure is built |
 

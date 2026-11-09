@@ -7,9 +7,12 @@ LLM pipeline, which will start from this function's result.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+import os
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import Field
@@ -49,6 +52,13 @@ from depscout_core.registry.metadata import (
 )
 from depscout_core.registry.provenance import ProvenanceRequest, check_provenance
 from depscout_core.registry.pypi import PyPIClient
+from depscout_core.registry.release_cache import (
+    DEFAULT_LOCAL_SIZE,
+    DIR_ENV_VAR,
+    SIZE_ENV_VAR,
+    ReleaseCache,
+    parse_size,
+)
 from depscout_core.vuln.osv import OsvClient, OsvRequest, osv_lookup
 
 logger = logging.getLogger(__name__)
@@ -107,6 +117,24 @@ def locate_scanner() -> Scanner | None:
     return HandoffScanner.from_env() or GuardDogScanner.locate()
 
 
+@contextmanager
+def release_cache() -> Iterator[ReleaseCache]:
+    """Where downloaded release files are kept for reuse (DS-44).
+
+    ``DEPSCOUT_RELEASE_CACHE`` names a folder that outlives the process (the worker's volume in
+    the Compose stack), capped at ``DEPSCOUT_RELEASE_CACHE_SIZE`` (default 2g). Without it, a
+    temporary folder capped at 500 MB, removed when the process stops: nothing is left behind.
+    """
+    size_text = os.environ.get(SIZE_ENV_VAR, "").strip()
+    configured = os.environ.get(DIR_ENV_VAR, "").strip()
+    if configured:
+        yield ReleaseCache(Path(configured), parse_size(size_text or "2g"))
+        return
+    max_bytes = parse_size(size_text) if size_text else DEFAULT_LOCAL_SIZE
+    with tempfile.TemporaryDirectory(prefix="depscout-releases-") as folder:
+        yield ReleaseCache(Path(folder), max_bytes)
+
+
 @asynccontextmanager
 async def live_checkers() -> AsyncIterator[Checkers]:
     """The real PyPI, GitHub and OSV clients and GuardDog (if installed); closed afterwards.
@@ -114,13 +142,14 @@ async def live_checkers() -> AsyncIterator[Checkers]:
     The MCP server and the workers both build theirs here, so they reach the outside world in the
     same way. A GitHub token, if set in ``GITHUB_TOKEN``, is the process's own.
     """
-    async with HttpFetcher() as fetcher:
-        yield Checkers(
-            pypi=PyPIClient(fetcher),
-            github=GitHubClient(fetcher, token=github_token_from_env()),
-            osv=OsvClient(fetcher),
-            scanner=locate_scanner(),
-        )
+    with release_cache() as releases:
+        async with HttpFetcher() as fetcher:
+            yield Checkers(
+                pypi=PyPIClient(fetcher, releases=releases),
+                github=GitHubClient(fetcher, token=github_token_from_env()),
+                osv=OsvClient(fetcher),
+                scanner=locate_scanner(),
+            )
 
 
 # --- The assessment -------------------------------------------------------------------------

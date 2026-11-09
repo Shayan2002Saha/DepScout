@@ -53,7 +53,7 @@ from depscout_core.registry.artifacts import (
     DigestMismatchError,
     artifact_info,
     digest_mismatch_result,
-    download_verified,
+    open_release,
     unsafe_archive_result,
 )
 from depscout_core.registry.metadata import (
@@ -249,39 +249,29 @@ async def _diff(
             ("from", from_info, from_file),
             ("to", to_info, to_file),
         ):
-            dest = Path(workdir) / f"{label}.archive"  # never use the package's own filename
             try:
-                downloaded = await download_verified(
-                    client, artifact, dest, max_bytes=max_artifact_bytes
-                )
+                async with open_release(
+                    client, artifact, Path(workdir), max_bytes=max_artifact_bytes
+                ) as copy:
+                    evidence.append(
+                        Evidence(
+                            source=artifact.url,
+                            retrieved_at=copy.retrieved_at,
+                            observation=copy.observation(artifact.filename),
+                        )
+                    )
+                    keep_python = sources is not None and label == "from"
+                    contents[label] = await asyncio.to_thread(
+                        read_archive,
+                        copy.path,
+                        archive_kind(artifact.filename),
+                        keep_text=_keep_with_python if keep_python else _keep,
+                        limits=limits,
+                    )
             except FetchError as error:
                 return failed_check(CHECK, error)
             except DigestMismatchError as error:
                 return digest_mismatch_result(CHECK, name, info.version, artifact, error.actual)
-            except OSError as error:
-                if error.errno != errno.ENOSPC:
-                    raise
-                return CheckResult(
-                    check=CHECK,
-                    status=CheckStatus.FAILED,
-                    reason=f"{artifact.filename}: not enough temporary space to download it",
-                )
-            evidence.append(
-                Evidence(
-                    source=artifact.url,
-                    retrieved_at=downloaded.retrieved_at,
-                    observation=f"Downloaded {artifact.filename}; SHA-256 matches PyPI",
-                )
-            )
-            try:
-                keep_python = sources is not None and label == "from"
-                contents[label] = await asyncio.to_thread(
-                    read_archive,
-                    dest,
-                    archive_kind(artifact.filename),
-                    keep_text=_keep_with_python if keep_python else _keep,
-                    limits=limits,
-                )
             except UnsafeArchiveError as error:
                 return unsafe_archive_result(CHECK, name, info.version, artifact, error.reason)
             except ArchiveTooLargeError as error:
@@ -291,6 +281,14 @@ async def _diff(
                     check=CHECK,
                     status=CheckStatus.FAILED,
                     reason=f"{artifact.filename}: {error.reason}",
+                )
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                return CheckResult(
+                    check=CHECK,
+                    status=CheckStatus.FAILED,
+                    reason=f"{artifact.filename}: not enough temporary space to download it",
                 )
 
     report, findings = compare(
