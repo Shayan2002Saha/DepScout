@@ -18,6 +18,8 @@ from arq.worker import JobExecutionFailed
 
 # arq stores a failed job's exception as its result; this key marks DepScout's stand-in for it.
 ERROR_KEY = "__depscout_error__"
+# What arq records when a worker skips a job that waited past its queue limit.
+EXPIRED = "no worker picked this job up in time"
 
 
 def error_from_exception(error: BaseException) -> dict[str, str]:
@@ -26,8 +28,10 @@ def error_from_exception(error: BaseException) -> dict[str, str]:
         return {"kind": "timeout", "message": "did not finish within its time limit"}
     if isinstance(error, asyncio.CancelledError):
         return {"kind": "shutdown", "message": "cancelled"}
-    if isinstance(error, JobExecutionFailed):  # arq's own: "max N retries exceeded"
-        return {"kind": "error", "message": "gave up after too many tries"}
+    if isinstance(error, JobExecutionFailed):  # arq's own failures, by their fixed texts
+        if "expired" in str(error):  # "job expired": it waited past its queue limit
+            return {"kind": "timeout", "message": EXPIRED}
+        return {"kind": "error", "message": "gave up after too many tries"}  # "max N retries"
     return {"kind": "error", "message": f"internal error ({type(error).__name__})"}
 
 

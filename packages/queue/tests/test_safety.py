@@ -3,13 +3,17 @@
 import ast
 import asyncio
 import pickle
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from arq.worker import JobExecutionFailed
 
+from depscout_core.jobs import DEFAULT_TTL
 from depscout_queue.connection import redis_settings, redis_url
+from depscout_queue.keys import QUEUE_LIMIT, RECORD_TTL
 from depscout_queue.serialization import ERROR_KEY, dumps, loads
+from depscout_queue.worker import ARQ_GRACE, DEFAULT_LIMIT, TIME_LIMITS
 
 ROOT = Path(__file__).parents[3]
 SOURCES = [*ROOT.glob("packages/*/src/**/*.py"), *ROOT.glob("apps/*/src/**/*.py")]
@@ -46,6 +50,7 @@ def test_a_pickle_is_refused_without_being_unpickled(tmp_path: Path) -> None:
         (TimeoutError(), "timeout", "did not finish within its time limit"),
         (asyncio.CancelledError(), "shutdown", "cancelled"),
         (JobExecutionFailed("max 2 retries exceeded"), "error", "gave up after too many tries"),
+        (JobExecutionFailed("job expired"), "timeout", "no worker picked this job up in time"),
         (ValueError("text from /home/x/secret-package"), "error", "internal error (ValueError)"),
     ],
 )
@@ -117,3 +122,16 @@ def test_a_bad_address_is_refused_without_repeating_it() -> None:
 def test_the_address_comes_from_the_environment() -> None:
     assert redis_url({}) is None
     assert redis_url({"DEPSCOUT_REDIS_URL": " redis://redis:6379/0 "}) == "redis://redis:6379/0"
+
+
+# --- How long things are kept ---------------------------------------------------------------
+
+
+def test_a_job_record_outlives_the_longest_possible_job_and_its_result() -> None:
+    """Otherwise its owner would be told "no job with this ID" while the result still exists."""
+    longest_limit = max([*TIME_LIMITS.values(), DEFAULT_LIMIT]) + ARQ_GRACE
+    claim = timedelta(seconds=longest_limit + 10)  # arq: the longest limit plus 10 seconds
+    # Three queue waits (first pickup, and after each of two crashed workers), two lapsed claims,
+    # then the result, kept for an hour.
+    longest = 3 * QUEUE_LIMIT + 2 * claim + timedelta(seconds=DEFAULT_TTL)
+    assert longest < RECORD_TTL

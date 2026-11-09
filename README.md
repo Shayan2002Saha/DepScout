@@ -256,7 +256,13 @@ Each login sees, and may call, only the tools its role allows: `dev-user` gets 8
 `diff_versions` or `static_scan`, which need the `verified` or `admin` role), `dev-admin` all 10.
 Slow checks run as jobs on the worker, which has GuardDog; jobs live in Redis, so any server copy
 answers for any job, and a restart loses none. A job is visible only to the person who started it
-and the admins of their teams.
+and the admins of their teams. If Redis is down, the quick tools keep working and the job tools say
+the queue is unavailable; the server reconnects by itself. A job no worker takes up within 15
+minutes (at first, or after its worker died) fails with that reason; results are kept for an hour.
+
+After updating DepScout, restart Redis if `deploy/compose/redis/acl-rules.txt` changed: Redis reads
+its access rules only when it starts (`docker compose -f deploy/compose/docker-compose.yml restart
+redis`).
 
 ## Limitations
 
