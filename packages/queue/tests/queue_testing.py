@@ -9,6 +9,8 @@ The tests need a Redis they may wipe: ``DEPSCOUT_TEST_REDIS_URL`` (an admin addr
 import asyncio
 import os
 import secrets
+import signal
+import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -44,7 +46,8 @@ def with_user(url: str, user: str, password: str) -> str:
 @asynccontextmanager
 async def restricted_redis() -> AsyncIterator[str]:
     """An empty database, and an address for a user limited by the stack's ACL rules."""
-    admin = Redis.from_url(admin_url())
+    # A connect timeout: on some systems (WSL) a closed port hangs instead of refusing.
+    admin = Redis.from_url(admin_url(), socket_connect_timeout=5, socket_timeout=10)
     user, password = f"test-{secrets.token_hex(4)}", secrets.token_urlsafe(16)
     try:
         await admin.flushdb()
@@ -100,3 +103,35 @@ def no_checkers() -> Callable[[], Any]:
         yield object()
 
     return factory
+
+
+# --- Workers in separate processes (to kill them like a crash) -------------------------------
+
+WORKER_SCRIPT = """
+import sys
+sys.path[:0] = {paths!r}
+from queue_testing import TEST_TASKS, no_checkers
+from depscout_queue.worker import build_worker
+from datetime import timedelta
+build_worker({url!r}, TEST_TASKS, no_checkers(), default_limit=1.0, grace=1.0,
+             poll_delay=0.05, queue_limit=timedelta(seconds={queue_limit})).run()
+"""
+
+
+async def start_worker_process(url: str, queue_limit: float = 900.0) -> asyncio.subprocess.Process:
+    """A worker in its own process, with 1-second limits: a job it held is free again ~12 s
+    after it dies (arq waits for the longest limit, plus grace, plus 10 seconds)."""
+    paths = [str(Path(__file__).parent), *sys.path]
+    return await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        WORKER_SCRIPT.format(paths=paths, url=url, queue_limit=queue_limit),
+        env={**os.environ},
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+
+async def kill(process: asyncio.subprocess.Process) -> None:
+    """Like a crash: no chance to clean up or hand the job back."""
+    process.send_signal(signal.SIGKILL)
+    await process.wait()

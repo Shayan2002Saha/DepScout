@@ -28,6 +28,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    9. [Who can see a job (DS-38)](#59-who-can-see-a-job-ds-38)
    10. [Jobs as data (DS-39)](#510-jobs-as-data-ds-39)
    11. [Jobs on Redis: the arq runner and the worker (DS-40)](#511-jobs-on-redis-the-arq-runner-and-the-worker-ds-40)
+   12. [What survives what (DS-41)](#512-what-survives-what-ds-41)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -2025,7 +2026,7 @@ three jobs:
 
 1. **HTTPS.** OAuth requires HTTPS for anything that isn't `localhost`. The proxy holds the
    certificate; DepScout speaks plain HTTP on the private network.
-2. **Load balancing.** With several server copies (DS-41), the proxy spreads requests across them,
+2. **Load balancing.** With several server copies (§5.6, §5.12), the proxy spreads requests across them,
    so clients see one address.
 3. **A safety layer:** request-size limits, timeouts, and later some rate limiting at the edge.
 
@@ -2897,7 +2898,7 @@ slow tools run inside the server process with the in-memory job runner, so a bar
 exactly why the guard matters. Whether HTTP mode will *require* Redis once jobs move there is DS-40's
 decision (the leaning: Redis when `DEPSCOUT_REDIS_URL` is set, the in-memory runner otherwise). Missing
 workers never stop the server from starting: server and workers meet only through the queue in
-Redis, so without a worker, jobs simply wait (DS-41 makes that visible).
+Redis, so without a worker, jobs wait, for 15 minutes at most (§5.12).
 
 #### A login, step by step
 
@@ -3633,7 +3634,7 @@ finished and was read back); and the worker's log names only job IDs and task na
 **What a client notices:** assessments and static scans complete in the stack (before, the server
 had no GuardDog); a job survives a server restart, and any copy answers for it; `started_at` stays
 empty while a job runs; a job may sit `queued` for up to half a second until a worker takes it; and
-if no worker is running, jobs stay `queued` (making that visible is DS-41).
+if no worker takes a job within 15 minutes, it fails and says so (§5.12).
 
 **Tests (DS-40):** without Redis (`packages/queue/tests/test_safety.py`): JSON in and out, a pickle
 refused without being unpickled, exceptions stored masked, arq `Job`s made in one place only, every
@@ -3648,6 +3649,138 @@ with the real task table. The worker program (`apps/workers/tests`): it refuses 
 Redis or with a bad address (without repeating the password), and never loads FastMCP or any other
 MCP, web or LLM package. In CI a Redis service container and the TLS Redis run alongside, and these
 tests must run there rather than be skipped.
+
+### 5.12 What survives what (DS-41)
+
+*Built in DS-41* (`packages/queue`: `runner.py`, `worker.py`, `keys.py`). The gate for slice 3:
+jobs survive restarts and work across server copies. This section is what happens to a job when
+something fails, and why.
+
+#### At a glance
+
+| What happens | What a client sees |
+| --- | --- |
+| A worker dies in the middle of a job | `running` until its claim lapses (10 min 40 s), then `queued`, then another worker runs it |
+| The workers die twice on the same job | `failed`: "gave up after too many tries" (two tries at most) |
+| A worker is shut down in the middle of a job (`docker compose stop`) | arq hands the job back at once; another worker runs it |
+| The server restarts | Nothing lost: finished results stay readable (by their owner only), queued jobs still run |
+| Two server copies | Either one answers for any job; the owner check holds on both |
+| Redis is unreachable when the server starts, or later | The quick tools keep working; the job tools say "the job queue is unavailable right now; try again shortly"; the server reconnects by itself |
+| No worker takes a job up within 15 minutes | `failed`, a timeout: "no worker picked this job up within 15 minutes" |
+| A worker died, and no other worker takes the job up within 15 minutes | `failed`, a timeout: "its worker stopped, and no other worker took the job up within 15 minutes" |
+| A job has ended | Its result is kept for an hour, then "no job with this ID (it may have finished and expired)" |
+
+A job that ends, whether it succeeded or failed, never goes back to the queue: arq writes its
+result and deletes everything else about it in one step. Only a job that didn't end (its worker died
+or was shut down) is run again. A failure is never retried, not even a timeout: a check that failed
+would most likely fail the same way, and these tasks unpack hostile archives.
+
+#### Three decisions
+
+**A. The server starts without Redis.** Before DS-41, a server started while Redis was down
+crashed on start-up, so even the quick tools (metadata, versions, provenance, OSV, typosquat), which
+don't need Redis, were unavailable. Now the runner connects lazily: it logs a warning and starts;
+each job call tries once to (re)connect, and a Redis error becomes "the job queue is unavailable
+right now; try again shortly", a clear tool error rather than a crash or a generic error. The log
+gives the error's kind, never the address or password. Checked live: with Redis stopped and the
+servers restarted, a quick tool worked and `assess_package` said the queue was unavailable; once
+Redis was started again, the next assessment succeeded without restarting anything (the worker
+reconnected by itself too).
+
+**B. A queue limit of 15 minutes.** Without one, a job no worker took up would wait for ever. 15
+minutes is well above the longest run (an assessment may take 10), so a merely busy queue doesn't
+trip it.
+
+**C. `/health` stays a liveness check** ("the process answers"). If it reported Redis too, the proxy
+would take every server copy out of service while Redis was down, cutting off the quick tools that
+still work. Redis trouble shows in the job tools' message and in the log instead.
+
+#### Where a job lives in Redis
+
+Everything is in the same Redis, in its database 0 (DepScout's Redis user isn't allowed to switch
+databases). A job doesn't move anywhere when it changes state; which keys exist for it changes:
+
+| Key | What it holds | Exists while... |
+| --- | --- | --- |
+| `depscout:job:<id>` | DepScout's record: task, owner, version, creation time | from submission, for 3 hours |
+| `arq:queue` | One shared list of waiting job IDs, each with the time it may run | the job waits for a worker |
+| `arq:job:<id>` | The job itself: task, request, number of tries | it waits or runs (the queue timer, below) |
+| `arq:in-progress:<id>` | A worker's claim on it | it runs (10 min 40 s, if the worker dies) |
+| `arq:retry:<id>` | arq's count of tries | from its first start until it ends |
+| `depscout:started:<id>` | DepScout's "a worker started it" marker | from its first start, for 3 hours |
+| `arq:result:<id>` | Its outcome: the result, or the masked error | after it ends, for an hour |
+
+`get_job_status` reads them in order: the record (and whether the caller may see the job), then a
+result (`succeeded` or `failed`), a claim (`running`), the job itself waiting (`queued`), or none of
+these (given up, with one of the two messages). The record has to outlive the result, or even the
+owner would be told "no job with this ID" while the result still exists. The longest a job can take
+to end is three queue waits (its first pickup, and after each of two crashed workers), two lapsed
+claims, and the refusal of a third try: 3 × 15 min + 2 × 10 min 40 s, plus an hour for the result,
+about 2 h 06 min. So the record is kept for 3 hours, and a test recomputes the worst case from the
+actual limits, so a change to them can't reopen the gap.
+
+#### The queue timer: waiting counts, running doesn't
+
+The limit is for jobs waiting in the queue: 15 minutes for the first pickup, and 15 minutes again
+after a crashed worker, never while a job runs. arq can only expire a job counted from when it was
+queued, and a killed worker runs no code and tells nobody, so the timer can't be restarted "when the
+worker died". But the moment the job goes back to the queue is known in advance: when a worker
+takes a job, arq puts a claim on it that lasts as long as the longest task limit plus 40 seconds (10
+min 40 s); if the worker dies, the job is free again exactly when that claim lapses. So when a worker
+picks a job up, it resets the job's expiry to that claim plus 15 minutes:
+
+```
+queued ───────► picked up ═══ running (protected by the claim) ═══► claim lapses ─── 15 min ───► expires
+ 15-min limit   timer reset:                                        back in queue:   if nobody
+ for the first  claim + 15 min                                      retry window     took it
+ pickup
+```
+
+- **While it runs,** the timer can't run out: the task's own time limits (5 or 10 minutes) end it
+  long before. When it finishes, arq deletes the job, timer and all.
+- **If its worker dies,** it waits out the claim, then has 15 minutes in the queue; a worker taking it
+  resets the timer again, so the second try gets the same treatment.
+- **If no worker comes,** it expires; a worker arriving later skips it, and nothing is left in Redis.
+
+The worker also leaves the `depscout:started:<id>` marker, so the runner can say which case
+happened ("no worker picked this job up" or "its worker stopped, and no other worker took the job
+up") even after arq has cleared its own count of tries. If Redis refuses the reset (say, a Redis
+still running older access rules), the job runs anyway and the worker logs a warning: only what
+happens after a crash depends on it.
+
+A first version simply removed the expiry once a job started. That made a late retry possible, but
+a job whose worker died, with no worker ever coming back, then waited with no limit at all; and a
+version before that let the original 15-minute timer expire a job in the middle of its retry, so a
+crash after the 15-minute mark was reported as "no worker picked this job up" and never retried.
+The tests now cover all three cases.
+
+#### What testing found in arq
+
+- **An expired job can still look queued.** arq deletes the expired job at once but leaves its place
+  in the queue until a worker comes by, so `get_job_status` checks whether the job itself still
+  exists, not only its place in the queue.
+- **Two failures, one type.** When a worker skips an expired job, arq records the same failure type
+  it uses for "too many tries", with the text "job expired". DepScout's serialiser tells them apart,
+  so an expired job never says "gave up after too many tries".
+- **Redis reads its access rules only when it starts.** During development the rules changed, and
+  the running Redis kept refusing the new command until it was restarted. After updating DepScout,
+  restart Redis if `deploy/compose/redis/acl-rules.txt` changed (the README says so too).
+
+On this machine (WSL), connecting to a closed local port hangs instead of being refused, and the
+Redis client waits for ever by default. DepScout's connections already have a 5-second connect
+timeout; the test helpers now do too, so a missing test Redis fails in seconds.
+
+**Tests (DS-41):** in `packages/queue/tests/test_resilience.py`, on a real Redis as an ACL-limited
+user: workers killed on both tries (the job fails, "gave up after too many tries"); a crash after
+the first queue limit has passed (the job waits as `queued`, is retried and succeeds); a crash with
+no worker coming back (the "its worker stopped" message, and nothing left in Redis); a refused timer
+reset (the job runs, the worker warns); a restarted server reading finished results (by their owner
+only) and running jobs queued before the restart; two server runners sharing jobs, with the owner
+check on both; a job no worker picks up (before and after a late worker comes by); and the runner
+starting while Redis refuses its login, then working once it accepts it, with no restart. In
+`test_safety.py`: the record outlives the longest possible job. In `test_redis_runner.py`, through
+the MCP tools: with Redis unreachable a quick tool works and `assess_package` says the queue is
+unavailable; and two separate servers on one Redis share a job.
 
 ## 6. Testing and labelled packages
 

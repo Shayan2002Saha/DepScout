@@ -5,10 +5,7 @@ the worker runs in this process in burst mode (it stops once the queue is empty)
 """
 
 import asyncio
-import os
 import pickle
-import signal
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,14 +15,17 @@ from queue_testing import (
     EchoRequest,
     SleepRequest,
     admin_url,
+    kill,
     no_checkers,
     restricted_redis,
+    start_worker_process,
 )
 from redis.asyncio import Redis
 
 from depscout_core.jobs import Identity, JobState, UnknownJobError, UnknownTaskError
 from depscout_queue import runner as runner_module
-from depscout_queue.runner import RECORD_PREFIX, ArqJobRunner
+from depscout_queue.keys import RECORD_PREFIX
+from depscout_queue.runner import ArqJobRunner
 from depscout_queue.worker import build_worker
 
 pytestmark = [pytest.mark.anyio, pytest.mark.redis]
@@ -132,7 +132,7 @@ async def test_too_many_tries_are_reported_masked() -> None:
         try:
             job = await runner.submit("echo", EchoRequest(value=1))
             # As if the job had already been tried twice: delete it and queue it as try 3.
-            pool = runner._pool
+            pool = await runner._connection()
             await pool.delete(f"arq:job:{job.job_id}")
             await pool.zrem("arq:queue", job.job_id)
             await pool.enqueue_job(
@@ -158,7 +158,7 @@ async def test_a_planted_pickle_is_never_unpickled(tmp_path: Path) -> None:
         runner = await ArqJobRunner.connect(url, TEST_TASKS)
         try:
             job = await runner.submit("echo", EchoRequest(value=1))
-            planted = Redis.from_url(url)
+            planted = Redis.from_url(url, socket_connect_timeout=5)
             await planted.set(f"arq:result:{job.job_id}", pickle.dumps(Exploit()))
             await planted.aclose()
             with pytest.raises(Exception):  # noqa: B017 - what matters is that nothing ran
@@ -174,7 +174,8 @@ async def test_the_record_and_the_queue_use_only_depscout_keys() -> None:
         try:
             job = await runner.submit("echo", EchoRequest(value=1), owner=ALICE)
             await run_worker(url)
-            admin = Redis.from_url(admin_url())  # KEYS isn't allowed to DepScout's own user
+            # KEYS isn't allowed to DepScout's own user, so list keys as the admin.
+            admin = Redis.from_url(admin_url(), socket_connect_timeout=5)
             keys = sorted(k.decode() for k in await admin.keys("*"))
             await admin.aclose()
         finally:
@@ -183,38 +184,20 @@ async def test_the_record_and_the_queue_use_only_depscout_keys() -> None:
     assert all(key.startswith(("arq:", "depscout:")) for key in keys)
 
 
-WORKER_SCRIPT = """
-import sys
-sys.path[:0] = {paths!r}
-from queue_testing import TEST_TASKS, no_checkers
-from depscout_queue.worker import build_worker
-build_worker({url!r}, TEST_TASKS, no_checkers(), default_limit=1.0, grace=1.0,
-             poll_delay=0.05).run()
-"""
-
-
 async def test_a_job_from_a_worker_that_died_is_run_again() -> None:
     """arq delivers at least once: a job whose worker was killed mid-run is run by another."""
     async with restricted_redis() as url:
         runner = await ArqJobRunner.connect(url, TEST_TASKS)
         try:
             job = await runner.submit("sleep", SleepRequest(seconds=0.5))
-            paths = [str(Path(__file__).parent), *sys.path]
-            first = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-c",
-                WORKER_SCRIPT.format(paths=paths, url=url),
-                env={**os.environ},
-                stderr=asyncio.subprocess.DEVNULL,
-            )
+            first = await start_worker_process(url)
             for _ in range(200):
                 if (await runner.status(job.job_id)).state is JobState.RUNNING:
                     break
                 await asyncio.sleep(0.05)
             else:
                 raise AssertionError("the first worker never started the job")
-            first.send_signal(signal.SIGKILL)  # dies without a word
-            await first.wait()
+            await kill(first)  # dies without a word
             assert (
                 await runner.status(job.job_id)
             ).state is JobState.RUNNING  # as far as arq knows
