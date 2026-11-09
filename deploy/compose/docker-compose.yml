@@ -6,7 +6,9 @@
 #
 # Only the proxy is reachable from outside: https://localhost/mcp (the MCP server) and
 # https://localhost/auth (Keycloak). The server requires a login (DS-36) and queues slow checks on
-# Redis for the worker (DS-40).
+# Redis for the worker (DS-40). The worker hands GuardDog scans to the scanner, which has no
+# network at all (DS-43). The DepScout services have CPU, memory, process and temporary-space
+# limits, set in .env (DEPSCOUT_*_CPUS, _MEMORY, ...; EXPLANATION §5.14).
 
 name: depscout
 
@@ -101,7 +103,7 @@ services:
     volumes:
       - redis-data:/data
       - ./redis/acl-rules.txt:/etc/redis/acl-rules.txt:ro
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=64m"]
     user: redis # the image's own entrypoint, which would switch to this user, is replaced above
     <<: *hardening
     healthcheck:
@@ -122,6 +124,11 @@ services:
       # Server copies behind the proxy. Stateless HTTP needs no stickiness, and jobs live in
       # Redis, so any copy can answer for any job.
       replicas: ${DEPSCOUT_SERVER_COPIES:-2}
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_SERVER_CPUS:-1}"
+          memory: ${DEPSCOUT_SERVER_MEMORY:-512m}
+          pids: 128
     environment:
       DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost}
       # Login (DS-36): tokens name the realm's public address as their issuer, while the server
@@ -165,19 +172,59 @@ services:
       target: worker
     image: depscout-worker:dev
     restart: unless-stopped
-    # Takes jobs from Redis and runs the slow checks (downloads, diffs, GuardDog). No MCP server
-    # inside and no port. Its isolation (limits, no network for GuardDog) is DS-43.
+    # Takes jobs from Redis and runs the slow checks (downloads, diffs). No MCP server inside, no
+    # port, and no GuardDog: each scan is unpacked into the shared scan folder and handed to the
+    # scanner (DS-43).
     environment:
       DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
+      DEPSCOUT_SCAN_DIR: /scans
+      DEPSCOUT_WORKER_CONCURRENCY: ${DEPSCOUT_WORKER_CONCURRENCY:-2}
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-    tmpfs: [/tmp]
+    # Memory-backed temporary space counts toward the memory limit, so the limit leaves room for
+    # /tmp (diff downloads) and the scan folder (packages unpacked for the scanner).
+    tmpfs: ["/tmp:size=${DEPSCOUT_WORKER_TMP:-512m}"]
+    volumes:
+      - scans:/scans
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_WORKER_CPUS:-2}"
+          memory: ${DEPSCOUT_WORKER_MEMORY:-2g}
+          pids: 256
     <<: *hardening
     depends_on:
       redis:
         condition: service_healthy
+      scanner:
+        condition: service_started
     # edge: out to PyPI, OSV and GitHub. data: Redis.
     networks: [edge, data]
+
+  scanner:
+    build:
+      context: ../..
+      target: scanner
+    image: depscout-scanner:dev
+    restart: unless-stopped
+    # Runs GuardDog on the packages the worker unpacked into the shared scan folder. No network at
+    # all (only its own loopback): no internet, no Redis, no DNS. No secrets in its environment.
+    # A scanner fooled by a hostile package has nothing to steal and nowhere to send it.
+    network_mode: none
+    environment:
+      DEPSCOUT_SCAN_DIR: /scans
+      DEPSCOUT_SCANNER_CONCURRENCY: ${DEPSCOUT_SCANNER_CONCURRENCY:-2}
+      DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+    tmpfs: ["/tmp:size=64m"]
+    volumes:
+      - scans:/scans
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_SCANNER_CPUS:-2}"
+          memory: ${DEPSCOUT_SCANNER_MEMORY:-1536m}
+          pids: 256
+    <<: *hardening
 
 networks:
   edge: {}
@@ -189,3 +236,12 @@ volumes:
   caddy-config: {}
   keycloak-data: {}
   redis-data: {}
+  # The scan folder the worker and the scanner share: in memory, size-capped, private to
+  # DepScout's user (uid 10001 in both images). Changing its size needs `down` first: Docker
+  # keeps a volume's options until the volume is removed.
+  scans:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${DEPSCOUT_SCAN_SPACE:-1g},uid=10001,gid=10001,mode=0700"

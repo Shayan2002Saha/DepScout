@@ -4,7 +4,8 @@ version = "0.0.0"
 description = "DepScout workspace root: evidence-backed due diligence for PyPI packages over MCP"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["depscout-core", "depscout-mcp", "depscout-queue", "depscout-setup", "depscout-worker"]
+dependencies = ["depscout-core", "depscout-mcp", "depscout-queue", "depscout-scanner", "depscout-setup",
+    "depscout-worker"]
 
 [dependency-groups]
 dev = ["mypy", "pytest", "ruff"]
@@ -26,6 +27,7 @@ depscout-core = { workspace = true }
 depscout-mcp = { workspace = true }
 depscout-setup = { workspace = true }
 depscout-queue = { workspace = true }
+depscout-scanner = { workspace = true }
 depscout-worker = { workspace = true }
 
 [tool.ruff]

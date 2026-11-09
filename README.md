@@ -106,6 +106,9 @@ DEPSCOUT_AUTH=off uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, hea
 | `DEPSCOUT_LIMIT_POLLS_PER_MINUTE` | HTTP mode with a login: calls per minute per user to `get_job_status` and `get_job_result` each (default `120`). |
 | `DEPSCOUT_LIMIT_PER_HOUR` | HTTP mode with a login: calls per hour per user to all tools together (default `600`). |
 | `DEPSCOUT_LIMIT_ACTIVE_JOBS` | HTTP mode with a login: unfinished jobs per user at once (default `5`). |
+| `DEPSCOUT_SCAN_DIR` | Hand GuardDog scans to a separate `depscout-scanner` through this shared folder, instead of running GuardDog here (set in the Compose stack, where the scanner has no network). |
+| `DEPSCOUT_WORKER_CONCURRENCY` | `depscout-worker`: jobs run at once (default `2`). |
+| `DEPSCOUT_SCANNER_CONCURRENCY` | `depscout-scanner`: scans run at once (default `2`). |
 
 ### Claude Code
 
@@ -193,8 +196,9 @@ The report also lists every finding with how it was weighed, and each check's re
 ## Running the remote stack (Docker Compose)
 
 The remote, multi-user setup runs as containers: a Caddy proxy (the one public entry point, with
-HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, and a
-worker that runs the slow checks. You need Docker with Compose.
+HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a
+worker that runs the slow checks, and a scanner that runs GuardDog with no network at all. You
+need Docker with Compose.
 
 ```bash
 uv run depscout-setup                                              # once: creates deploy/compose/.env
@@ -205,6 +209,12 @@ docker compose -f deploy/compose/docker-compose.yml down           # stop (add -
 `depscout-setup` generates every internal password and secret into `deploy/compose/.env`,
 readable only by you. It never changes a value that is already set, so it's safe to run again.
 Back that file up, and never commit it (git ignores it).
+
+Every DepScout container has CPU, memory, process and temporary-space limits, set in `.env`
+(`DEPSCOUT_SERVER_*`, `DEPSCOUT_WORKER_*`, `DEPSCOUT_SCANNER_*`, `DEPSCOUT_SCAN_SPACE`; see
+[EXPLANATION §5.14](docs/EXPLANATION.md#514-isolating-the-worker-and-the-scanner-ds-43)). To change
+`DEPSCOUT_SCAN_SPACE`, run `docker compose down` first: Docker keeps a volume's options until the
+volume is removed.
 
 | Address | What |
 | --- | --- |

@@ -44,6 +44,10 @@ class GuardDogScanner:
     timeout: float = DEFAULT_TIMEOUT
     max_output_bytes: int = MAX_OUTPUT_BYTES
 
+    @property
+    def work_root(self) -> Path | None:
+        return None  # runs here, so packages can be unpacked anywhere
+
     @classmethod
     def locate(cls) -> Self | None:
         """Find GuardDog: ``$DEPSCOUT_GUARDDOG`` if set, else ``guarddog`` on the PATH."""
@@ -139,7 +143,7 @@ def _clean_environment(executable: Path, workdir: Path, lists: Path) -> dict[str
     start-up GuardDog refreshes those lists from three websites with no time limit, so one slow
     site stalled a scan until DepScout's limit killed it. Its proxy is a closed local port, so
     every download fails at once and the copied lists are used. (A program could ignore proxy
-    settings; real network isolation for the worker is DS-43.)
+    settings: in the Compose stack, GuardDog runs in a container with no network at all, DS-43.)
     """
     return {
         "HTTP_PROXY": NO_INTERNET,

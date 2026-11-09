@@ -53,12 +53,24 @@ jobs:
       - name: Build the worker image
         run: docker build --target worker -t depscout-worker:ci .
 
+      - name: Build the scanner image
+        run: docker build --target scanner -t depscout-scanner:ci .
+
       - name: Smoke-test the images (no network)
         run: |
           docker run --rm --network none depscout-server:ci depscout-mcp --version
           docker run --rm --network none depscout-server:ci id -u | grep -qx 10001
-          docker run --rm --network none depscout-worker:ci /opt/scanners/bin/guarddog --version
           docker run --rm --network none depscout-worker:ci id -u | grep -qx 10001
+          # GuardDog lives only in the scanner image (DS-43).
+          docker run --rm --network none depscout-worker:ci test ! -e /opt/scanners
+          docker run --rm --network none depscout-scanner:ci /opt/scanners/bin/guarddog --version
+          docker run --rm --network none depscout-scanner:ci id -u | grep -qx 10001
+          # The scanner carries no Redis client and no MCP server.
+          docker run --rm --network none depscout-scanner:ci python -c \
+            "import importlib.util as u, depscout_scanner; \
+            assert all(u.find_spec(m) is None for m in ('redis', 'arq', 'fastmcp'))"
+          docker run --rm --network none depscout-scanner:ci depscout-scanner 2>&1 \
+            | grep -q DEPSCOUT_SCAN_DIR
           # The worker carries no MCP server: FastMCP isn't even installed.
           docker run --rm --network none depscout-worker:ci python -c \
             "import importlib.util as u, depscout_worker; assert u.find_spec('fastmcp') is None"

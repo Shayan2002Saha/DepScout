@@ -1,11 +1,13 @@
-# DepScout images, built from one file with two targets (EXPLANATION §5.5, §5.11):
+# DepScout images, built from one file with three targets (EXPLANATION §5.5, §5.11, §5.14):
 #
-#   docker build --target server -t depscout-server:dev .   # the MCP server, no scanners
-#   docker build --target worker -t depscout-worker:dev .   # the worker: checks and GuardDog
+#   docker build --target server -t depscout-server:dev .     # the MCP server, no scanners
+#   docker build --target worker -t depscout-worker:dev .     # the worker: the slow checks
+#   docker build --target scanner -t depscout-scanner:dev .   # GuardDog, run with no network
 #
 # The server faces the network and never runs a slow check itself: it queues jobs on Redis. The
-# worker runs them, so it has GuardDog, but no MCP server, web server or FastMCP. Each image
-# carries only what its role uses. Base images are pinned by digest to builds at least two weeks
+# worker runs them, with no MCP server, web server or FastMCP, and hands each GuardDog scan to the
+# scanner through a shared folder. The scanner has GuardDog and nothing else: no Redis client and,
+# in the Compose stack, no network at all. Each image carries only what its role uses. Base images are pinned by digest to builds at least two weeks
 # old; dependencies are installed exactly as uv.lock says, with hashes. Both run as an
 # unprivileged user.
 
@@ -28,6 +30,7 @@ COPY packages/mcp-server/pyproject.toml packages/mcp-server/
 COPY packages/queue/pyproject.toml packages/queue/
 COPY packages/setup/pyproject.toml packages/setup/
 COPY apps/workers/pyproject.toml apps/workers/
+COPY apps/scanner/pyproject.toml apps/scanner/
 
 # --- Build: the server's environment ---------------------------------------------------------
 FROM sources AS build-server
@@ -44,6 +47,13 @@ COPY packages/core packages/core
 COPY packages/queue packages/queue
 COPY apps/workers apps/workers
 RUN uv sync --locked --no-dev --no-editable --package depscout-worker
+
+# --- Build: the scanner's environment (core only: no Redis client, no MCP) -------------------
+FROM sources AS build-scanner
+RUN uv sync --locked --no-dev --no-install-workspace --package depscout-scanner
+COPY packages/core packages/core
+COPY apps/scanner apps/scanner
+RUN uv sync --locked --no-dev --no-editable --package depscout-scanner
 
 # --- Build: the scanners, in their own locked environment ------------------------------------
 FROM ${PYTHON_IMAGE} AS scanners
@@ -72,9 +82,16 @@ EXPOSE 8000
 CMD ["depscout-mcp", "--http"]
 
 # --- Worker ----------------------------------------------------------------------------------
+# No GuardDog: in the Compose stack, scans go to the scanner below (DEPSCOUT_SCAN_DIR).
 FROM runtime AS worker
 COPY --from=build-worker /app/.venv /app/.venv
+USER depscout
+CMD ["depscout-worker"]
+
+# --- Scanner ---------------------------------------------------------------------------------
+FROM runtime AS scanner
+COPY --from=build-scanner /app/.venv /app/.venv
 COPY --from=scanners /opt/scanners /opt/scanners
 ENV DEPSCOUT_GUARDDOG=/opt/scanners/bin/guarddog
 USER depscout
-CMD ["depscout-worker"]
+CMD ["depscout-scanner"]

@@ -30,6 +30,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    11. [Jobs on Redis: the arq runner and the worker (DS-40)](#511-jobs-on-redis-the-arq-runner-and-the-worker-ds-40)
    12. [What survives what (DS-41)](#512-what-survives-what-ds-41)
    13. [Rate limits (DS-42)](#513-rate-limits-ds-42)
+   14. [Isolating the worker and the scanner (DS-43)](#514-isolating-the-worker-and-the-scanner-ds-43)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -3872,6 +3873,124 @@ test never straddles two windows): one user flooding is limited while a teammate
 token shares the budget; job and polling limits; the hourly limit across tools; no limits without
 a login; stdio ignoring the settings; and HTTP refusing to start on a bad one.
 
+### 5.14 Isolating the worker and the scanner (DS-43)
+
+*Built in DS-43* (`depscout_core/analysis/handoff.py`, `apps/scanner`, the `scanner` image and
+Compose service, and limits on every DepScout container). Decision: ADR-0004.
+
+#### Why
+
+Anyone can publish a package to PyPI and then ask DepScout to scan it, so GuardDog reads files an
+attacker chose, by design. GuardDog never runs a package's code, but two things could still go
+wrong: a crafted file exploiting a bug in GuardDog's parsers (Semgrep, YARA), or a bad release of
+GuardDog or one of its many dependencies, the way the LiteLLM attack entered through a compromised
+scanner (PLAN.md). Until DS-43, GuardDog ran inside the worker. Its clean environment hid nothing
+from code running inside it: as the same user, it could read the worker's environment from
+`/proc/<pid>/environ`, with the Redis password (and so every user's job results) and
+`GITHUB_TOKEN`, and reach the internet to send them anywhere.
+
+#### What can reach what
+
+| | Internet | Redis | Secrets | GuardDog | Writes to |
+| --- | --- | --- | --- | --- | --- |
+| MCP server copies | yes (PyPI, OSV, GitHub) | yes | Redis password, GitHub token | no | `/tmp` (64 MB) |
+| worker | yes (PyPI, OSV, GitHub) | yes | Redis password, GitHub token | **no** | `/tmp` (512 MB), the scan folder |
+| **scanner** | **no** | **no** | **none** | yes | the scan folder, `/tmp` (64 MB) |
+
+The scanner runs with `network_mode: none`: its only network interface is its own loopback, so
+there is no DNS, no route out and no route to Redis. Checked from inside the running stack: name
+lookups fail, connections to the internet and to Redis fail, its environment holds no secrets, and
+it runs as uid 10001 with a read-only filesystem apart from the scan folder and `/tmp`.
+
+#### How a scan travels
+
+1. The worker downloads the package and checks its digest, as before, then unpacks it (with the
+   same limits on files, sizes and paths) into its own folder inside the shared scan folder
+   (`/scans/work/...`). The scan folder is memory-backed, capped at 1 GB, and readable only by
+   DepScout's user.
+2. The worker writes a request, `requests/<id>.json`, naming that folder. It writes it under a
+   temporary name and renames it, so the scanner never reads half a request.
+3. A scanner claims the request by renaming it to `claimed/<id>.json`. A rename either works or
+   finds the file gone, so two scanners never take the same scan.
+4. The scanner checks the folder is inside the work area, runs GuardDog on it (with its time limit
+   and process-group kill, §4) and writes `results/<id>.json`, also through a rename: the report,
+   or the reason the scan failed.
+5. The worker reads the result (capped at about 20 MB), removes it and the unpacked package, and
+   checks the report exactly as it checked GuardDog's own output before.
+
+**Failing safely.** If no scanner takes the request within 30 seconds, the worker withdraws it,
+and the check is `failed`: "no scanner took the scan within 30 seconds". If a scanner takes it but
+never answers, the check fails after 3 minutes. Never "nothing found". Leftovers (say, a result
+for a job that was cancelled) are removed by the scanner after 10 minutes.
+
+**Local mode is unchanged.** Without `DEPSCOUT_SCAN_DIR` (stdio, or plain `uv run depscout-mcp
+--http`), GuardDog runs as a child process of whatever runs the check, as before. The handoff is
+for the Compose stack, where the scanner can be a separate container.
+
+#### Limits
+
+| | CPU | Memory | Temporary space | Processes |
+| --- | --- | --- | --- | --- |
+| each MCP server copy | 1 | 512 MB | `/tmp` 64 MB | 128 |
+| worker | 2 | 2 GB | `/tmp` 512 MB | 256 |
+| scanner | 2 | 1.5 GB | `/tmp` 64 MB; the scan folder (1 GB) is shared with the worker | 256 |
+
+All are settings in `.env` (`DEPSCOUT_SERVER_CPUS`, `DEPSCOUT_WORKER_MEMORY`,
+`DEPSCOUT_SCAN_SPACE`, ...). On top of the existing rules (read-only filesystem, all capabilities
+dropped, `no-new-privileges`, non-root user):
+
+- **Memory includes temporary space.** `/tmp` and the scan folder live in memory, and what is
+  written there counts toward the memory limit of the container that wrote it. The worker writes
+  both its `/tmp` and the unpacked packages in the scan folder, so its 2 GB covers 512 MB of `/tmp`,
+  1 GB of scan folder, and the worker itself.
+- **Why `/tmp` is 512 MB, not the 1 GB first proposed.** Scans now unpack into the scan folder, so
+  the worker's `/tmp` holds only diff downloads: at most 2 jobs × 2 files × 100 MB. With 1 GB, the
+  worker could hit its memory limit before either space filled up.
+- **2 jobs at a time** per worker (was 4; `DEPSCOUT_WORKER_CONCURRENCY`), so two large packages
+  unpacked together fit. More throughput means more workers, or a bigger machine and higher
+  settings.
+- **Running out of space is a failure, not a crash.** A full `/tmp` or scan folder fails the check
+  with "not enough temporary space to ...", like any other failed check.
+- **Downloads were already capped** (100 MB per file, from Phase 1), and so was unpacking (20,000
+  files, 512 MB in total, compression bombs and path tricks refused).
+
+Changing `DEPSCOUT_SCAN_SPACE` needs `docker compose down` first: Docker keeps a volume's options
+until the volume is removed.
+
+#### Threat model: what a compromise could do now
+
+| If this is compromised | It can | It can't |
+| --- | --- | --- |
+| **GuardDog** (or a dependency), via a crafted package or a bad release | Read packages waiting in the scan folder, change or delete them; return a false report for any scan, including "clean"; use up its own CPU, memory and processes | Reach the internet, Redis or DNS; read any secret (it has none); change other containers' files; write outside the scan folder and its `/tmp`; gain privileges |
+| **The worker** (via a bug in our download, unpacking or diff code) | Use the Redis password (change job results, counters, job lists) and `GITHUB_TOKEN` (read-only, public data); reach the internet; use up its own limits | Gain privileges; write outside `/tmp` and the scan folder; be reached through GuardDog, which no longer runs in it |
+| **An MCP server copy** | Use the Redis password; reach the internet | Run any slow check or GuardDog (none are in its image) |
+
+What stays open, on purpose:
+
+- **A false "clean" report** from a compromised scanner would hide that package's findings. The
+  other checks (provenance, the release diff, OSV, typosquatting) don't pass through the scanner,
+  so one compromised check can't clear a package on its own.
+- **Tampering with other scans in the shared folder.** The scanner has to read every scan, so it
+  can reach all of them. Splitting the folder per scan would need a container per scan: Phase 5's
+  sandbox territory.
+- **The worker still has the internet, Redis and its tokens.** An outbound filter (only PyPI, OSV
+  and GitHub) is a sensible later layer; it doesn't change what the scanner can reach.
+- **Unpacking runs in the worker.** Our extraction code reads hostile archives with the network and
+  secrets present; it is our own, short and tested against path tricks and bombs, and runs as an
+  unprivileged user in a read-only container.
+- **Phase 5** builds on the same pattern for `sandbox_install`: a container with no network (or a
+  logging proxy), fed through a shared folder, with honeytokens.
+
+**Tests (DS-43):** `packages/core/tests/test_handoff.py`, with a scanner served in-process: a
+report coming back and nothing left behind; the scanner's reason coming back; a crash reported
+without its details; no scanner (withdrawn, failed); a scanner that never answers; folders outside
+the work area refused; two scanners never taking the same scan; leftovers swept; `static_scan`
+through the handoff, including with the real GuardDog, and failed, not clean, without a scanner.
+`apps/scanner/tests/test_scanner_main.py`: the program's start-up checks, a scan through it and
+stopping on SIGTERM, and that it loads no MCP, Redis or LLM code. `test_static_scan.py` and
+`test_diff.py`: running out of temporary space fails the check. The image workflow checks the worker
+image has no GuardDog and the scanner image has no Redis client or MCP server.
+
 ## 6. Testing and labelled packages
 
 ### 6.1 The labelled set
@@ -4029,6 +4148,7 @@ Summary and links to each ADR in `docs/adr/`.
 | [0001](adr/0001-jobrunner-in-memory-tasks.md) | Slow checks run as jobs behind a `JobRunner` interface, in memory for Phase 1, with job-ID polling as the main path |
 | [0002](adr/0002-fastmcp-4.md) | The MCP server uses FastMCP 4, pinned to an exact version, rather than the 3.x line |
 | [0003](adr/0003-remote-mode-jobs-sessions-auth.md) | Remote mode: jobs on arq (JSON only) behind `JobRunner` with separate workers, stateless HTTP sessions, and the server as a Keycloak resource server with tag-based scopes |
+| [0004](adr/0004-scanner-without-network.md) | GuardDog runs in a separate scanner container with no network, handed packages through a shared, size-capped folder |
 
 ## 9. Glossary
 

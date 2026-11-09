@@ -25,6 +25,7 @@ from core_testing import (
 )
 
 from depscout_core.analysis.guarddog import GuardDogScanner
+from depscout_core.analysis.handoff import Scanner
 from depscout_core.analysis.static_scan import ScanReport, ScanRequest, static_scan
 from depscout_core.archive import ArchiveLimits
 from depscout_core.models import CheckResult, CheckStatus, Confidence, Severity
@@ -107,7 +108,7 @@ def fake_guarddog(
 
 async def scan(
     scenario: Scenario,
-    scanner: GuardDogScanner | None,
+    scanner: Scanner | None,
     version: str = "1.0",
     **kwargs: Any,
 ) -> tuple[CheckResult[ScanReport], RoutedServer]:
@@ -324,3 +325,23 @@ async def test_real_guarddog_leaves_its_own_installation_untouched(
     result, _ = await scan(Scenario([release("1.0", CLEAN_SETUP)]), real_guarddog)
     assert result.status is CheckStatus.COMPLETED, result.reason
     assert {path: path.stat().st_mtime_ns for path in lists} == before
+
+
+async def test_running_out_of_temporary_space_fails_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full scan folder (size-limited in the stack, DS-43) is a failure, never "clean"."""
+    import errno
+
+    from depscout_core.analysis import static_scan as module
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(module, "extract_archive", full)
+    result, _ = await scan(
+        Scenario([release("1.0", CLEAN)]), fake_guarddog(tmp_path, guarddog_report([]))
+    )
+    assert result.status is CheckStatus.FAILED
+    assert result.reason is not None and "not enough temporary space" in result.reason
+    assert result.findings == ()

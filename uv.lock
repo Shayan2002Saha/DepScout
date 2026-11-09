@@ -16,6 +16,7 @@ members = [
     "depscout-core",
     "depscout-mcp",
     "depscout-queue",
+    "depscout-scanner",
     "depscout-setup",
     "depscout-worker",
 ]
@@ -409,6 +410,7 @@ dependencies = [
     { name = "depscout-core" },
     { name = "depscout-mcp" },
     { name = "depscout-queue" },
+    { name = "depscout-scanner" },
     { name = "depscout-setup" },
     { name = "depscout-worker" },
 ]
@@ -425,6 +427,7 @@ requires-dist = [
     { name = "depscout-core", editable = "packages/core" },
     { name = "depscout-mcp", editable = "packages/mcp-server" },
     { name = "depscout-queue", editable = "packages/queue" },
+    { name = "depscout-scanner", editable = "apps/scanner" },
     { name = "depscout-setup", editable = "packages/setup" },
     { name = "depscout-worker", editable = "apps/workers" },
 ]
@@ -484,6 +487,17 @@ requires-dist = [
     { name = "arq", specifier = "==0.28.0" },
     { name = "depscout-core", editable = "packages/core" },
 ]
+
+[[package]]
+name = "depscout-scanner"
+version = "0.0.1"
+source = { editable = "apps/scanner" }
+dependencies = [
+    { name = "depscout-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "depscout-core", editable = "packages/core" }]
 
 [[package]]
 name = "depscout-setup"

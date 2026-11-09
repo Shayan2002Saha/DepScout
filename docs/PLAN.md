@@ -587,6 +587,7 @@ A supply-chain security tool that gets compromised through its own dependencies 
 - `sandbox_install` runs in a throwaway container: no host mounts, no real secrets, dropped capabilities, CPU, memory, PID and time limits, egress only through a logging proxy.
 - Planted honeytoken credentials (fake SSH keys, `.env`, cloud config) detect credential theft without exposing anything real.
 - Downloaded artifacts are never imported or executed outside the sandbox; static tools read them as data.
+- Static scanners run in their own container with no network and no secrets (from Phase 2, DS-43, ADR-0004): the worker unpacks a package into a shared, size-capped folder and hands the scan over through files there; the worker image contains no scanner. Every DepScout container has CPU, memory, process and temporary-space limits.
 
 ### Prompt injection
 

@@ -11,6 +11,7 @@ imported or executed, and never unpacked onto disk. The directory is always dele
 
 import asyncio
 import configparser
+import errno
 import re
 import tempfile
 import tomllib
@@ -257,6 +258,14 @@ async def _diff(
                 return failed_check(CHECK, error)
             except DigestMismatchError as error:
                 return digest_mismatch_result(CHECK, name, info.version, artifact, error.actual)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                return CheckResult(
+                    check=CHECK,
+                    status=CheckStatus.FAILED,
+                    reason=f"{artifact.filename}: not enough temporary space to download it",
+                )
             evidence.append(
                 Evidence(
                     source=artifact.url,
