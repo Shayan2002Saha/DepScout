@@ -101,6 +101,11 @@ DEPSCOUT_AUTH=off uv run depscout-mcp --http    # http://127.0.0.1:8000/mcp, hea
 | `DEPSCOUT_HTTP_HOST` | HTTP mode: address to listen on (default `127.0.0.1`; `0.0.0.0` in a container). |
 | `DEPSCOUT_HTTP_PORT` | HTTP mode: port (default `8000`). |
 | `DEPSCOUT_HTTP_ALLOWED_HOSTS` | HTTP mode: comma-separated host names clients may use besides localhost, such as the proxy's public name. Other names are refused. |
+| `DEPSCOUT_LIMIT_QUICK_PER_MINUTE` | HTTP mode with a login: calls per minute per user to each quick lookup tool (default `60`). |
+| `DEPSCOUT_LIMIT_JOBS_PER_MINUTE` | HTTP mode with a login: calls per minute per user to each tool that starts a job (default `10`). |
+| `DEPSCOUT_LIMIT_POLLS_PER_MINUTE` | HTTP mode with a login: calls per minute per user to `get_job_status` and `get_job_result` each (default `120`). |
+| `DEPSCOUT_LIMIT_PER_HOUR` | HTTP mode with a login: calls per hour per user to all tools together (default `600`). |
+| `DEPSCOUT_LIMIT_ACTIVE_JOBS` | HTTP mode with a login: unfinished jobs per user at once (default `5`). |
 
 ### Claude Code
 

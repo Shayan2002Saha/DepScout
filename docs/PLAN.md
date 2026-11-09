@@ -411,10 +411,13 @@ FastAPI dependencies check role claims per route (`require_role("admin")`) and o
 
 ### Distributed rate limiting
 
-- The `limits` library with Redis storage, wrapped as FastMCP middleware and as a FastAPI dependency.
-- Keys: `user:{sub}:tool:{name}` for per-tool limits, `user:{sub}:global` for overall quota, `team:{id}:sandbox` for shared expensive capacity.
-- Moving-window limits for cheap lookups; tight fixed quotas plus queue admission control for `sandbox_install`.
-- Rejections return structured errors with retry-after, which well-behaved MCP clients and our agent both respect.
+- Our own fixed-window counter in Redis (DS-42): per window, one transaction of `INCR` and `EXPIRE` (no Lua), shared by every server copy; in memory for a single server without Redis. Wrapped as FastMCP middleware, after the scope check; the FastAPI dependency reuses it in Phase 3.
+- Counted per user (the token's `sub`), so every client a person uses shares one budget: each call counts against a per-tool limit per minute (quick lookups, job tools and polling tools each have their own number) and an overall limit per hour. Defaults and settings: `DEPSCOUT_LIMIT_*`.
+- Fixed windows can let through up to twice a limit across a window boundary; enough to stop one user flooding the others. Every call counts, refused ones included.
+- Admission control: at most N unfinished jobs per user (default 5), from a per-user set of job IDs that drops finished ones as it is read.
+- If Redis is unreachable, calls are let through and logged: the quick tools keep working during an outage. No limits without a login (stdio, `DEPSCOUT_AUTH=off`).
+- Later: team quotas and `team:{id}:sandbox` capacity for `sandbox_install` (Phase 5), a limit on the client-registration endpoint (Phase 6).
+- Rejections return a tool error naming the limit and `retry_after`, which well-behaved MCP clients and our agent both respect.
 
 ## Queues, jobs and failure handling
 
@@ -500,7 +503,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
 | Identity | Keycloak | Roles, scopes, OAuth 2.1, OIDC for the UI | Config only |
 | Pipeline queue | arq or Taskiq on Redis | Lightweight async workers | `JobRunner` |
-| Rate limiting | `limits` with Redis storage | Shared limiter for API and MCP | Middleware |
+| Rate limiting | Own fixed-window counter in Redis (DS-42) | Small, no Lua, shared by every server copy | Middleware |
 | Storage | Postgres 16+, Redis 7+, MinIO (S3 API) | Source of truth, transport, artifacts | Repositories |
 | Scanners | GuardDog (separate locked environment), OSV.dev API | Malicious-package heuristics and advisories; Semgrep deferred (GuardDog 3.x no longer needs it) | `core` tools |
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |

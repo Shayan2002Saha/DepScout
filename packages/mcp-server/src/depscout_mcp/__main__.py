@@ -14,6 +14,7 @@ import sys
 from depscout_mcp import __version__
 from depscout_mcp.auth import AuthConfigError, AuthSettings, auth_provider
 from depscout_mcp.http_transport import HttpSettings, run_http
+from depscout_mcp.ratelimit import LimitSettings
 from depscout_mcp.server import create_server
 
 logger = logging.getLogger("depscout_mcp")
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             settings = HttpSettings.from_env()
             auth = AuthSettings.from_env(os.environ)
+            limits = LimitSettings.from_env() if auth is not None else None
         except (AuthConfigError, ValueError) as error:
             logger.error("can't start: %s", error)
             sys.exit(2)
@@ -52,7 +54,7 @@ def main(argv: list[str] | None = None) -> None:
             run_http(create_server(), settings)
         else:
             logger.info("login required: tokens from %s for %s", auth.issuer, auth.audience)
-            run_http(create_server(auth=auth_provider(auth)), settings)
+            run_http(create_server(auth=auth_provider(auth), limits=limits), settings)
     else:
         logger.info("DepScout MCP server %s starting on stdio", __version__)
         create_server().run(transport="stdio", show_banner=False)

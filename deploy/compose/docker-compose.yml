@@ -131,6 +131,12 @@ services:
       DEPSCOUT_AUTH_JWKS_URL: http://keycloak:8080/auth/realms/depscout/protocol/openid-connect/certs
       # Jobs go to Redis, for the workers (DS-40).
       DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
+      # Per-user rate limits (DS-42), counted in Redis across every server copy.
+      DEPSCOUT_LIMIT_QUICK_PER_MINUTE: ${DEPSCOUT_LIMIT_QUICK_PER_MINUTE:-60}
+      DEPSCOUT_LIMIT_JOBS_PER_MINUTE: ${DEPSCOUT_LIMIT_JOBS_PER_MINUTE:-10}
+      DEPSCOUT_LIMIT_POLLS_PER_MINUTE: ${DEPSCOUT_LIMIT_POLLS_PER_MINUTE:-120}
+      DEPSCOUT_LIMIT_PER_HOUR: ${DEPSCOUT_LIMIT_PER_HOUR:-600}
+      DEPSCOUT_LIMIT_ACTIVE_JOBS: ${DEPSCOUT_LIMIT_ACTIVE_JOBS:-5}
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     tmpfs: [/tmp]

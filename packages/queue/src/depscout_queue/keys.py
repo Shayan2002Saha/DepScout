@@ -9,6 +9,10 @@ RECORD_PREFIX = "depscout:job:"
 # Set by a worker when it starts a job, so the runner can tell "never started" from "started,
 # then abandoned" even after arq has cleared its own bookkeeping.
 STARTED_PREFIX = "depscout:started:"
+# Rate-limit counters, one per user, limit and window (DS-42).
+LIMITS_PREFIX = "depscout:limits:"
+# The set of a user's unfinished jobs, for the cap on how many each user may have (DS-42).
+ACTIVE_PREFIX = "depscout:active:"
 # A record must outlive the job's result, or even its owner would be told "no job with this ID"
 # while the result still exists. The longest a job can take to end is three queue waits (its
 # first pickup, and after each of two crashed workers), two lapsed claims, and the refusal of a

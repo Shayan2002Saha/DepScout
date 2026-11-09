@@ -29,6 +29,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    10. [Jobs as data (DS-39)](#510-jobs-as-data-ds-39)
    11. [Jobs on Redis: the arq runner and the worker (DS-40)](#511-jobs-on-redis-the-arq-runner-and-the-worker-ds-40)
    12. [What survives what (DS-41)](#512-what-survives-what-ds-41)
+   13. [Rate limits (DS-42)](#513-rate-limits-ds-42)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -3781,6 +3782,95 @@ starting while Redis refuses its login, then working once it accepts it, with no
 `test_safety.py`: the record outlives the longest possible job. In `test_redis_runner.py`, through
 the MCP tools: with Redis unreachable a quick tool works and `assess_package` says the queue is
 unavailable; and two separate servers on one Redis share a job.
+
+### 5.13 Rate limits (DS-42)
+
+*Built in DS-42* (`depscout_core/ratelimit.py`, `depscout_queue/ratelimit.py`,
+`depscout_mcp/ratelimit.py`, and the job runners). The gate for slice 4's first issue: one user
+flooding the server is slowed down, and everyone else carries on as normal.
+
+#### At a glance
+
+| Limit, per user | Default | Setting |
+| --- | --- | --- |
+| Each quick lookup tool | 60 calls per minute | `DEPSCOUT_LIMIT_QUICK_PER_MINUTE` |
+| Each tool that starts a job (`assess_package`, `diff_versions`, `static_scan`) | 10 per minute | `DEPSCOUT_LIMIT_JOBS_PER_MINUTE` |
+| Each polling tool (`get_job_status`, `get_job_result`) | 120 per minute | `DEPSCOUT_LIMIT_POLLS_PER_MINUTE` |
+| All tools together | 600 per hour | `DEPSCOUT_LIMIT_PER_HOUR` |
+| Unfinished jobs at once | 5 | `DEPSCOUT_LIMIT_ACTIVE_JOBS` |
+
+Polling gets the most room because clients check a job every few seconds while it runs. Over a
+limit, the call is refused with a tool error a client or a model can act on:
+
+```text
+rate limit reached for typosquat_check: 60 per minute per user; try again in 42 seconds (retry_after=42)
+```
+
+#### Per person, not per app
+
+Calls are counted for the person behind the token (its `sub`, the user's ID in Keycloak), not
+for the token or the client. Claude Desktop, the Inspector and, later, the web app share one budget,
+and a new token doesn't reset it. Counter names in Redis use a short hash of the ID, not the ID
+itself.
+
+#### How the counting works
+
+Each limit has a window: this minute, or this hour. Each window has its own counter, which starts
+at zero when the window starts. A call adds one to its counters (the tool's minute and the overall
+hour) in one Redis transaction: `INCR`, then `EXPIRE` so the counter deletes itself just after its
+window ends. If any counter is now over its limit, the call is refused, and told to wait until
+that window ends (the longest wait, if several are over).
+
+- **Our own counter, not a library.** It is two plain Redis commands per limit. No Lua scripts, so
+  DepScout's Redis user needs no permission to run code inside Redis (§5.11). The `limits` library
+  PLAN.md first named would have needed scripts, for little gain here.
+- **Fixed windows, with one trade-off.** Around the change of a minute, a user can briefly get up to
+  twice a limit: the end of one minute and the start of the next. Sliding windows avoid that but
+  cost more; for keeping one user from flooding the others, fixed windows are enough.
+- **Every call counts, refused ones included.** That keeps counting to one atomic step. A client
+  that keeps retrying before it was told to only makes its own wait longer.
+- **Shared by every server copy.** The counters live in Redis, so the proxy can send a user's calls
+  to any copy (§5.6). A single server without Redis counts in its own memory.
+- **After the scope check.** A call to a tool the token can't use is refused first (§5.8) and
+  doesn't use up the budget.
+
+#### Unfinished jobs per person
+
+Before taking a job, the runner counts the person's unfinished ones. With Redis, each person has a
+set of their job IDs (`depscout:active:<hash>`). On each count, the runner drops any that have a
+result, or that no longer exist (expired in the queue, §5.12), and counts the rest. A crash or a
+lost update can't leave someone stuck at the limit: the next count corrects it. Two jobs submitted
+at the same instant can both pass the check; the limit can be one or two over for a moment,
+which is fine for this purpose.
+
+#### When something is off
+
+- **No login (stdio, `DEPSCOUT_AUTH=off`):** one local user, no one to protect from, so nothing is
+  limited, and the settings aren't even read. A typo in one can't stop a local server.
+- **A bad setting with a login:** the server doesn't start: `can't start:
+  DEPSCOUT_LIMIT_PER_HOUR must be at least 1`.
+- **Redis unreachable:** calls are let through and a warning is logged. The quick tools keep working
+  through a Redis outage (§5.12), and rate limiting shouldn't take that away.
+
+#### Not yet
+
+- **Team quotas and sandbox capacity** (`team:{id}:sandbox`) come with the sandbox (Phase 5).
+- **A limit on Keycloak's client-registration endpoint** (§5.7) belongs with the public deployment
+  (Phase 6); it is noted on DS-6. The 100-client cap and the localhost-only callback rule hold until
+  then.
+
+After updating DepScout, restart Redis: the access rules gained `SADD`, `SREM` and `SMEMBERS`, and
+Redis reads them only when it starts (§5.12).
+
+**Tests (DS-42):** `packages/core/tests/test_rate_counter.py`: windows, waits, separate counters,
+the longest wait, ended windows forgotten. `test_jobs.py`: the in-memory runner's per-user job limit.
+`packages/queue/tests/test_redis_limits.py`, on a real Redis as the ACL-limited user: two server
+runners share one count, the counter expires after its window, calls go through when Redis refuses
+the login, the per-user job limit, and jobs expired in the queue freeing their place.
+`packages/mcp-server/tests/test_ratelimit.py`, over HTTP with a login (on a stopped clock, so a
+test never straddles two windows): one user flooding is limited while a teammate is not; a new
+token shares the budget; job and polling limits; the hourly limit across tools; no limits without
+a login; stdio ignoring the settings; and HTTP refusing to start on a bad one.
 
 ## 6. Testing and labelled packages
 
