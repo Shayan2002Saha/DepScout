@@ -34,6 +34,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    15. [Caching release files (DS-44)](#515-caching-release-files-ds-44)
    16. [Evidence links without the prompt (DS-45)](#516-evidence-links-without-the-prompt-ds-45)
    17. [Signing out, connected apps and the account page (DS-51)](#517-signing-out-connected-apps-and-the-account-page-ds-51)
+   18. [Checking remote mode end to end (DS-47)](#518-checking-remote-mode-end-to-end-ds-47)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -4284,6 +4285,56 @@ hold *offline* logins, which don't count, so a connected, working Claude Desktop
 Only **Remove access** disconnects an app. The Phase 3 web app's "Connected apps" page should show
 what matters instead: whether an app has offline access, and when it was last used (both available
 from Keycloak's account API).
+
+### 5.18 Checking remote mode end to end (DS-47)
+
+*Built in DS-47* (`scripts/check_remote_stack.py`). Phase 2's gate is "an OAuth client sees only the
+tools its scopes allow". Unit and integration tests prove the pieces with signed test tokens and a
+fake network; this checks the **running stack**, with real Keycloak logins, the proxy, both server
+copies, the worker, the scanner and the live internet.
+
+**The check script** logs in as the stack's test accounts (through the test client, with the
+passwords `depscout-setup` wrote to `.env`) and prints PASS or FAIL per check, never a secret or a
+token. It exits non-zero if any check fails, and a check that crashes is reported as a failure, not
+a crash of the whole run.
+
+| Check | What it proves |
+| --- | --- |
+| dev-user lists 8 tools, dev-admin 10 | the gate: `tools/list` follows the token's scopes (§5.8) |
+| dev-user calling `static_scan` anyway is refused | scopes are enforced on calls, not just hidden |
+| no token, or a login without DepScout's audience: HTTP 401 | no way in without a DepScout login (§5.7) |
+| an assessment of idna 3.10 completes, with `static_scan` completed | jobs on Redis, the worker, the no-network scanner (§5.11, §5.14) |
+| dev-user's job: dev-admin (their team admin) sees it, dev-outsider gets "no job with this ID" | job ownership (§5.9) |
+| dev-outsider refused after 60 quick calls, dev-admin still allowed | per-user rate limits (§5.13) |
+| the account page's token names the user | the account page works (§5.17) |
+| the consent page links to the account page and to sign-out | the login theme is in use (§5.17) |
+| MCP requests reached both server copies | stateless HTTP behind the proxy (§5.6) |
+| the scanner has only loopback, no DNS, no internet, no secrets; the worker has no GuardDog | isolation (§5.14) |
+
+It is a manual check, not part of CI: it needs the running stack and the internet, while CI stays
+offline. Running it uses up dev-outsider's quick-tool allowance for the current minute.
+
+**Real clients.** The MCP Inspector and Claude Desktop (through `mcp-remote`) were used throughout,
+for the gate, assessments with evidence links (§5.16), and signing out and removing access (§5.17).
+The login every MCP client performs was also run headless, step by step, as Claude Code does it:
+discovery (a 401 pointing to DepScout's metadata, then Keycloak's), self-registration with a
+`localhost` callback, login and consent as dev-user, the code returned to the callback, tokens (a
+5-minute access token and an *offline* refresh token, for audience `depscout-mcp`), then 8 tools
+and a working tool call. The test registration was deleted afterwards.
+
+**Two findings:**
+
+- **Keycloak's theme is mounted from the working directory.** A branch switch deleted and recreated
+  the theme folder, and the running Keycloak kept the deleted, now empty, folder, silently falling
+  back to its default theme (no DepScout line on the consent page) until it was restarted. A bind
+  mount attaches to the folder as it was when the container started; edits inside the folder are
+  seen at once, a replaced folder isn't. The README says to restart Keycloak in that case; for a
+  deployment, the theme, realm file and `configure.sh` should be built into a DepScout Keycloak
+  image instead (noted on DS-6).
+- **The consent page can list a permission the user won't get.** It shows what the app asked for:
+  dev-user was asked to allow "Download and analyse package releases" (`analysis:static`), but the
+  token left it out, since dev-user's role doesn't include it. Safe, and Keycloak's normal behaviour,
+  but possibly confusing; left as is.
 
 ## 6. Testing and labelled packages
 

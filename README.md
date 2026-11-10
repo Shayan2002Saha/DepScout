@@ -274,11 +274,20 @@ file, choose *Install Certificate*, *Current User*, and *Trusted Root Certificat
 
 Each login sees, and may call, only the tools its role allows: `dev-user` gets 8 of the 10 (not
 `diff_versions` or `static_scan`, which need the `verified` or `admin` role), `dev-admin` all 10.
-Slow checks run as jobs on the worker, which has GuardDog; jobs live in Redis, so any server copy
-answers for any job, and a restart loses none. A job is visible only to the person who started it
+Slow checks run as jobs on the worker, and GuardDog runs in a separate scanner with no network at
+all; jobs live in Redis, so any server copy answers for any job, and a restart loses none. A job is visible only to the person who started it
 and the admins of their teams. If Redis is down, the quick tools keep working and the job tools say
 the queue is unavailable; the server reconnects by itself. A job no worker takes up within 15
 minutes (at first, or after its worker died) fails with that reason; results are kept for an hour.
+Each person has rate limits (per tool per minute, all tools per hour, and 5 unfinished jobs); a
+call over a limit is refused with how long to wait.
+
+**Checking a stack.** `uv run python scripts/check_remote_stack.py --ca caddy-root.crt` logs in as
+the test accounts and checks the running stack end to end: which tools each login sees and may
+call, logins refused without a DepScout token, an assessment through the worker and the scanner,
+who can see a job, rate limits, both server copies answering, the scanner's isolation, the account
+page and the consent page. It prints PASS or FAIL per check and never a secret; it needs the
+internet, so it isn't part of CI.
 
 **Signing out and disconnecting apps.** Signing out (on the account page, or Keycloak's logout page)
 ends your browser session only: MCP clients such as Claude Desktop and the Inspector hold their own
@@ -290,9 +299,15 @@ signed in as before allowing an app. Apps register themselves with Keycloak, som
 once; registrations unused for 7 days (`DEPSCOUT_UNUSED_APP_DAYS`) are deleted automatically. See
 [EXPLANATION §5.17](docs/EXPLANATION.md#517-signing-out-connected-apps-and-the-account-page-ds-51).
 
-After updating DepScout, restart Redis if `deploy/compose/redis/acl-rules.txt` changed: Redis reads
-its access rules only when it starts (`docker compose -f deploy/compose/docker-compose.yml restart
-redis`).
+After updating DepScout, run `docker compose -f deploy/compose/docker-compose.yml up -d --build`,
+then restart:
+
+- **Redis**, if `deploy/compose/redis/acl-rules.txt` changed: Redis reads its access rules only when
+  it starts (`docker compose -f deploy/compose/docker-compose.yml restart redis`);
+- **Keycloak**, if its theme folder was replaced rather than edited (for example by switching to a
+  branch without it and back): the theme is mounted from your working directory, and a running
+  Keycloak keeps the folder it started with, quietly falling back to its default theme
+  (`docker compose -f deploy/compose/docker-compose.yml restart keycloak`).
 
 ## Limitations
 
@@ -322,6 +337,7 @@ redis`).
 - [Design plan](docs/PLAN.md): architecture, roadmap and rationale
 - [How it works](docs/EXPLANATION.md): explanation of the code as it is built
 - [Phase 1 feasibility report](docs/phase1-feasibility.md): what was measured, and the decision
+- [Phase 2 report](docs/phase2-report.md): remote MCP, the gate, and what Phase 3 carries forward
 - [Architecture decisions](docs/adr/): one short record per decision
 
 ## Data sources
