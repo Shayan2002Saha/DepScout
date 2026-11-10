@@ -224,6 +224,7 @@ default 2 GB; see [EXPLANATION §5.15](docs/EXPLANATION.md#515-caching-release-f
 | --- | --- |
 | `https://localhost/mcp` | The MCP server |
 | `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
+| `https://localhost/auth/realms/depscout/account` | Your DepScout account: connected apps (Claude Desktop shows as "MCP CLI Proxy"), with **Remove access** for each; sign-out; password |
 
 Three test accounts are created on the first start, with their passwords in `.env`: `dev-user`
 (role `user`, a member of team `dev`), `dev-admin` (role `admin`, an admin of team `dev`) and
@@ -278,6 +279,16 @@ answers for any job, and a restart loses none. A job is visible only to the pers
 and the admins of their teams. If Redis is down, the quick tools keep working and the job tools say
 the queue is unavailable; the server reconnects by itself. A job no worker takes up within 15
 minutes (at first, or after its worker died) fails with that reason; results are kept for an hour.
+
+**Signing out and disconnecting apps.** Signing out (on the account page, or Keycloak's logout page)
+ends your browser session only: MCP clients such as Claude Desktop and the Inspector hold their own
+*offline* logins, which keep working for up to 8 hours without use (24 hours at most). To disconnect
+an app, use **Remove access** on the account page; it stops working once its current access token
+expires (5 minutes at most). "Not in use" there only means the app has no browser session, not that
+it is disconnected. The consent page links to the account page, so you can check who you are
+signed in as before allowing an app. Apps register themselves with Keycloak, sometimes more than
+once; registrations unused for 7 days (`DEPSCOUT_UNUSED_APP_DAYS`) are deleted automatically. See
+[EXPLANATION §5.17](docs/EXPLANATION.md#517-signing-out-connected-apps-and-the-account-page-ds-51).
 
 After updating DepScout, restart Redis if `deploy/compose/redis/acl-rules.txt` changed: Redis reads
 its access rules only when it starts (`docker compose -f deploy/compose/docker-compose.yml restart

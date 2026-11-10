@@ -33,6 +33,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    14. [Isolating the worker and the scanner (DS-43)](#514-isolating-the-worker-and-the-scanner-ds-43)
    15. [Caching release files (DS-44)](#515-caching-release-files-ds-44)
    16. [Evidence links without the prompt (DS-45)](#516-evidence-links-without-the-prompt-ds-45)
+   17. [Signing out, connected apps and the account page (DS-51)](#517-signing-out-connected-apps-and-the-account-page-ds-51)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -4129,6 +4130,160 @@ finding the decision rests on, GHSA-65pc-fj4g-8rjx, with its link,
 up. Points that decided nothing (the matching Git tag, the low-confidence Unicode match in a data
 file) were mentioned without links, as the narrow wording intends. A release with several deciding
 findings gets a link for each.
+
+### 5.17 Signing out, connected apps and the account page (DS-51)
+
+*Found while validating remote mode (DS-47), with Claude Desktop, the MCP Inspector and the
+stack's test accounts.* §5.7 explains offline tokens; this section is what they mean in practice
+for signing out, and how a person ends an app's access.
+
+#### Three separate logins
+
+One person signed in from Claude Desktop and the Inspector has three separate things, each with its
+own lifetime (the realm's settings):
+
+| What | Held by | Lasts |
+| --- | --- | --- |
+| **Access token**: sent with every call to DepScout | the app (`mcp-remote`'s `.mcp-auth` folder for Claude Desktop) | 5 minutes |
+| **Offline refresh token**: gets new access tokens without asking | the app | 8 hours without use, 24 hours at most |
+| **Browser session**: why Keycloak doesn't ask for the password again | a cookie in the browser | 8 hours without use, 24 hours at most |
+
+MCP clients (`mcp-remote`, which registers as "MCP CLI Proxy"; the Inspector; Claude Code) ask for
+*offline* access, so their refresh token belongs to the app, not to the browser session.
+
+#### What we saw
+
+- **Logging out of Keycloak in the browser doesn't log Claude Desktop out.** Its offline refresh
+  token survives the browser logout; it refreshed as dev-user after the logout. DepScout checks
+  only each access token's signature and expiry, so an app keeps working until its token needs
+  renewing.
+- **An app's tool list doesn't change while it runs.** Claude Desktop fetches the list when it
+  connects; a token renewed in the background, even for another user, doesn't refresh what's on
+  screen. "It still shows 8 tools" doesn't prove which user it is; Keycloak's sessions do.
+- **A browser holds one Keycloak login at a time,** shared by everything that signs in through it:
+  the Inspector, `mcp-remote`, the account page, later the web app. Signing in as dev-user on the
+  account page replaced the browser's dev-admin login; the Inspector, needing a new login a while
+  later, silently became dev-user. An app takes **whoever the browser is signed in as when it next
+  needs to log in**.
+- **Revoking an app works, at its next renewal.** An admin removing "MCP CLI Proxy" for dev-user
+  (admin console, *Users → dev-user → Consents*) ended its offline sessions at once. The app keeps
+  its current access token (up to 5 minutes); its next renewal is refused and it starts a new login,
+  which **succeeds without a password if the browser is still signed in to Keycloak**. So ending
+  someone's access completely means revoking their apps *and* ending their browser sessions (or
+  disabling the account).
+
+#### Signing out and disconnecting apps
+
+Decided on 2026-11-10 (the web-app part is recorded on DS-3, for Phase 3):
+
+- **Now, without the web app: Keycloak's account page,** `https://<host>/auth/realms/depscout/account`.
+  A person signs in there and sees their *Applications* (Claude Desktop shows as "MCP CLI Proxy"),
+  with **Remove access** for each, and *Device activity*, with **Sign out** for one session or all;
+  they can also change their password. Only the signed-in person can disconnect their own apps.
+- **Later, in the web app:**
+  - **Sign out** ends the web app's own login, and the Keycloak browser session too, so the next
+    person on a shared browser can't sign in silently as the previous one. It doesn't disconnect
+    other apps: they hold their own offline tokens.
+  - **A "Connected apps" page**, for a signed-in user, lists the other apps with **Disconnect**. It
+    works with the user's own login through Keycloak's account API, never an admin account, so it
+    can only affect that user's apps. The web app itself is shown as "this app".
+- **Testing several users on one machine:** log out of Keycloak in the browser before signing in as
+  someone else, or use a separate browser profile per user; `mcp-remote` and the Inspector open the
+  default browser.
+
+#### The account page was broken (the bug)
+
+Signing in to the account page showed "Something went wrong". The realm file (§5.6) lists its
+client scopes explicitly, and Keycloak's built-in `account-console` client was left with **no
+default client scopes**. Its tokens carried no `sub` (the user's ID) and no account roles (a sample
+token had only `aud, azp, exp, iat, iss, jti, scope, sid, typ`), so the page's own account API
+refused them. The accounts themselves had the right roles (`manage-account`, `view-profile`); only
+the token lacked them.
+
+#### The fix
+
+*Built in DS-51* (`deploy/compose/keycloak/configure.sh`, the `keycloak-config` service, and the
+`depscout` login theme).
+
+- **The realm file can't fix it.** Keycloak creates `account-console` itself; defining it in the
+  realm file as well makes the import fail on a duplicate, unless the file also redefines the whole
+  `account` client and its roles, which would have to be kept in step with every Keycloak upgrade.
+  The realm file is also imported only on Keycloak's first start, so it couldn't reach existing
+  stacks anyway.
+- **A one-shot `keycloak-config` service** runs `keycloak/configure.sh` after Keycloak is healthy, on
+  every `docker compose up`, then exits. With Keycloak's own admin tool (`kcadm`), it gives
+  `account-console` the scopes `basic` (the user's ID), `roles` and `profile`, plus a mapper for its
+  account roles (our own `roles` scope maps realm roles only, on purpose), and sets the realm's
+  login theme. Each step checks first, so a second run changes nothing, and new and existing stacks
+  end up the same. It runs from the same pinned Keycloak image, read-only, with no network but the
+  stack's own.
+- **The consent page now asks the user to check who they are.** Keycloak doesn't give that page the
+  signed-in user (every value the template receives was listed: none names the user), and the
+  browser session is a cookie the page's scripts can't read, holding an ID, not a name. Showing
+  "Signed in as …" would need a Keycloak extension in Java, which was decided against. So DepScout's
+  login theme (Keycloak's own, with only the consent page changed) adds: *"Make sure you are signed
+  in as the right person before you allow this."*, then **See your DepScout account** (opens in a new
+  tab, showing who you are and your connected apps) and **Not you? Sign out**. After signing out, the
+  app's login in that tab is cancelled; starting it again from the app asks for a username and
+  password.
+- **Unused app registrations are cleaned up.** An MCP client registers itself with Keycloak whenever
+  it has no saved registration (its saved login state was cleared, a new browser profile, sometimes
+  a restart), so one person can end up with several "MCP Inspector" entries: 8 Inspector and 2
+  Claude Desktop registrations in one day of testing. Registrations never expire, **Remove access**
+  doesn't delete them, and the realm allows 100 (the anti-abuse limit, §5.7); once full, no one could
+  connect a new app. Keycloak doesn't record when an app was last used, so `keycloak-config` keeps
+  its own note: an app with no sessions and no offline logins gets an "unused since" time
+  (offline logins last at most a day, so none means really unused); an app used again loses the
+  note; one still unused **7 days** later (`DEPSCOUT_UNUSED_APP_DAYS`) is deleted, and the deletion
+  is logged. It only ever considers self-registered apps, whose client ID is a random ID equal to
+  Keycloak's internal one: DepScout's own clients and Keycloak's built-in ones have names. After the
+  settings, `keycloak-config` repeats the cleanup every 6 hours, so a long-running server cleans up
+  too. Tested on a throwaway Keycloak: a backdated unused app was deleted (a dry run only reported
+  it), the other unused app and all nine named clients were left alone. On the dev stack, the four
+  apps in use got no note and the seven unused registrations did.
+- **An event log, for the operator.** Keycloak now records sign-ins, sign-outs, token refreshes,
+  consent given or revoked, and app registrations and deletions (and their errors), with time,
+  user, app and IP address, never passwords or tokens. Events are kept **7 days** in Keycloak's
+  database, then deleted; there is no admin-action log. Only the operator sees them, in Keycloak's
+  own admin console (the `master` realm's admin): DepScout's roles get 403 (checked with dev-admin
+  and dev-user), and the web app will never show one person's activity to DepScout admins (decided
+  on DS-3). It is for troubleshooting questions like the ones below.
+- **`scripts/check_remote_stack.py`** checks both: the account page's token names the user and
+  carries the account roles, and the consent page shows the two links. 11/11 pass.
+
+**Tested live** with Claude Desktop (through `mcp-remote`) and the Inspector, as dev-user: signing in
+to the account page, **Remove access** for "MCP CLI Proxy" (Claude Desktop) while leaving the
+Inspector, then **Sign out**. Desktop's next tool call, once its last access token had expired,
+opened the login page and asked for the password. The Inspector kept its access; on reconnecting it
+starts a fresh login through the browser, so with the browser signed out it asked for the password
+too.
+
+**What the event log showed** (repeating the sign-out with the Inspector connected, as dev-user):
+
+- **A browser sign-out doesn't end an app's access; reloading the app does.** While the Inspector's
+  page stays open, it keeps its tokens in memory and renews its offline login (`REFRESH_TOKEN`,
+  type Offline), so signing out on the account page doesn't touch it. Reloading the Inspector throws
+  those tokens away: it registers itself again (`CLIENT_REGISTER`) and starts a new login, without
+  even trying the old one, and that login asks for the password only if the browser is signed out.
+  That explains the two earlier observations ("it asked for the password" after a reload, "it
+  didn't" without one).
+- **Removing access takes effect at the app's next renewal, within 5 minutes.** Right after
+  **Remove access** (`REVOKE_GRANT`), a tool call still worked: DepScout checks only each access
+  token's signature and expiry, and the token had not expired. After a reload, the Inspector logged
+  in again without a password (the browser was signed in) but had to ask for consent again,
+  because it had been revoked. Making revocation instant (a shorter token lifetime, or asking
+  Keycloak on every call) was considered and not needed.
+
+**Several entries for one app** on the account page (two "MCP Inspector"s) are separate
+registrations of the same program, each with its own login; removing access to an old one doesn't
+affect the one in use.
+
+**"Not in use" doesn't mean disconnected.** The account page marks an application "In use" only when
+it is part of one of the user's *browser* sessions (the ones under *Device activity*). MCP clients
+hold *offline* logins, which don't count, so a connected, working Claude Desktop shows "Not in use".
+Only **Remove access** disconnects an app. The Phase 3 web app's "Connected apps" page should show
+what matters instead: whether an app has offline access, and when it was last used (both available
+from Keycloak's account API).
 
 ## 6. Testing and labelled packages
 
