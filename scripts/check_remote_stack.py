@@ -1,0 +1,318 @@
+"""Check the running Compose stack end to end: the Phase 2 gate and what it rests on (DS-47).
+
+    docker compose -f deploy/compose/docker-compose.yml up -d --build
+    docker compose -f deploy/compose/docker-compose.yml cp \\
+        proxy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+    uv run python scripts/check_remote_stack.py [--ca caddy-root.crt]
+
+It logs in as the stack's test accounts (dev-user, dev-admin, dev-outsider) through the test client
+`depscout-dev-test`, with the passwords and client secret `depscout-setup` wrote to
+deploy/compose/.env. It prints a PASS or FAIL line per check and never prints a secret or a token.
+It needs the live internet (an assessment fetches from PyPI, OSV and GitHub), so it is a manual
+check, not part of CI. Running it uses up some of dev-outsider's rate limit for the current minute.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.yml")]
+ENV_FILE = ROOT / "deploy" / "compose" / ".env"
+BASE = "https://localhost"
+MCP_URL = f"{BASE}/mcp"
+TOKEN_URL = f"{BASE}/auth/realms/depscout/protocol/openid-connect/token"
+TOOL_SCOPES = "registry:read vuln:read analysis:static assess:run jobs:read"
+ALL_TOOLS = {
+    "get_package_metadata", "list_versions", "check_provenance", "osv_lookup", "typosquat_check",
+    "diff_versions", "static_scan", "assess_package", "get_job_status", "get_job_result",
+}  # fmt: skip
+ANALYSIS_TOOLS = {"diff_versions", "static_scan"}  # need the verified or admin role
+NETWORK_PROBE = (
+    "import os, socket\n"
+    "def blocked(f):\n"
+    "    try:\n"
+    "        f(); return False\n"
+    "    except Exception:\n"
+    "        return True\n"
+    "print(blocked(lambda: socket.getaddrinfo('pypi.org', 443)),"
+    " blocked(lambda: socket.create_connection(('1.1.1.1', 443), timeout=3)),"
+    " sorted(n for _, n in socket.if_nameindex()),"
+    " any(w in k for k in os.environ for w in ('REDIS', 'TOKEN', 'PASSWORD', 'SECRET')))\n"
+)
+
+
+@dataclass
+class Result:
+    name: str
+    passed: bool
+    detail: str
+
+
+# --- Logging in and calling -----------------------------------------------------------------
+
+
+def read_env() -> dict[str, str]:
+    if not ENV_FILE.exists():
+        raise SystemExit(f"{ENV_FILE} not found: run `uv run depscout-setup` first")
+    pairs = (line.split("=", 1) for line in ENV_FILE.read_text().splitlines() if "=" in line)
+    return {key.strip(): value.strip() for key, value in pairs if not key.startswith("#")}
+
+
+async def token(env: dict[str, str], user: str, scope: str = TOOL_SCOPES) -> str:
+    password = env[f"DEPSCOUT_DEV_{user.removeprefix('dev-').upper()}_PASSWORD"]
+    async with httpx.AsyncClient(timeout=30) as http:
+        response = await http.post(
+            TOKEN_URL,
+            data={
+                "client_id": "depscout-dev-test",
+                "client_secret": env["DEPSCOUT_TEST_CLIENT_SECRET"],
+                "grant_type": "password",
+                "username": user,
+                "password": password,
+                "scope": f"openid {scope}",
+            },
+        )
+    if response.status_code != 200:
+        raise RuntimeError(f"Keycloak refused the login for {user} (HTTP {response.status_code})")
+    access: str = response.json()["access_token"]
+    return access
+
+
+async def tool_names(bearer: str) -> set[str]:
+    from fastmcp import Client
+
+    async with Client(MCP_URL, auth=bearer) as client:
+        return {tool.name for tool in await client.list_tools()}
+
+
+async def call(bearer: str, tool: str, arguments: dict[str, Any]) -> tuple[bool, Any]:
+    """(succeeded, structured result or error text); a new connection per call."""
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    async with Client(MCP_URL, auth=bearer) as client:
+        try:
+            result = await client.call_tool(tool, arguments)
+        except ToolError as error:
+            return False, str(error)
+    return True, result.structured_content
+
+
+async def wait_for_job(bearer: str, job_id: str, seconds: float = 300) -> dict[str, Any]:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        ok, status = await call(bearer, "get_job_status", {"job_id": job_id})
+        if not ok:
+            raise RuntimeError(f"polling failed: {status}")
+        if status["state"] in ("succeeded", "failed"):
+            done: dict[str, Any] = status
+            return done
+        await asyncio.sleep(2)
+    raise RuntimeError(f"job not finished within {seconds:g} seconds")
+
+
+def compose(*args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        [*COMPOSE, *args], capture_output=True, text=True, timeout=120, check=False
+    )
+    return done.stdout + done.stderr
+
+
+# --- The checks -----------------------------------------------------------------------------
+
+
+async def check_gate(env: dict[str, str]) -> Result:
+    user = await tool_names(await token(env, "dev-user"))
+    admin = await tool_names(await token(env, "dev-admin"))
+    passed = user == ALL_TOOLS - ANALYSIS_TOOLS and admin == ALL_TOOLS
+    return Result(
+        "Phase 2 gate: tools/list follows the token's scopes",
+        passed,
+        f"dev-user sees {len(user)} (no {', '.join(sorted(ALL_TOOLS - user)) or '-'}), "
+        f"dev-admin sees {len(admin)}",
+    )
+
+
+async def check_call_refused(env: dict[str, str]) -> Result:
+    ok, answer = await call(
+        await token(env, "dev-user"), "static_scan", {"name": "idna", "version": "3.10"}
+    )
+    refused = not ok and "scope" in str(answer).lower()
+    return Result(
+        "A hidden tool can't be called anyway",
+        refused,
+        f"dev-user calling static_scan: {'refused' if refused else 'ALLOWED'}",
+    )
+
+
+async def check_no_login(env: dict[str, str]) -> Result:
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    headers = {"accept": "application/json, text/event-stream"}
+    no_scope = await token(env, "dev-user", scope="")  # a real login, but not for DepScout
+    async with httpx.AsyncClient(timeout=30) as http:
+        anonymous = await http.post(MCP_URL, json=request, headers=headers)
+        wrong = await http.post(
+            MCP_URL, json=request, headers={**headers, "authorization": f"Bearer {no_scope}"}
+        )
+    passed = anonymous.status_code == 401 and wrong.status_code == 401
+    return Result(
+        "No way in without a login for DepScout",
+        passed,
+        f"no token: HTTP {anonymous.status_code}; a token without DepScout's audience: "
+        f"HTTP {wrong.status_code}",
+    )
+
+
+async def check_assessment_and_ownership(env: dict[str, str]) -> list[Result]:
+    user, admin = await token(env, "dev-user"), await token(env, "dev-admin")
+    outsider = await token(env, "dev-outsider")
+    ok, job = await call(user, "assess_package", {"name": "idna", "version": "3.10"})
+    if not ok:
+        failed = Result("An assessment runs on the worker and the scanner", False, str(job))
+        return [failed]
+    status = await wait_for_job(user, job["job_id"])
+    ok, outcome = await call(user, "get_job_result", {"job_id": job["job_id"]})
+    checks = outcome["result"]["checks"] if ok and status["state"] == "succeeded" else {}
+    scan = checks.get("static_scan", {}).get("status") if isinstance(checks, dict) else None
+    results = [
+        Result(
+            "An assessment runs on the worker and the scanner",
+            status["state"] == "succeeded" and scan == "completed",
+            f"idna 3.10: job {status['state']}, outcome "
+            f"{outcome['result']['outcome']['outcome'] if ok else '-'}, static_scan {scan}",
+        )
+    ]
+    sees = [
+        (await call(who, "get_job_status", {"job_id": job["job_id"]}))[0]
+        for who in (admin, outsider)
+    ]
+    results.append(
+        Result(
+            "A job is visible only to its owner and their team admins",
+            sees == [True, False],
+            f"dev-user's job: dev-admin (admin of team dev) "
+            f"{'sees it' if sees[0] else 'DOES NOT see it'}, dev-outsider "
+            f"{'SEES IT' if sees[1] else 'gets no job with this ID'}",
+        )
+    )
+    return results
+
+
+async def check_rate_limits(env: dict[str, str]) -> Result:
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    limit = int(env.get("DEPSCOUT_LIMIT_QUICK_PER_MINUTE") or 60)
+    flooder, other = await token(env, "dev-outsider"), await token(env, "dev-admin")
+    allowed, refusal = 0, ""
+    async with Client(MCP_URL, auth=flooder) as client:
+        for _ in range(limit + 5):
+            try:
+                await client.call_tool("typosquat_check", {"name": "reqeusts"})
+                allowed += 1
+            except ToolError as error:
+                refusal = str(error)
+                break
+    other_ok, _ = await call(other, "typosquat_check", {"name": "reqeusts"})
+    passed = 0 < allowed <= limit and "rate limit reached" in refusal and other_ok
+    return Result(
+        "One user flooding is limited, another is not",
+        passed,
+        f"dev-outsider: refused after {allowed} calls (limit {limit} per minute); "
+        f"dev-admin meanwhile: {'allowed' if other_ok else 'REFUSED'}",
+    )
+
+
+def check_server_copies(since: str) -> Result:
+    counts: dict[str, int] = {}
+    for line in compose("logs", "--since", since, "mcp-server").splitlines():
+        if '"POST /mcp' in line:
+            copy = line.split("|", 1)[0].strip()
+            counts[copy] = counts.get(copy, 0) + 1
+    passed = len(counts) >= 2 and all(count > 0 for count in counts.values())
+    spread = ", ".join(f"{copy} {count}" for copy, count in sorted(counts.items()))
+    return Result(
+        "Requests spread over the server copies, any copy answers for any job",
+        passed,
+        f"MCP requests during this run: {spread or 'none found in the logs'}",
+    )
+
+
+def check_isolation() -> list[Result]:
+    probe = compose("exec", "-T", "scanner", "python", "-c", NETWORK_PROBE).strip().splitlines()
+    last = probe[-1] if probe else ""
+    scanner_ok = last.startswith("True True ['lo'] False")
+    guarddog = compose("exec", "-T", "worker", "sh", "-c", "test -e /opt/scanners && echo present")
+    return [
+        Result(
+            "The scanner has no network and no secrets",
+            scanner_ok,
+            f"DNS blocked, internet blocked, interfaces, secrets present: {last or 'no answer'}",
+        ),
+        Result(
+            "The worker has no GuardDog",
+            "present" not in guarddog,
+            "GuardDog only in the scanner image" if "present" not in guarddog else "FOUND",
+        ),
+    ]
+
+
+# --- Running --------------------------------------------------------------------------------
+
+
+async def run(ca: Path) -> list[Result]:
+    os.environ["SSL_CERT_FILE"] = str(ca)  # the stack's own certificate authority
+    env = read_env()
+    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    results: list[Result] = []
+    steps: list[Callable[[], Awaitable[Result | list[Result]]]] = [
+        lambda: check_gate(env),
+        lambda: check_call_refused(env),
+        lambda: check_no_login(env),
+        lambda: check_assessment_and_ownership(env),
+        lambda: check_rate_limits(env),
+    ]
+    for step in steps:
+        try:
+            outcome = await step()
+        except Exception as error:  # a broken step is a failure, not a crash of the whole run
+            outcome = Result("(a check could not run)", False, f"{type(error).__name__}: {error}")
+        results.extend(outcome if isinstance(outcome, list) else [outcome])
+    results.append(check_server_copies(since))
+    results.extend(check_isolation())
+    return results
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--ca", type=Path, default=ROOT / "caddy-root.crt",
+                        help="Caddy's root certificate (default: ./caddy-root.crt)")  # fmt: skip
+    parser.add_argument("--json", action="store_true", help="print the results as JSON")
+    args = parser.parse_args()
+    if not args.ca.is_file():
+        raise SystemExit(f"{args.ca} not found: copy Caddy's root certificate out (see --help)")
+    results = asyncio.run(run(args.ca))
+    if args.json:
+        print(json.dumps([r.__dict__ for r in results], indent=1))
+    else:
+        width = max(len(r.name) for r in results)
+        for r in results:
+            print(f"{'PASS' if r.passed else 'FAIL'}  {r.name.ljust(width)}  {r.detail}")
+        print(f"\n{sum(r.passed for r in results)}/{len(results)} checks passed")
+    sys.exit(0 if all(r.passed for r in results) else 1)
+
+
+if __name__ == "__main__":
+    main()
