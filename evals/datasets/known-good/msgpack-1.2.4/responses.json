@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "msgpack",
+  "version": "1.2.4",
+  "compare_to": "1.2.3",
+  "licence": "Apache-2.0",
+  "recorded_at": "2026-11-10T15:44:11+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/msgpack/msgpack-python/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "244731649a951207.body",
+   "bytes": 24751
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/6d/aa/5b6b09f835791045282dc5d08431db599a5f4743a69fe2f6670045a2cd85/msgpack-1.2.3-cp310-cp310-macosx_10_9_x86_64.whl": {
+   "status": 200,
+   "body": "063f27f3379d5c7c.body",
+   "bytes": 90927
+  },
+  "https://files.pythonhosted.org/packages/a3/d0/68889d2fcead0e81470cf28346a0fce80c451a3e7df9d74b0837f517027e/msgpack-1.2.4-cp310-cp310-macosx_10_9_x86_64.whl": {
+   "status": 200,
+   "body": "ff48d685c9cca942.body",
+   "bytes": 91412
+  },
+  "https://files.pythonhosted.org/packages/cc/52/1ec7ead2c7528bf3d1db73e886fa4df10f9e6f0eb7854a448b7090cfcef7/msgpack-1.2.4.tar.gz": {
+   "status": 200,
+   "body": "f2c5ae714844f6f6.body",
+   "bytes": 197764
+  },
+  "https://pypi.org/integrity/msgpack/1.2.3/msgpack-1.2.3-cp310-cp310-macosx_10_9_x86_64.whl/provenance": {
+   "status": 200,
+   "body": "09dac7760451cdf7.body",
+   "bytes": 9955
+  },
+  "https://pypi.org/integrity/msgpack/1.2.4/msgpack-1.2.4-cp310-cp310-macosx_10_9_x86_64.whl/provenance": {
+   "status": 200,
+   "body": "5080791eb78f84eb.body",
+   "bytes": 9737
+  },
+  "https://pypi.org/pypi/msgpack/json": {
+   "status": 200,
+   "body": "ddf4cfa88b93362a.body",
+   "bytes": 1457522
+  },
+  "https://pypi.org/simple/msgpack/": {
+   "status": 200,
+   "body": "84dccd721be4865f.body",
+   "bytes": 1090093
+  }
+ }
+}

@@ -290,6 +290,10 @@ redis`).
   blocking. New attacks can use techniques none of the checks recognise.
 - **No sandbox.** Packages are read as data, never installed or run, so behaviour that only shows
   at runtime isn't observed.
+- **Malicious code that looks like ordinary code isn't caught until an advisory is published**:
+  for example, reading environment variables and sending them out, as the 2022 ctx takeover did.
+- **Typosquats of short names** (under 8 characters, such as `urlib3` for `urllib3`) get only low
+  confidence and don't change the outcome: by name alone, many honest projects look the same.
 - **One release at a time.** Dependencies are not assessed (no dependency-tree check yet).
 - **Advisories arrive late.** OSV may list nothing for hours after a malicious upload; the diff,
   static scan and provenance checks exist for that window.

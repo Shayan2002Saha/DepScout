@@ -1,0 +1,52 @@
+{
+ "meta": {
+  "name": "pyyaml",
+  "version": "6.0.3",
+  "compare_to": "6.0.2",
+  "licence": "MIT",
+  "recorded_at": "2026-11-10T15:44:09+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/yaml/pyyaml/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "848235bbcc6f3b36.body",
+   "bytes": 17917
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/05/14/52d505b5c59ce73244f59c7a50ecf47093ce4765f116cdb98286a71eeca2/pyyaml-6.0.3-cp310-cp310-macosx_11_0_arm64.whl": {
+   "status": 200,
+   "body": "d24afff4d6f2d4cb.body",
+   "bytes": 174019
+  },
+  "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz": {
+   "status": 200,
+   "body": "11a15f26c4a8be98.body",
+   "bytes": 130960
+  },
+  "https://files.pythonhosted.org/packages/0d/a2/09f67a3589cb4320fb5ce90d3fd4c9752636b8b6ad8f34b54d76c5a54693/PyYAML-6.0.3-cp38-cp38-macosx_10_13_x86_64.whl": {
+   "status": 200,
+   "body": "fd8ec5850995c8a0.body",
+   "bytes": 186824
+  },
+  "https://files.pythonhosted.org/packages/c7/7a/68bd47624dab8fd4afbfd3c48e3b79efe09098ae941de5b58abcbadff5cb/PyYAML-6.0.2-cp310-cp310-macosx_11_0_arm64.whl": {
+   "status": 200,
+   "body": "3ec9a4de75422f1d.body",
+   "bytes": 171758
+  },
+  "https://pypi.org/pypi/pyyaml/json": {
+   "status": 200,
+   "body": "de8bc5fdcf17d0d4.body",
+   "bytes": 558621
+  },
+  "https://pypi.org/simple/pyyaml/": {
+   "status": 200,
+   "body": "7c5349aee2640723.body",
+   "bytes": 361873
+  }
+ }
+}

@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "name": "markupsafe",
+  "version": "3.0.4",
+  "compare_to": "3.0.3",
+  "licence": "BSD-3-Clause",
+  "recorded_at": "2026-11-10T15:44:07+00:00",
+  "outcome_when_recorded": "no_blocking_findings"
+ },
+ "responses": {
+  "https://api.github.com/repos/pallets/markupsafe/tags?per_page=100&page=1": {
+   "status": 200,
+   "body": "28b50edadfe01fbe.body",
+   "bytes": 15958
+  },
+  "https://api.osv.dev/v1/query": {
+   "status": 200,
+   "body": "782bf167fc75a613.body",
+   "bytes": 2
+  },
+  "https://files.pythonhosted.org/packages/38/9b/e422a865e1d5d57d0e509b4e0bf1c1a70a7f6382c29a5aa428df994c8bc8/markupsafe-3.0.4.tar.gz": {
+   "status": 200,
+   "body": "6e6bcb1e5b36b5b0.body",
+   "bytes": 153777
+  },
+  "https://files.pythonhosted.org/packages/41/aa/9a65962e364bf19745f6bec7bde398fb1f5ca53ad2e734258e6198cc32ba/markupsafe-3.0.4-cp310-cp310-macosx_10_9_x86_64.whl": {
+   "status": 200,
+   "body": "b4d1f02fba4b5784.body",
+   "bytes": 11521
+  },
+  "https://files.pythonhosted.org/packages/e8/4b/3541d44f3937ba468b75da9eebcae497dcf67adb65caa16760b0a6807ebb/markupsafe-3.0.3-cp310-cp310-macosx_10_9_x86_64.whl": {
+   "status": 200,
+   "body": "bdbaef1effee1917.body",
+   "bytes": 11631
+  },
+  "https://pypi.org/integrity/markupsafe/3.0.3/markupsafe-3.0.3-cp310-cp310-macosx_10_9_x86_64.whl/provenance": {
+   "status": 200,
+   "body": "4a5dcf54da61ea09.body",
+   "bytes": 9348
+  },
+  "https://pypi.org/integrity/markupsafe/3.0.4/markupsafe-3.0.4-cp310-cp310-macosx_10_9_x86_64.whl/provenance": {
+   "status": 200,
+   "body": "07a9ecaf95701b87.body",
+   "bytes": 10056
+  },
+  "https://pypi.org/pypi/markupsafe/json": {
+   "status": 200,
+   "body": "cf4feb50b54c4613.body",
+   "bytes": 1019822
+  },
+  "https://pypi.org/simple/markupsafe/": {
+   "status": 200,
+   "body": "68192931fb96ef05.body",
+   "bytes": 686985
+  }
+ }
+}

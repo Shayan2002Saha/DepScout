@@ -923,6 +923,17 @@ These are the results the check gives for those examples:
 | `requests2` | `requests` | version_suffix | 1 | low |
 | `mypy-boto3-s4` | `mypy-boto3-s3` | typo | 1 | low (family siblings) |
 
+**Why short names stay low (checked again in DS-46).** A rule was tried that raised the classic
+slips of the fingers on a top-500 name to medium even when the name is short: a dropped doubled
+letter (`urlib3`), two neighbouring letters swapped (`djagno`), a letter typed twice (`panddas`).
+Run against every project name on PyPI (936,536, November 2026), it raised 54 existing names. Their
+PyPI pages showed that about half are honest, unrelated projects, often years old with many
+releases: `panddas` (crystallography), `scippy` (lab instruments), `plugy` (microfluidics),
+`buidl`, `hgapi`, `shapley`, `jitter`. About 15 were low-effort or test uploads (`torchh`,
+`wheeel`), two were defensive placeholders registered to block squatters, and six had no page any
+more. By name alone the honest ones can't be told from squats, so the rule was dropped: `urlib3`
+stays low, and is recorded as a known miss in the labelled set (§6.1).
+
 **It is never high.** The check only looks at the name, and a name alone can't prove a package
 is a squat. That needs evidence about the package itself: who published it, what's inside it,
 whether an advisory database has reported it. Those come from the other checks.
@@ -4136,14 +4147,16 @@ below).
 
 | Group | Cases | Expected |
 | --- | --- | --- |
-| Known-good | requests 2.34.2, six 1.17.0, pluggy 1.7.0 (renamed its publishing workflow), iniconfig 2.3.1, idna 3.20 (unicode tables match broad GuardDog rules) | `no_blocking_findings` |
-| Synthetic | a `.pth` start-up hook added; a credential stealer added (hidden code, reads SSH and AWS keys, uploads them); `reqeusts`, a typosquat of requests on its first release | `avoid`, `avoid`, `needs_review` |
-| Incident | litellm 1.82.8 and 1.82.7 on 24 March 2026 before any advisory; litellm 1.82.8 once OSV published MAL-2026-2144 | `avoid` (all three) |
+| Known-good | requests 2.34.2, six 1.17.0, pluggy 1.7.0 (renamed its publishing workflow), iniconfig 2.3.1, idna 3.20 (unicode tables match broad GuardDog rules); platform-specific (DS-46): markupsafe 3.0.4, pyyaml 6.0.3, msgpack 1.2.4 | `no_blocking_findings` |
+| Synthetic | a `.pth` start-up hook added; a credential stealer added (hidden code, reads SSH and AWS keys, uploads them); `reqeusts`, a typosquat of requests on its first release; `urlib3`, a typosquat of urllib3 with two releases; a match the diff can't date because the diff and the scan read different files, and its control | `avoid`, `avoid`, `needs_review`, `adopt_with_caution` (known miss), `adopt_with_caution`, `no_blocking_findings` |
+| Incident | litellm 1.82.8 and 1.82.7 on 24 March 2026 before any advisory; litellm 1.82.8 once OSV published MAL-2026-2144; ctx 0.2.2 (2022 takeover) on day one and with OSV's answer; aiocpa 0.1.13 (2024) on day one and with MAL-2024-11518; pyg-utils 0.1 (2022) on day one | `avoid` (litellm, all three); ctx: `avoid` (day one: known miss), `avoid`; aiocpa: `avoid`, `avoid`; pyg-utils: `needs_review` |
 | Failure | requests with OSV timing out, with GuardDog crashing, with its wheel missing | `needs_review` |
+
+25 cases: 23 pass, and 2 are **known misses** (below).
 
 **How it runs without the internet.** The known-good packages were recorded once, live: every
 answer PyPI, GitHub and OSV gave during a real `assess_package` run, including the release files
-(about 1.75 MB; `scripts/record_known_good.py`). The tests replay those answers through a fake
+(about 8 MB for the eight controls; `scripts/record_known_good.py`). The tests replay those answers through a fake
 network, and any request that wasn't recorded fails the test, so CI never touches the internet.
 The real GuardDog scans the replayed files. Failure cases break one recorded answer (OSV times
 out, the wheel is gone) or swap in a scanner that crashes.
@@ -4162,9 +4175,49 @@ of the start-up hook, for 1.82.7 because of the new payload code (and, separatel
 plus the missing Git tag), and later because of the advisory. See
 `evals/datasets/README.md` for where each file came from.
 
+**Documented attacks, rebuilt harmlessly (DS-46).** Public research datasets of malicious PyPI
+packages hold real malware, and CLAUDE.md rules that out: no real malware is stored or downloaded,
+"as data only" included. So each new incident case rebuilds the technique a public report
+describes, with stand-in files built at test time (`print(1)`, `.example` addresses), and stores
+only the public OSV answer, which is text:
+
+- **aiocpa 0.1.13** (November 2024, MAL-2024-11518; PyPI's own analysis): a maintainer's update
+  hid zlib+base64 `exec` in an ordinary module and sent credentials to a Telegram bot. DepScout:
+  `avoid` on day one (new hidden code), and `avoid` once the report exists.
+- **pyg-utils 0.1** (2022, MAL-2022-7425; Check Point Research): a new package whose `setup.py`
+  called home when pip installed it. DepScout: `needs_review`, a first release with two
+  install-time findings (network use and suspicious imports in `setup.py`).
+- **ctx 0.2.2** (May 2022, PYSEC-2022-199 and GHSA-67r3-h899-9w95): an account takeover after eight
+  years without a release; creating a `Ctx` object collected `os.environ` and sent it out. With
+  OSV's real answer, `avoid` (GitHub rates its advisory critical). On day one: a known miss.
+
+**Diff and scan reading different files.** This is the pillow 2.2.1 situation from Phase 1: the
+old release has only an sdist, the new one adds a platform wheel, and GuardDog matches code in the
+wheel. The diff can only compare the sdists, so it can't tell whether that code is new; the
+finding then counts as reported, never as old, and gives `adopt_with_caution`. A control with the
+same code where both releases have the wheel gives `no_blocking_findings`, because there the
+match is known to be old.
+
+**Known misses.** A case can state the right answer and also record that DepScout doesn't reach
+it yet, and why (`known_miss`). It runs as a strict expected failure: the table shows KNOWN MISS,
+and if a change ever makes it pass, the test fails until the note is removed, so a fix can't go
+unnoticed. There are two, both accepted for now:
+- **ctx 0.2.2 on day one** gets `no_blocking_findings`. Its code is ordinary Python (read
+  environment variables, make a web request), which many honest packages also do, so no GuardDog
+  rule matches; nothing flags a long-dormant project's sudden release either. Accepted as a known
+  flaw of static checks (DS-50, won't do); the Phase 5 sandbox may catch it by running the code
+  with planted fake secrets.
+- **`urlib3`** gets `no_blocking_findings`: names under 8 characters only get low typosquat
+  confidence, and a measured attempt to raise classic typos of popular names would also have
+  flagged many honest projects (§4.4, `typosquat_check`, "Why short names stay low").
+
+Also noticed: GitHub's malware advisories without a `MAL-` ID (like ctx's) are labelled
+`vuln.known_vulnerability`, not `vuln.malicious_package`. The outcome is still `avoid` because
+GitHub rates them critical.
+
 **The results table.** `uv run pytest evals` runs one test per case and prints a table at the end
-(case, group, expected, got, evidence, pass or fail). It takes about 9 seconds and runs in CI with
-every other test.
+(case, group, expected, got, evidence, and PASS, FAIL or KNOWN MISS). It takes about 20 seconds and
+runs in CI with every other test.
 
 **What the set found.** The first run gave 13 of 14. The credential-stealer case came out
 `adopt_with_caution`: GuardDog found the code, and the diff showed its file was modified, but
@@ -4174,10 +4227,10 @@ release, while the code GuardDog matches in it is old). This led to rules versio
 whether the matched *code* is new rather than whether its *file* changed (§4.5). With it: 14 of
 14, all top-40 packages still `no_blocking_findings`, and pillow's false alarm gone.
 
-**Limits.** Five controls and three synthetic attacks are a small sample. The synthetic attacks
-use techniques GuardDog knows; a payload GuardDog has no rule for would only be caught if it adds
-a start-up hook, an install hook or a new command. The failure cases cover one broken upstream at
-a time.
+**Limits.** Eight controls and eight suspicious cases (synthetic and rebuilt incidents) are
+still a small sample. Most attacks in it use techniques GuardDog knows; the ctx case shows that a
+payload GuardDog has no rule for is only caught if it adds a start-up hook, an install hook or a
+new command, or once an advisory exists. The failure cases cover one broken upstream at a time.
 
 ### 6.2 How the MCP server is tested
 
