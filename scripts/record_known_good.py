@@ -4,7 +4,10 @@ Runs ``assess_package`` live against PyPI, GitHub and OSV for each control and s
 response, including the release files. Run it by hand when the controls should be refreshed;
 CI only ever replays the recordings.
 
-    DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog uv run python scripts/record_known_good.py
+    DEPSCOUT_GUARDDOG=tools/scanners/.venv/bin/guarddog \
+        uv run python scripts/record_known_good.py [NAME ...]
+
+Name controls to record only those; with none, every control is recorded again.
 
 GuardDog is required: static_scan only downloads the release's files when a scanner is set.
 Set GITHUB_TOKEN to avoid GitHub's unauthenticated rate limit (it is never stored).
@@ -35,6 +38,11 @@ CONTROLS = [
     ("pluggy", "1.7.0", "1.6.0", "MIT"),  # renamed its publishing workflow in this release
     ("iniconfig", "2.3.1", "2.3.0", "MIT"),
     ("idna", "3.20", "3.19", "BSD-3-Clause"),  # unicode tables match broad GuardDog rules
+    # Platform-specific (DS-46): compiled code, no pure-Python wheel, so the diff and the scan
+    # pick platform wheels. Small, unlike pillow (a 47 MB sdist).
+    ("markupsafe", "3.0.4", "3.0.3", "BSD-3-Clause"),
+    ("pyyaml", "6.0.3", "6.0.2", "MIT"),
+    ("msgpack", "1.2.4", "1.2.3", "Apache-2.0"),
 ]
 
 
@@ -71,10 +79,15 @@ async def record(name: str, version: str, compare_to: str, licence: str) -> None
     )
 
 
-async def main() -> None:
+async def main(names: list[str]) -> None:
+    """Record the named controls (all of them if none are named)."""
+    unknown = set(names) - {name for name, *_ in CONTROLS}
+    if unknown:
+        raise SystemExit(f"not a control: {', '.join(sorted(unknown))}")
     for control in CONTROLS:
-        await record(*control)
+        if not names or control[0] in names:
+            await record(*control)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(sys.argv[1:]))

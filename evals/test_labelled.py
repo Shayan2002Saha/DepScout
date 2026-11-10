@@ -10,7 +10,17 @@ from depscout_core.analysis.guarddog import GuardDogScanner
 pytestmark = [pytest.mark.anyio, pytest.mark.guarddog]
 
 
-@pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
+def _param(case: Case) -> object:
+    """A known miss runs as a strict expected failure: when it starts passing, the test fails,
+    so the fix is noticed and the case's ``known_miss`` removed."""
+    if case.known_miss is None:
+        return pytest.param(case, id=case.name)
+    return pytest.param(
+        case, id=case.name, marks=pytest.mark.xfail(strict=True, reason=case.known_miss)
+    )
+
+
+@pytest.mark.parametrize("case", [_param(case) for case in CASES])
 async def test_case(case: Case, real_guarddog: GuardDogScanner, tmp_path: Path) -> None:
     result = await run_case(case, real_guarddog, tmp_path)
     RESULTS.append(result)
