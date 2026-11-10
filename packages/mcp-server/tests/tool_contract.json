@@ -2716,7 +2716,7 @@
     "open_world_hint": true,
     "read_only_hint": true
    },
-   "description": "The full assessment of one release: runs every check and applies fixed rules (no AI) to give an outcome: avoid, needs_review (an essential check could not finish), adopt_with_caution, or no_blocking_findings (not a safety guarantee). The report lists the rules that matched, every finding with its evidence and how it was weighed, and each check's result. The report summarizes releases and advisories; for a release's files call list_versions, and for an advisory's full text call osv_lookup. Use this first. Slow: returns a job at once. Poll get_job_status with its job_id until the state is succeeded or failed, then call get_job_result.",
+   "description": "The full assessment of one release: runs every check and applies fixed rules (no AI) to give an outcome: avoid, needs_review (an essential check could not finish), adopt_with_caution, or no_blocking_findings (not a safety guarantee). The report lists the rules that matched, every finding with its evidence and how it was weighed, and each check's result. When you explain the outcome, cite the findings that decided it with their evidence: what was observed and its source link. The report summarizes releases and advisories; for a release's files call list_versions, and for an advisory's full text call osv_lookup. Use this first. Slow: returns a job at once. Poll get_job_status with its job_id until the state is succeeded or failed, then call get_job_result.",
    "input_schema": {
     "additionalProperties": false,
     "properties": {

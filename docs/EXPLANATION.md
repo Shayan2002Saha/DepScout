@@ -32,6 +32,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    13. [Rate limits (DS-42)](#513-rate-limits-ds-42)
    14. [Isolating the worker and the scanner (DS-43)](#514-isolating-the-worker-and-the-scanner-ds-43)
    15. [Caching release files (DS-44)](#515-caching-release-files-ds-44)
+   16. [Evidence links without the prompt (DS-45)](#516-evidence-links-without-the-prompt-ds-45)
 6. [Testing and labelled packages](#6-testing-and-labelled-packages)
    1. [The labelled set](#61-the-labelled-set)
    2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
@@ -4075,6 +4076,48 @@ reused, and the evidence wording; a tampered copy downloaded again; five jobs at
 download; least-recently-used removal that skips a file in use; a failed download leaving nothing;
 size settings, and the local temporary folder being removed; and in an assessment, the diff and
 the scan sharing a download (4 → 3) and a repeated assessment downloading nothing.
+
+### 5.16 Evidence links without the prompt (DS-45)
+
+*Built in DS-45* (`assess_package`'s description in `depscout_mcp/tools.py`, and the contract
+snapshot `tool_contract.json`).
+
+**What Phase 1 found.** In the Claude Desktop test (DS-25), answers given through the
+`assess-dependency` prompt cited each deciding finding with its source link. Without the prompt,
+Claude cited advisory IDs but no links, even though every finding's evidence in the report has
+one. Only the prompt asked for links; the tool's own description didn't, so a client or a person
+who doesn't pick the prompt never got that instruction.
+
+**The change.** One sentence added to `assess_package`'s description, after the sentence on what
+the report lists:
+
+> When you explain the outcome, cite the findings that decided it with their evidence: what was
+> observed and its source link.
+
+- **Only the deciding findings.** The report also holds links for things that decided nothing
+  (capability counts, the release files, the GitHub tags). Asking for every link would bury the
+  ones that matter.
+- **The prompt's own words.** "What was observed and its source link" matches the prompt, so both
+  paths ask for the same thing.
+- **In `assess_package`**, the description the model reads when it decides to assess, rather than
+  the server instructions, which not every client shows the model.
+
+**A deliberate contract change.** Tool descriptions are a public contract (they decide what a
+model does), so `packages/mcp-server/tests/tool_contract.json` keeps a snapshot of everything a
+client sees: every tool's description, hints, scope tags and input and output shapes, the prompt,
+and the shape of each job's result. `test_contract.py` asks the running server for all of it, as a
+client would, and fails on any difference. The edit made it fail, as it should; the snapshot was
+then regenerated on purpose (`DEPSCOUT_UPDATE_CONTRACT=1`), and its diff reviewed: one added
+sentence in one description, nothing else.
+
+**Checked with Claude Desktop, without the prompt,** connected to the Compose stack (after the
+server copies were rebuilt and Desktop restarted, since it reads descriptions when it connects).
+Asked "Should I adopt idna 3.10 from PyPI?", it answered adopt_with_caution and cited the one
+finding the decision rests on, GHSA-65pc-fj4g-8rjx, with its link,
+`https://osv.dev/vulnerability/GHSA-65pc-fj4g-8rjx`: one of the report's own links, not one it made
+up. Points that decided nothing (the matching Git tag, the low-confidence Unicode match in a data
+file) were mentioned without links, as the narrow wording intends. A release with several deciding
+findings gets a link for each.
 
 ## 6. Testing and labelled packages
 
