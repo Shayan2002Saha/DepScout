@@ -48,7 +48,7 @@ services:
         condition: service_healthy
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85
+    image: &keycloak-image quay.io/keycloak/keycloak:26.7.5@sha256:37dbaf6f0722c9ec246335f36e1ef8b2e6cb960f7c27e0d8c615121a3d475a85
     restart: unless-stopped
     # Development mode: built-in database on a volume, HTTP inside the network (the proxy does
     # HTTPS). The realm is imported on the first start only; later starts keep what's stored.
@@ -69,6 +69,7 @@ services:
     volumes:
       - keycloak-data:/opt/keycloak/data
       - ./keycloak/depscout-realm.json:/opt/keycloak/data/import/depscout-realm.json:ro
+      - ./keycloak/themes/depscout:/opt/keycloak/themes/depscout:ro
     healthcheck:
       # The image has no curl: ask the management port with bash's /dev/tcp.
       test:
@@ -81,6 +82,28 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+    networks: [edge]
+
+
+  # Applies the Keycloak settings the realm import can't hold, or that a realm imported before
+  # lacks (keycloak/configure.sh, DS-51): the account page's scopes, the login theme. Then, every
+  # 6 hours, deletes self-registered apps unused for DEPSCOUT_UNUSED_APP_DAYS days. Each run
+  # changes only what's missing, so repeating it is harmless.
+  keycloak-config:
+    image: *keycloak-image  # the same Keycloak, for its admin tool
+    restart: unless-stopped
+    entrypoint: ["bash", "-c", "while true; do bash /configure.sh; sleep 21600; done"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run uv run depscout-setup first}
+      KEYCLOAK_URL: http://keycloak:8080/auth
+      DEPSCOUT_UNUSED_APP_DAYS: ${DEPSCOUT_UNUSED_APP_DAYS:-7}
+    volumes:
+      - ./keycloak/configure.sh:/configure.sh:ro
+    tmpfs: [/tmp]
+    <<: *hardening
+    depends_on:
+      keycloak:
+        condition: service_healthy
     networks: [edge]
 
   redis:

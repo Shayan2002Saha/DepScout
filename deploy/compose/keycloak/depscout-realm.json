@@ -1,6 +1,7 @@
 {
   "realm": "depscout",
   "displayName": "DepScout",
+  "loginTheme": "depscout",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": false,

@@ -14,8 +14,13 @@ check, not part of CI. Running it uses up some of dev-outsider's rate limit for 
 
 import argparse
 import asyncio
+import base64
+import hashlib
+import html
 import json
 import os
+import re
+import secrets
 import subprocess
 import sys
 import time
@@ -235,6 +240,96 @@ async def check_rate_limits(env: dict[str, str]) -> Result:
     )
 
 
+async def check_account_page(env: dict[str, str]) -> Result:
+    """The account page's token must name the user and carry their account roles (DS-51)."""
+    realm_admin = f"{BASE}/auth/admin/realms/depscout"
+    async with httpx.AsyncClient(timeout=30) as http:
+        login = await http.post(
+            f"{BASE}/auth/realms/master/protocol/openid-connect/token",
+            data={
+                "client_id": "admin-cli",
+                "grant_type": "password",
+                "username": "admin",
+                "password": env["KEYCLOAK_ADMIN_PASSWORD"],
+            },
+        )
+        headers = {"authorization": f"Bearer {login.json()['access_token']}"}
+        client = (
+            await http.get(
+                f"{realm_admin}/clients", params={"clientId": "account-console"}, headers=headers
+            )
+        ).json()[0]["id"]
+        user = (
+            await http.get(
+                f"{realm_admin}/users",
+                params={"username": "dev-user", "exact": "true"},
+                headers=headers,
+            )
+        ).json()[0]["id"]
+        sample = (
+            await http.get(
+                f"{realm_admin}/clients/{client}/evaluate-scopes/generate-example-access-token",
+                params={"userId": user, "scope": "openid"},
+                headers=headers,
+            )
+        ).json()
+    roles = (sample.get("resource_access") or {}).get("account", {}).get("roles", [])
+    passed = "sub" in sample and "manage-account" in roles
+    return Result(
+        "The account page's token names the user",
+        passed,
+        f"user ID {'present' if 'sub' in sample else 'MISSING'}, account roles: "
+        f"{', '.join(roles) or 'NONE'} (else the page says 'Something went wrong')",
+    )
+
+
+async def check_consent_page(env: dict[str, str]) -> Result:
+    """The consent page links to the account page and to sign-out (DS-51)."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
+        page = await http.get(
+            f"{BASE}/auth/realms/depscout/protocol/openid-connect/auth",
+            params={
+                "client_id": "depscout-cli",  # a client that asks for consent, like MCP clients
+                "response_type": "code",
+                "redirect_uri": "http://127.0.0.1:9999/callback",
+                "scope": "openid registry:read",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        action = html.unescape(re.search(r'action="([^"]+)"', page.text).group(1))  # type: ignore[union-attr]
+        consent = await http.post(
+            action,
+            data={"username": "dev-user", "password": env["DEPSCOUT_DEV_USER_PASSWORD"]},
+        )
+        # Keycloak may pass through a "login-actions" step before the consent page.
+        while consent.status_code in (302, 303) and "/login-actions/" in consent.headers.get(
+            "location", ""
+        ):
+            consent = await http.get(consent.headers["location"])
+    if consent.status_code in (302, 303):
+        return Result(
+            "The consent page links to the account page and sign-out",
+            False,
+            f"no consent page: sent to {consent.headers.get('location', '?').split('?')[0]}",
+        )
+    links = {html.unescape(href) for href in re.findall(r'href="([^"]+)"', consent.text)}
+    passed = (
+        consent.status_code == 200
+        and "/auth/realms/depscout/account" in links
+        and "/auth/realms/depscout/protocol/openid-connect/logout" in links
+    )
+    return Result(
+        "The consent page links to the account page and sign-out",
+        passed,
+        "both links shown" if passed else f"HTTP {consent.status_code}, links: {sorted(links)}",
+    )
+
+
 def check_server_copies(since: str) -> Result:
     counts: dict[str, int] = {}
     for line in compose("logs", "--since", since, "mcp-server").splitlines():
@@ -283,6 +378,8 @@ async def run(ca: Path) -> list[Result]:
         lambda: check_no_login(env),
         lambda: check_assessment_and_ownership(env),
         lambda: check_rate_limits(env),
+        lambda: check_account_page(env),
+        lambda: check_consent_page(env),
     ]
     for step in steps:
         try:
