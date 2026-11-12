@@ -294,8 +294,9 @@ ends your browser session only: MCP clients such as Claude Desktop and the Inspe
 *offline* logins, which keep working for up to 8 hours without use (24 hours at most). To disconnect
 an app, use **Remove access** on the account page; it stops working once its current access token
 expires (5 minutes at most). "Not in use" there only means the app has no browser session, not that
-it is disconnected. The consent page links to the account page, so you can check who you are
-signed in as before allowing an app. Apps register themselves with Keycloak, sometimes more than
+it is disconnected. Logging in through an MCP client doesn't keep your browser signed in, so the
+account page asks for your password; when a client's login doesn't ask for one, the browser was
+already signed in, and the consent page's link shows as whom. Apps register themselves with Keycloak, sometimes more than
 once; registrations unused for 7 days (`DEPSCOUT_UNUSED_APP_DAYS`) are deleted automatically. See
 [EXPLANATION §5.17](docs/EXPLANATION.md#517-signing-out-connected-apps-and-the-account-page-ds-51).
 

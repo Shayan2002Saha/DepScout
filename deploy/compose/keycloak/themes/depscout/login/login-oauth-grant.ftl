@@ -48,8 +48,10 @@
                 </h3>
             </#if>
 
-            <#-- DepScout (DS-51): who is about to give this access? The page isn't told the
-                 signed-in user, so link to the account page, which shows it, and to sign-out. -->
+            <#-- DepScout (DS-51, DS-52): who is about to give this access? The page isn't told the
+                 signed-in user, so link to the account page, which shows it, and to sign-out.
+                 The link only helps when the browser was already signed in (a login without a
+                 password): an MCP client's own login leaves no browser session behind. -->
             <#assign realmUrl = url.loginUrl?keep_before("/login-actions")>
             <p id="depscout-check-user" class="${properties.kcMarginTopClass!}">
                 ${msg("depscoutCheckUser")}

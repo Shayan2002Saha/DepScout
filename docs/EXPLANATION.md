@@ -4147,10 +4147,33 @@ own lifetime (the realm's settings):
 | --- | --- | --- |
 | **Access token**: sent with every call to DepScout | the app (`mcp-remote`'s `.mcp-auth` folder for Claude Desktop) | 5 minutes |
 | **Offline refresh token**: gets new access tokens without asking | the app | 8 hours without use, 24 hours at most |
-| **Browser session**: why Keycloak doesn't ask for the password again | a cookie in the browser | 8 hours without use, 24 hours at most |
+| **Browser session**: why Keycloak doesn't ask for the password again, for logins without offline access | a cookie in the browser | 8 hours without use, 24 hours at most |
 
 MCP clients (`mcp-remote`, which registers as "MCP CLI Proxy"; the Inspector; Claude Code) ask for
-*offline* access, so their refresh token belongs to the app, not to the browser session.
+*offline* access, so their refresh token belongs to the app, not to the browser session. And, as it
+turned out (DS-52, below), **their logins leave no browser session behind at all.**
+
+#### MCP-client logins leave no browser session (DS-52)
+
+Right after logging in to the Inspector, opening the account page in the same browser asked for the
+password again. The event log showed the Inspector's login only as an offline session, and a
+headless test (measured on Keycloak 26.7.5) showed why:
+
+| Login | Browser cookies at the consent page | After the app exchanges its code for tokens |
+| --- | --- | --- |
+| without `offline_access` | only the login-in-progress ones | **a browser session**: the account page opens straight away |
+| with `offline_access` (every MCP client) | only the login-in-progress ones | **no browser session left**: the account page asks for the password |
+
+Keycloak creates the browser session only when the whole login finishes (after consent), and when
+the app asks for offline access, it keeps only the offline login and drops that browser session as
+soon as the app gets its tokens. In plain terms: **logging in through an MCP client never leaves
+your browser signed in to DepScout.**
+
+That's good for security: an app's login leaves nothing behind for the next person at that browser
+to be signed in through. It also means **a silent login (no password asked) only happens when the
+browser was signed in some other way**: through the account page, or later the web app. That is how
+the Inspector became dev-user earlier (below): dev-user had signed in to the account page in that
+browser.
 
 #### What we saw
 
@@ -4175,19 +4198,25 @@ MCP clients (`mcp-remote`, which registers as "MCP CLI Proxy"; the Inspector; Cl
 
 #### Signing out and disconnecting apps
 
-Decided on 2026-11-10 (the web-app part is recorded on DS-3, for Phase 3):
+Decided on 2026-11-10 and 2026-11-12 (the web-app part is recorded on DS-3, for Phase 3):
 
-- **Now, without the web app: Keycloak's account page,** `https://<host>/auth/realms/depscout/account`.
+- **Keycloak's account page, now and with the web app,** `https://<host>/auth/realms/depscout/account`.
   A person signs in there and sees their *Applications* (Claude Desktop shows as "MCP CLI Proxy"),
   with **Remove access** for each, and *Device activity*, with **Sign out** for one session or all;
-  they can also change their password. Only the signed-in person can disconnect their own apps.
-- **Later, in the web app:**
-  - **Sign out** ends the web app's own login, and the Keycloak browser session too, so the next
-    person on a shared browser can't sign in silently as the previous one. It doesn't disconnect
-    other apps: they hold their own offline tokens.
-  - **A "Connected apps" page**, for a signed-in user, lists the other apps with **Disconnect**. It
-    works with the user's own login through Keycloak's account API, never an admin account, so it
-    can only affect that user's apps. The web app itself is shown as "this app".
+  they can also change their password. Only the signed-in person can disconnect their own apps. The
+  web app gets no page of its own for this: it links to the account page.
+- **The browser session ends only through the account page** (its **Sign out**).
+- **In the web app (Phase 3):**
+  - **Sign in always asks for the password** (`prompt=login`), even when the browser is already
+    signed in, so nobody enters the web app silently as the previous user of a shared browser. A
+    "Continue as …?" page was considered instead and not chosen.
+  - **Sign out ends only the web app's own login,** not the browser session and not other apps. The
+    signed-out screen says so: "You're still signed in to DepScout in this browser. To sign out
+    completely, use your account page", with the link.
+  - **No user activity for DepScout admins:** each person sees and manages only their own apps.
+  - **The agent:** whether a long agent run should survive the user's sign-out (token exchange tied
+    to the session, or the agent's own offline login, which would then appear on the account page)
+    is part of the Phase 3 agent-token spike.
 - **Testing several users on one machine:** log out of Keycloak in the browser before signing in as
   someone else, or use a separate browser profile per user; `mcp-remote` and the Inspector open the
   default browser.
@@ -4222,11 +4251,13 @@ the token lacked them.
   signed-in user (every value the template receives was listed: none names the user), and the
   browser session is a cookie the page's scripts can't read, holding an ID, not a name. Showing
   "Signed in as …" would need a Keycloak extension in Java, which was decided against. So DepScout's
-  login theme (Keycloak's own, with only the consent page changed) adds: *"Make sure you are signed
-  in as the right person before you allow this."*, then **See your DepScout account** (opens in a new
-  tab, showing who you are and your connected apps) and **Not you? Sign out**. After signing out, the
-  app's login in that tab is cancelled; starting it again from the app asks for a username and
-  password.
+  login theme (Keycloak's own, with only the consent page changed) adds: *"Didn't type your password
+  just now? Then this browser was already signed in to DepScout."*, then **See who on your account
+  page** (opens in a new tab) and **Not you? Sign out**. After signing out, the app's login in that
+  tab is cancelled; starting it again from the app asks for a username and password. The line was
+  first worded "Make sure you are signed in as the right person before you allow this"; DS-52
+  reworded it, because the link only helps when the browser was already signed in: after a fresh
+  login there is no browser session yet (above), so the account page just asks for a password.
 - **Unused app registrations are cleaned up.** An MCP client registers itself with Keycloak whenever
   it has no saved registration (its saved login state was cleared, a new browser profile, sometimes
   a restart), so one person can end up with several "MCP Inspector" entries: 8 Inspector and 2
@@ -4312,7 +4343,10 @@ a crash of the whole run.
 | the scanner has only loopback, no DNS, no internet, no secrets; the worker has no GuardDog | isolation (§5.14) |
 
 It is a manual check, not part of CI: it needs the running stack and the internet, while CI stays
-offline. Running it uses up dev-outsider's quick-tool allowance for the current minute.
+offline. Running it uses up dev-outsider's quick-tool allowance for the current minute. The
+rate-limit check allows for a flood that crosses a minute boundary, which can get up to twice the
+limit through (fixed windows, §5.13); a run that happened to cross one failed before DS-52 fixed
+the check.
 
 **Real clients.** The MCP Inspector and Claude Desktop (through `mcp-remote`) were used throughout,
 for the gate, assessments with evidence links (§5.16), and signing out and removing access (§5.17).

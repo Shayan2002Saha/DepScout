@@ -223,7 +223,9 @@ async def check_rate_limits(env: dict[str, str]) -> Result:
     flooder, other = await token(env, "dev-outsider"), await token(env, "dev-admin")
     allowed, refusal = 0, ""
     async with Client(MCP_URL, auth=flooder) as client:
-        for _ in range(limit + 5):
+        # Fixed one-minute windows: a flood that crosses a minute boundary can get up to twice the
+        # limit through (EXPLANATION §5.13), so allow for that before expecting a refusal.
+        for _ in range(2 * limit + 5):
             try:
                 await client.call_tool("typosquat_check", {"name": "reqeusts"})
                 allowed += 1
@@ -231,7 +233,7 @@ async def check_rate_limits(env: dict[str, str]) -> Result:
                 refusal = str(error)
                 break
     other_ok, _ = await call(other, "typosquat_check", {"name": "reqeusts"})
-    passed = 0 < allowed <= limit and "rate limit reached" in refusal and other_ok
+    passed = 0 < allowed <= 2 * limit and "rate limit reached" in refusal and other_ok
     return Result(
         "One user flooding is limited, another is not",
         passed,
@@ -318,15 +320,19 @@ async def check_consent_page(env: dict[str, str]) -> Result:
             f"no consent page: sent to {consent.headers.get('location', '?').split('?')[0]}",
         )
     links = {html.unescape(href) for href in re.findall(r'href="([^"]+)"', consent.text)}
+    text = html.unescape(re.sub(r"<[^>]+>", " ", consent.text))
     passed = (
         consent.status_code == 200
+        and "Didn't type your password just now?" in text  # an apostrophe Keycloak renders right
         and "/auth/realms/depscout/account" in links
         and "/auth/realms/depscout/protocol/openid-connect/logout" in links
     )
     return Result(
         "The consent page links to the account page and sign-out",
         passed,
-        "both links shown" if passed else f"HTTP {consent.status_code}, links: {sorted(links)}",
+        "the check-who line and both links shown"
+        if passed
+        else f"HTTP {consent.status_code}, links: {sorted(links)}",
     )
 
 
