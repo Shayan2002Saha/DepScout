@@ -46,7 +46,7 @@ SCOPES = (
 )
 
 # The scopes advertised to clients, which ask for all of them at login: only those of tools that
-# exist. analysis:sandbox joins when the sandbox tool does (Phase 5); offering it before then
+# exist. analysis:sandbox joins when the sandbox tool does (Phase 6); offering it before then
 # would only put a permission that opens nothing on the consent screen.
 ADVERTISED_SCOPES = tuple(scope for scope in SCOPES if scope != "analysis:sandbox")
 

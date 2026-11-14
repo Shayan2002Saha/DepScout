@@ -236,7 +236,7 @@
     },
     {
       "name": "analysis:sandbox",
-      "description": "Sandboxed installs (Phase 5)",
+      "description": "Sandboxed installs (Phase 6)",
       "protocol": "openid-connect",
       "attributes": {
         "include.in.token.scope": "true",

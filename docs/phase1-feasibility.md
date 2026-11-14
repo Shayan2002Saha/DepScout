@@ -122,7 +122,7 @@ diff, the static scan and the missing Git tag alone.
 **Missed, or not yet tested:**
 - **Malicious code GuardDog has no rule for**, in ordinary module code, adding no start-up hook,
   install hook or command, would not be flagged. The provenance signal alone only gives caution.
-  The sandbox (Phase 5) is the planned answer to code that only shows its behaviour when run.
+  The sandbox (Phase 5 then; Phase 6 since the roadmap was renumbered on 2026-11-14) is the planned answer to code that only shows its behaviour when run.
 - **`urlib3`**, a realistic typo of `urllib3`, gets only low confidence, because short names are
   treated as likely coincidences (under 8 characters). A deliberate trade-off, not covered by the
   labelled set.

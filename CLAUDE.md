@@ -26,24 +26,39 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 2 (epic DS-2): remote MCP. The same tools as a remote, multi-user server: Streamable HTTP,
-Keycloak OAuth with enforced scopes, jobs on Redis with separate workers, rate limits and isolated
-workers. Gate: an OAuth client sees only the tools its scopes allow. Phase 1's results and the
-decision to proceed are in docs/phase1-feasibility.md.
+Phase 3 (epic DS-3): agent and app. A LangGraph assessment pipeline driving DepScout's MCP tools
+as the signed-in user, a FastAPI backend-for-frontend, a simple React app, and Postgres as the
+source of truth for runs. Gate: a killed worker resumes its run with no duplicate tool calls.
+Phase 2's results are in docs/phase2-report.md.
 
+- The outcome floor: `assess_package`'s rules set the minimum outcome; the LLM may only escalate;
+  the output guard rejects a report below the floor (ADR-0005).
+- LLM: a local Ollama model for development (no API key); CI always uses a fake model, no network.
+  Other providers only through `ModelProvider`; never LiteLLM.
+- The agent calls the MCP server over HTTP with a token for the user, never under a service
+  account's own identity (design from the DS-53 spike).
+- Web app: backend-for-frontend, so tokens never reach the browser; sign-in always asks for the
+  password (`prompt=login`); sign-out ends only the web app's login; connected apps and full
+  sign-out stay on Keycloak's account page; DepScout admins never see users' activity.
+- Assessment runs: arq pipeline queue (JSON only), separate agent workers, a Postgres row update for
+  every state change, LangGraph's Postgres checkpointer (`thread_id = job_id`), idempotent tool
+  steps keyed by `(job_id, step, tool, args_hash)`.
+- Not yet: decision-model guards, Langfuse, per-user API keys (Phase 4); a refined UI (Phase 5);
+  MinIO, the sandbox and `resolve_tree` (Phase 6).
+- Backlog: DS-53..DS-67 in five slices (decisions and foundations; data and API; the agent; web
+  app; validation).
+
+Still true from Phase 2:
 - PyPI only. npm is out of the project entirely.
 - One MCP server process; tools are never split into separate servers. Scale with replicas.
 - Local stdio mode stays: single user, no OAuth (per the MCP spec), in-memory `JobRunner`.
 - Remote mode: every tool requires its scope; `tools/list` is filtered by scope; a job is
   readable only by its owner or a team admin.
-- Slow tools run as jobs: arq (JSON only, ADR-0003) behind our `JobRunner`, separate `depscout-worker` processes
-  (also in the local dev stack). Jobs are submitted as data (`submit(task, request)`), not as
-  Python functions. Tool-job records live in Redis only; Postgres arrives with the app in Phase 3.
+- Slow tools run as jobs: arq (JSON only, ADR-0003) behind our `JobRunner`, on separate
+  `depscout-worker` processes; GuardDog only in the no-network scanner (ADR-0004). Jobs are
+  submitted as data (`submit(task, request)`), not as Python functions. Tool-job records live in
+  Redis only.
 - Job-ID polling stays the main path; native MCP tasks only once a target client advertises them.
-- Not yet: Postgres, web app, LLM agent, sandbox. `resolve_tree` comes with the sandbox (Phase 5);
-  `check_advisories`, `repo_activity` and `maintainer_changes` were dropped.
-- Backlog: DS-33..DS-47 in five slices (decisions and dev stack; login and permissions; jobs on
-  Redis; limits and isolation; carry-overs and validation).
 
 ## Assessment rules
 - Every check returns a status: `completed | failed | skipped | inconclusive`, with a reason.

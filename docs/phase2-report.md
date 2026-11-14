@@ -78,7 +78,7 @@ so a fix would be noticed at once:
 - **ctx 0.2.2 on day one** (`no_blocking_findings`, should be `avoid`): the takeover's code was
   ordinary Python, reading environment variables and sending them out, which no GuardDog rule
   matches. Caught as soon as an advisory exists. Accepted as a known flaw of static checks (DS-50,
-  won't do); the Phase 5 sandbox may catch it.
+  won't do); the Phase 6 sandbox may catch it.
 - **`urlib3`** (`no_blocking_findings`, should be `adopt_with_caution`): short names get low
   typosquat confidence. A rule raising classic typos of popular names was tried and dropped: on all
   936,536 PyPI names, about half of the 54 names it raised were honest projects.

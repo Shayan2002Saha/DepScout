@@ -2010,7 +2010,7 @@ By the end of Phase 2, `docker compose up` (DS-34) starts the whole remote setup
 
 Passwords and addresses come from a `.env` file (an example committed, the real one ignored by git).
 For development Keycloak can use its built-in database; in production it gets its own Postgres
-(Phase 5 or 6). Local stdio mode is not part of Compose: Claude Desktop still starts `depscout-mcp`
+(Phase 6 or 6). Local stdio mode is not part of Compose: Claude Desktop still starts `depscout-mcp`
 directly, with no containers.
 
 **One image, two roles.** A container image is a packaged filesystem (Python, the DepScout code, its
@@ -2053,11 +2053,11 @@ client's next request to another server copy, that copy doesn't know the session
 sessions (the proxy routes a session ID to the same copy), or FastMCP's stateless HTTP mode (no
 server-side session state; the 2026-07-28 protocol is sessionless anyway). Jobs are already safe
 across copies because they live in Redis; only the session needs this care. To settle in DS-33 and
-DS-34. In Kubernetes (Phase 5) the cluster's ingress controller does the proxy's job.
+DS-34. In Kubernetes (Phase 6) the cluster's ingress controller does the proxy's job.
 
 #### Building images in CI
 
-Publishing images is Phase 6 ("Ship it"), with base images pinned by digest. In Phase 2, Compose
+Publishing images is Phase 7 ("Ship it"), with base images pinned by digest. In Phase 2, Compose
 builds the images locally and nothing is published. A useful middle step: a CI job that only builds
 the image, to catch a broken Dockerfile early, run only when the Dockerfile or dependency files
 change, to stay within the Actions-minutes budget.
@@ -2534,7 +2534,7 @@ What it must get right:
    and Keycloak's realm import fills placeholders such as `${DEPSCOUT_AGENT_CLIENT_SECRET}` from the
    environment, so the shipped realm file holds no secrets (exact syntax to confirm against the
    pinned Keycloak version).
-5. **Know the limit:** a `.env` file suits one machine; at scale (Kubernetes, Phase 5) secrets move to
+5. **Know the limit:** a `.env` file suits one machine; at scale (Kubernetes, Phase 6) secrets move to
    a secret store (Kubernetes Secrets, Vault, a cloud secret manager), with the same variable names.
 
 It's a small Python command rather than shell: Python's `secrets` module, reliable `.env` handling,
@@ -2849,7 +2849,7 @@ project files, the scanners' environment, `deploy/compose/` or the workflow itse
 The images it builds are thrown away: each run gets a fresh virtual machine, which is deleted when
 the job ends. That's intended; the job only proves the images and the stack's files still work.
 Locally, `docker compose up --build` builds into your own Docker (`docker image ls` lists
-`depscout-server:dev`), where they stay. Publishing is Phase 6, most likely to GitHub's container
+`depscout-server:dev`), where they stay. Publishing is Phase 7, most likely to GitHub's container
 registry (`ghcr.io`). One thing to plan for then: on GitHub Free, a private repository's packages get
 about 500 MB of storage, and the worker image alone is 504 MB, so it will take a public repository,
 a slimmer worker image, or another registry.
@@ -3033,7 +3033,7 @@ Clients read the offered scopes from two lists:
 
 - **DepScout's metadata** (`scopes_supported`, set in `auth.py`). It offers five scopes, not six:
   `analysis:sandbox` stays defined in the realm, but isn't offered until the sandbox tool exists
-  (Phase 5), so the consent screen shows only permissions that open something.
+  (Phase 6), so the consent screen shows only permissions that open something.
 - **Keycloak's own metadata**, which offers `offline_access`. MCP clients ask for it to get a
   long-lasting refresh token.
 
@@ -3226,7 +3226,7 @@ Compose names over the private network, as the server already fetches Keycloak's
 What a client needs is always the root of the authority that signed the certificate, never the
 server's own certificate, and only when that authority isn't already trusted. HTTPS at the edge and
 plain HTTP inside the private network is the usual design; encrypting the internal traffic too (for
-example with a Kubernetes service mesh) is a Phase 5 decision.
+example with a Kubernetes service mesh) is a Phase 6 decision.
 
 **`localhost` is the stack's name, not just where it listens.** The proxy already listens on every
 address of the machine (`http://192.168.29.11/mcp` answers with a redirect), but `localhost` appears
@@ -3618,7 +3618,7 @@ starts a Redis that speaks only TLS. Then: connecting as `localhost` works; conn
 connection with arq's default setting is accepted, which shows the test detects the difference. If
 the setting were ever lost (say, by a library upgrade), the second test would fail. In the Compose
 stack Redis is on the same private network, so the connection is plain; TLS matters when Redis runs
-on another host (a managed cloud Redis, or Kubernetes in Phase 5), and `DEPSCOUT_REDIS_CA` names the
+on another host (a managed cloud Redis, or Kubernetes in Phase 6), and `DEPSCOUT_REDIS_CA` names the
 authority if it isn't a public one.
 
 #### GuardDog on the worker
@@ -3870,9 +3870,9 @@ which is fine for this purpose.
 
 #### Not yet
 
-- **Team quotas and sandbox capacity** (`team:{id}:sandbox`) come with the sandbox (Phase 5).
+- **Team quotas and sandbox capacity** (`team:{id}:sandbox`) come with the sandbox (Phase 6).
 - **A limit on Keycloak's client-registration endpoint** (§5.7) belongs with the public deployment
-  (Phase 6); it is noted on DS-6. The 100-client cap and the localhost-only callback rule hold until
+  (Phase 7); it is noted on DS-6. The 100-client cap and the localhost-only callback rule hold until
   then.
 
 After updating DepScout, restart Redis: the access rules gained `SADD`, `SREM` and `SMEMBERS`, and
@@ -3986,14 +3986,14 @@ What stays open, on purpose:
   other checks (provenance, the release diff, OSV, typosquatting) don't pass through the scanner,
   so one compromised check can't clear a package on its own.
 - **Tampering with other scans in the shared folder.** The scanner has to read every scan, so it
-  can reach all of them. Splitting the folder per scan would need a container per scan: Phase 5's
+  can reach all of them. Splitting the folder per scan would need a container per scan: Phase 6's
   sandbox territory.
 - **The worker still has the internet, Redis and its tokens.** An outbound filter (only PyPI, OSV
   and GitHub) is a sensible later layer; it doesn't change what the scanner can reach.
 - **Unpacking runs in the worker.** Our extraction code reads hostile archives with the network and
   secrets present; it is our own, short and tested against path tricks and bombs, and runs as an
   unprivileged user in a read-only container.
-- **Phase 5** builds on the same pattern for `sandbox_install`: a container with no network (or a
+- **Phase 6** builds on the same pattern for `sandbox_install`: a container with no network (or a
   logging proxy), fed through a shared folder, with honeytokens.
 
 **Tests (DS-43):** `packages/core/tests/test_handoff.py`, with a scanner served in-process: a
@@ -4445,7 +4445,7 @@ unnoticed. There are two, both accepted for now:
 - **ctx 0.2.2 on day one** gets `no_blocking_findings`. Its code is ordinary Python (read
   environment variables, make a web request), which many honest packages also do, so no GuardDog
   rule matches; nothing flags a long-dormant project's sudden release either. Accepted as a known
-  flaw of static checks (DS-50, won't do); the Phase 5 sandbox may catch it by running the code
+  flaw of static checks (DS-50, won't do); the Phase 6 sandbox may catch it by running the code
   with planted fake secrets.
 - **`urlib3`** gets `no_blocking_findings`: names under 8 characters only get low typosquat
   confidence, and a measured attempt to raise classic typos of popular names would also have
