@@ -56,5 +56,5 @@ Options considered:
 - The scanner can be scaled on its own (several scanners on one folder never take the same scan).
 - Still open: a compromised scanner could tamper with other scans waiting in the shared folder or
   return a false "clean" report; the worker itself keeps the internet, Redis and its tokens (an
-  outbound filter, option C, can be added later as an extra layer). Phase 5's sandbox builds on the
+  outbound filter, option C, can be added later as an extra layer). Phase 6's sandbox builds on the
   same pattern: a container with no network, fed through a shared folder.

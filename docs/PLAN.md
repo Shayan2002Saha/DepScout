@@ -149,7 +149,7 @@ The MCP servers sit at the centre: external clients and our own agent workers re
 
 ```mermaid
 flowchart TB
-    web["<b>Web app</b><br/>React SPA, OIDC login"]
+    web["<b>Web app</b><br/>React app; login through the App API"]
     ext["<b>External MCP clients</b><br/>Claude Desktop, Cursor, CI"]
     kc["<b>Keycloak</b><br/>OAuth 2.1, roles, scopes"]
     api["<b>App API</b><br/>FastAPI: jobs, RBAC, keys"]
@@ -272,7 +272,7 @@ One MCP server process exposes every tool, each with its own scope; tools are gr
 | registry | `get_package_metadata` | `registry:read` | No | Name, maintainers, release history, downloads |
 | registry | `list_versions` | `registry:read` | No | With publish timestamps and uploader where available |
 | registry | `check_provenance` | `registry:read` | No | Matches release to source tag, CI run, attestations |
-| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; Phase 5, with the sandbox |
+| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; Phase 6, with the sandbox |
 | registry | `diff_versions` | `analysis:static` | Yes | Downloads two artifacts, diffs files and install hooks |
 | vuln | `osv_lookup` | `vuln:read` | No | OSV.dev advisories for a package and version |
 | analysis | `typosquat_check` | `registry:read` | No | Edit distance against popular package names (local list, no download) |
@@ -334,6 +334,8 @@ SECRETS_MASTER_KEY=<from secret store>
 
 The resolved configuration is snapshotted onto the job at creation, so every report records exactly which model produced it.
 
+**Phase 3 scope (decided 2026-11-14):** development and testing use a local Ollama model only, and CI uses a fake model. Only step 1 (instance defaults) is built in Phase 3; team and user overrides, and per-user API keys, come in Phase 4. Other providers stay possible through `ModelProvider` but are not tested live until then.
+
 ### Model capability profiles
 
 Small models call tools less reliably than frontier APIs, so each configured model carries a profile: context window, native tool-calling support, parallel tool calls, and a max-steps budget.
@@ -342,6 +344,8 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 - Every tool call is validated against the tool's JSON Schema before execution. On failure, the validation error goes back to the model for one repair attempt, then the job fails cleanly.
 
 ### API key handling
+
+*Phase 4 (per-user keys moved there at the Phase 3 kickoff).*
 
 - Envelope encryption: a master key encrypts a per-record data key, which encrypts the user's API key.
 - The UI shows only the last four characters; keys are never returned by the API.
@@ -405,6 +409,13 @@ The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization
 - **stdio mode:** no OAuth, per the spec. Either a personal access token in an environment variable (talking to a hosted backend) or a local single-user mode.
 - **Service accounts** for the agent worker use client credentials with only the scopes they need.
 
+### Web app login (Phase 3, decided 2026-11-14)
+
+- **Backend-for-frontend:** the App API does the OIDC login (authorization code + PKCE) and keeps the tokens on the server; the browser gets only an `HttpOnly` session cookie, so no token is ever readable by page scripts.
+- **Sign-in always asks for the password** (`prompt=login`), even when the browser is already signed in to Keycloak.
+- **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity.
+- **The agent calls the MCP server with a token for the user** (token exchange or its own login: decided by the Phase 3 token spike, DS-53).
+
 ### App-side RBAC
 
 FastAPI dependencies check role claims per route (`require_role("admin")`) and ownership per resource (`job.owner_id == token.sub` or team admin). The same role-to-scope mapping configured in Keycloak drives both layers.
@@ -416,7 +427,7 @@ FastAPI dependencies check role claims per route (`require_role("admin")`) and o
 - Fixed windows can let through up to twice a limit across a window boundary; enough to stop one user flooding the others. Every call counts, refused ones included.
 - Admission control: at most N unfinished jobs per user (default 5), from a per-user set of job IDs that drops finished ones as it is read.
 - If Redis is unreachable, calls are let through and logged: the quick tools keep working during an outage. No limits without a login (stdio, `DEPSCOUT_AUTH=off`).
-- Later: team quotas and `team:{id}:sandbox` capacity for `sandbox_install` (Phase 5), a limit on the client-registration endpoint (Phase 6).
+- Later: team quotas and `team:{id}:sandbox` capacity for `sandbox_install` (Phase 6), a limit on the client-registration endpoint (Phase 7).
 - Rejections return a tool error naming the limit and `retry_after`, which well-behaved MCP clients and our agent both respect.
 
 ## Queues, jobs and failure handling
@@ -425,7 +436,7 @@ Redis is the transport. For assessment runs (Phase 3), Postgres is the source of
 
 | Queue | Technology | Carries | Consumers |
 | --- | --- | --- | --- |
-| Pipeline queue | arq or Taskiq on Redis | Assessment runs (one per user query) | Agent workers, split by provider class |
+| Pipeline queue | arq on Redis, JSON only (as ADR-0003), its own queue | Assessment runs (one per user query) | Separate agent workers, split by provider class later |
 | Tool task queue | arq on Redis, JSON only, behind our `JobRunner` (ADR-0003) | Long-running tool executions | Separate `depscout-worker` processes, split by tool class later if needed |
 
 ### Job lifecycle
@@ -502,14 +513,14 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Decision model | SemIf, Laya or Jevlike (open), Jev API optional | Typed choices and scores for guards and evals | `DecisionModel` |
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
 | Identity | Keycloak | Roles, scopes, OAuth 2.1, OIDC for the UI | Config only |
-| Pipeline queue | arq or Taskiq on Redis | Lightweight async workers | `JobRunner` |
+| Pipeline queue | arq on Redis, JSON only (decided 2026-11-14) | Same library as the tool queue; lightweight async workers | `JobRunner` |
 | Rate limiting | Own fixed-window counter in Redis (DS-42) | Small, no Lua, shared by every server copy | Middleware |
 | Storage | Postgres 16+, Redis 7+, MinIO (S3 API) | Source of truth, transport, artifacts | Repositories |
 | Scanners | GuardDog (separate locked environment), OSV.dev API | Malicious-package heuristics and advisories; Semgrep deferred (GuardDog 3.x no longer needs it) | `core` tools |
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |
 | Local LLM runtime | Ollama (dev), vLLM (scale) | Easy local start, high-throughput serving later | Provider config |
 | Tracing and evals | Langfuse (self-hosted), OpenTelemetry, Prometheus, Grafana | Traces, datasets, scores, metrics | `observability` |
-| Frontend | React with Vite, TanStack Query, shadcn/ui, OIDC client | Simple SPA, no server rendering needed | `web` app |
+| Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Kept simple in Phase 3, refined in Phase 5 (UI) | `web` app |
 | Tooling | uv, Ruff, mypy, pytest, k6, pre-commit | Fast, strict, reproducible | CI |
 | Deployment | Docker Compose (dev), Helm + KEDA (scale) | Same images everywhere; autoscale on queue depth | `deploy/` |
 
@@ -635,7 +646,7 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 
 ## Roadmap and milestones
 
-Six phases, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project.
+Seven phases, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project.
 
 **Build the MCP server first; every phase ends on a testable gate.**
 
@@ -643,28 +654,30 @@ Six phases, each ending on a gate that can be demonstrated, not just a feature l
 flowchart LR
     p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
-    p3["<b>3. Agent and app</b><br/>LangGraph pipeline, BYO LLM<br/>FastAPI, job queue, React UI<br/>Postgres checkpointing<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
-    p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>CI gate on false negatives<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
-    p5["<b>5. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
-    p6["<b>6. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, evals reproduce</i>"]
+    p3["<b>3. Agent and app</b><br/>LangGraph pipeline, local LLM<br/>FastAPI backend-for-frontend<br/>Simple React app, Postgres<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
+    p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>Langfuse, per-user API keys<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
+    p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions, eval results<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
+    p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
+    p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, evals reproduce</i>"]
 
-    p1 --> p2 --> p3 --> p4 --> p5 --> p6
+    p1 --> p2 --> p3 --> p4 --> p5 --> p6 --> p7
 ```
 
-*Roadmap · 6 phases, each with a gate (◆)*
+*Roadmap · 7 phases, each with a gate (◆). The UI phase was added on 2026-11-14, after Phase 4; the later phases were renumbered (Scale and harden 5 → 6, Ship it 6 → 7).*
 
 | Phase | Scope | Gate |
 | --- | --- | --- |
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
-| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 5) | OAuth client sees only the tools its scopes allow |
-| 3. Agent and app | LangGraph pipeline, BYO LLM; FastAPI, job queue, React UI; Postgres checkpointing | Killed worker resumes job with no duplicate tool runs |
-| 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives | litellm 1.82.8 flagged using day-one data only |
-| 5. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
-| 6. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, evals reproduce |
+| 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 6) | OAuth client sees only the tools its scopes allow |
+| 3. Agent and app | LangGraph pipeline with a local Ollama model (BYO-LLM interface); FastAPI as a backend-for-frontend; arq pipeline queue with agent workers; Postgres checkpointing; a simple React app | Killed worker resumes job with no duplicate tool runs |
+| 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives; Langfuse; per-user API keys | litellm 1.82.8 flagged using day-one data only |
+| 5. UI | Refine the web app: usability, guard decisions and eval results, accessibility | Set when the phase starts |
+| 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
+| 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, evals reproduce |
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
-Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI package and explain its findings with evidence? It covers only what that question needs: metadata, versions, provenance, OSV, a typosquat heuristic, `diff_versions`, `static_scan`, and a deterministic `assess_package` that combines them with fixed outcome rules and no LLM. A small labelled set (synthetic suspicious packages, known-good controls and a litellm 1.82.8 metadata replay) tests the outcomes, not just the code. If the signals prove too weak or noisy, the plan is revisited before any infrastructure is built. `resolve_tree`, `repo_activity`, `maintainer_changes` and `check_advisories` were deferred; in Phase 2 planning, `resolve_tree` moved to Phase 5 and the other three were dropped. Slow tools use a minimal in-memory `JobRunner` with `get_job_status` / `get_job_result` polling as the main path, since client support for MCP tasks varies; Phase 2 swaps that backend for Redis without changing tool code. The sandbox waits for Phase 5 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
+Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI package and explain its findings with evidence? It covers only what that question needs: metadata, versions, provenance, OSV, a typosquat heuristic, `diff_versions`, `static_scan`, and a deterministic `assess_package` that combines them with fixed outcome rules and no LLM. A small labelled set (synthetic suspicious packages, known-good controls and a litellm 1.82.8 metadata replay) tests the outcomes, not just the code. If the signals prove too weak or noisy, the plan is revisited before any infrastructure is built. `resolve_tree`, `repo_activity`, `maintainer_changes` and `check_advisories` were deferred; in Phase 2 planning, `resolve_tree` moved to Phase 6 and the other three were dropped. Slow tools use a minimal in-memory `JobRunner` with `get_job_status` / `get_job_result` polling as the main path, since client support for MCP tasks varies; Phase 2 swaps that backend for Redis without changing tool code. The sandbox waits for Phase 6 because it needs Docker and careful hardening, and in local mode it stays an explicit opt-in. Two stdio rules apply from day one: all logging goes to stderr (stdout carries the protocol), and no tool blocks long enough to hit a client timeout.
 
 ## Risks and open questions
 
@@ -682,6 +695,6 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 ### Open questions
 
 - [ ] Which open decision model to standardise on (SemIf, Laya or Jevlike) after a small bake-off on the guard tasks?
-- [ ] arq or Taskiq for the pipeline queue?
+- [x] arq or Taskiq for the pipeline queue? arq, JSON only, like the tool queue (Phase 3 kickoff, 2026-11-14).
 - [ ] Which public malicious-package datasets permit redistribution in the repo, and which must be fetched at eval time?
 - [ ] Should team admins be able to approve individual `sandbox_install` requests via LangGraph interrupts, or only grant the scope?

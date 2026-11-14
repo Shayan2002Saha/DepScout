@@ -1,7 +1,7 @@
 name: Images
 
 # Builds the container images and checks the Compose files, without publishing anything
-# (publishing is Phase 6). Runs only when something that shapes an image or the stack changes,
+# (publishing is Phase 7). Runs only when something that shapes an image or the stack changes,
 # to stay within the Actions-minutes budget.
 on:
   pull_request:
