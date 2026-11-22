@@ -35,12 +35,14 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    16. [Evidence links without the prompt (DS-45)](#516-evidence-links-without-the-prompt-ds-45)
    17. [Signing out, connected apps and the account page (DS-51)](#517-signing-out-connected-apps-and-the-account-page-ds-51)
    18. [Checking remote mode end to end (DS-47)](#518-checking-remote-mode-end-to-end-ds-47)
-6. [Testing and labelled packages](#6-testing-and-labelled-packages)
-   1. [The labelled set](#61-the-labelled-set)
-   2. [How the MCP server is tested](#62-how-the-mcp-server-is-tested)
-7. [Using DepScout from MCP clients](#7-using-depscout-from-mcp-clients)
-8. [Architecture decisions](#8-architecture-decisions)
-9. [Glossary](#9-glossary)
+6. [The assessment agent (Phase 3)](#6-the-assessment-agent-phase-3)
+   1. [Choosing a local model (DS-54)](#61-choosing-a-local-model-ds-54)
+7. [Testing and labelled packages](#7-testing-and-labelled-packages)
+   1. [The labelled set](#71-the-labelled-set)
+   2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
+8. [Using DepScout from MCP clients](#8-using-depscout-from-mcp-clients)
+9. [Architecture decisions](#9-architecture-decisions)
+10. [Glossary](#10-glossary)
 
 ---
 
@@ -934,7 +936,7 @@ releases: `panddas` (crystallography), `scippy` (lab instruments), `plugy` (micr
 `buidl`, `hgapi`, `shapley`, `jitter`. About 15 were low-effort or test uploads (`torchh`,
 `wheeel`), two were defensive placeholders registered to block squatters, and six had no page any
 more. By name alone the honest ones can't be told from squats, so the rule was dropped: `urlib3`
-stays low, and is recorded as a known miss in the labelled set (§6.1).
+stays low, and is recorded as a known miss in the labelled set (§7.1).
 
 **It is never high.** The check only looks at the name, and a name alone can't prove a package
 is a squat. That needs evidence about the package itself: who published it, what's inside it,
@@ -1152,7 +1154,7 @@ attacker can't make new code look old, because the previous release is already p
 archive with an unusual layout can't hide a file either: paths are looked up in both forms.
 
 Version 1 of the rules only asked whether the *file* had changed, and only used that to lower
-findings in unchanged files. The labelled set (§6) showed why that wasn't enough: it let a
+findings in unchanged files. The labelled set (§7) showed why that wasn't enough: it let a
 credential stealer added to an existing module through as `adopt_with_caution`, while a file that
 changes every release (pillow's `Image.py`) would have looked suspicious forever.
 
@@ -1551,7 +1553,7 @@ result. DepScout could use it in two ways:
   Claude Desktop included.
 - **B. Through FastMCP's native tasks:** mark the tools as tasks and FastMCP runs them on Docket;
   clients then follow jobs with MCP's own task messages. Claude Desktop doesn't advertise tasks
-  (§7), so this could only be an extra path.
+  (§8), so this could only be an extra path.
 
 The likely Phase 2 design is A, perhaps with B added later for clients that support tasks, on the
 same Docket and Redis underneath. This describes Docket's design as understood in October 2026;
@@ -4370,9 +4372,89 @@ and a working tool call. The test registration was deleted afterwards.
   token left it out, since dev-user's role doesn't include it. Safe, and Keycloak's normal behaviour,
   but possibly confusing; left as is.
 
-## 6. Testing and labelled packages
+## 6. The assessment agent (Phase 3)
 
-### 6.1 The labelled set
+Phase 3 adds an agent: a program that uses a language model (an LLM) to run DepScout's tools for a
+user and write a readable report. Its design is in PLAN.md ("Assessment pipeline"); §5.4 explains
+how its runs will survive crashes. This section grows as the agent is built.
+
+### 6.1 Choosing a local model (DS-54)
+
+*A spike, DS-54* (no code in the repo: the test program was thrown away; DS-61 builds the real
+agent). The question: **can a small model, running on this laptop, drive DepScout's tools well
+enough, and which one?** It has to be local, because development uses no paid AI service (decided
+at the Phase 3 kickoff).
+
+**What runs the model.** Ollama, a program that downloads open models and serves them over HTTP,
+in a Docker container. Our code talks to it through LangChain, a Python library that gives every
+model provider the same interface, so a different provider can be swapped in later.
+
+**How the models were tested.** Each model ran the loop PLAN.md describes, on 5 real packages:
+
+1. The model is asked whether a release is safe and is offered DepScout's check tools.
+2. It asks for a tool call; the call is checked against the tool's input rules (its JSON Schema)
+   before it runs. A wrong call goes back to the model with the error, once.
+3. The call runs through MCP. Slow tools return a job ID; the program, not the model, waits for
+   the job.
+4. When the model stops asking for tools, it writes a report in a fixed format: an outcome, a
+   summary, and claims, each naming the tool that supports it.
+5. The report's outcome is compared with `assess_package`'s outcome from its fixed rules: the
+   **floor**. The model may be stricter than the floor, never looser (§4.5; this rule gets its own ADR in DS-55).
+
+The packages covered three outcomes: two ordinary upgrades (idna, markupsafe:
+`no_blocking_findings`), two old releases with known, fixed vulnerabilities (urllib3 1.26.5,
+jinja2 2.11.2: `adopt_with_caution`) and a release that doesn't exist (idna 99.0: `avoid`, since
+someone could register it).
+
+**The results** (graphics card: RTX 3050 laptop, 6 GB):
+
+| | `qwen3:4b-instruct` | `qwen3.5:4b` | `qwen3:8b` |
+| --- | --- | --- | --- |
+| Fits in the card's memory | yes | yes | no: a third runs on the processor |
+| Time per assessment | ~50 s | ~33 s | ~150 s |
+| Invalid tool calls | 0 | 0 | 0 |
+| Old, fixed vulnerabilities called `avoid` (too strict) | always | never, once the outcomes were explained | never |
+| Reports looser than the floor | 0 | 1 | 1 |
+
+**What we learned:**
+
+- **Calling tools isn't the hard part.** No model made an invalid call in 38 runs. They chose
+  sensible tools, stopped on their own after 2 to 7 calls, and every advisory they cited exists.
+- **Judging is the hard part.** At first both 4B models called old releases with fixed
+  vulnerabilities `avoid`, where the right advice is "upgrade". Explaining what each outcome means
+  in the prompt fixed this for `qwen3.5:4b`.
+- **The model can't be trusted with the outcome**, which is why the floor exists. Two models
+  reported the missing release as fine, though told never to go below the floor. The agent's
+  output check (DS-61) will reject such a report.
+- **A claim must name a tool that was actually called.** Left free, models wrote `provenance` or
+  `osv_lookup (idna 3.20)`; with the choice limited to the tools called, every claim was
+  traceable. And once a model mistyped an advisory ID in a link (`g45mx` for `g4mx`), so links
+  must match the evidence exactly.
+- **Models skip checks.** Some rarely ran `static_scan`. So the agent will run `assess_package`
+  itself first, which runs every essential check and gives the floor; the model then adds checks
+  and writes the report.
+
+**Memory.** A model needs room for its own weights plus a *KV cache*, its working memory for the
+conversation so far, which grows with the *context window* (how much text it can consider at
+once). An assessment needs about 16,000 tokens (pieces of words) of context. Ollama on a 6 GB card
+defaults to 4,096, so it is set explicitly; and two Ollama settings, *flash attention* and an
+8-bit KV cache, roughly halve the cache, so a 4B model fits entirely on the card. A model that
+doesn't fit runs partly on the processor and slows down several times.
+
+**The choice:** `qwen3.5:4b` as the default, through LangChain's Ollama client (LangChain's
+OpenAI-compatible client works too, but can't set the context size and was slower). Its
+*capability profile*, the limits the agent applies to it: 16,384 tokens of context, native tool
+calls, several calls at once allowed, at most 8 steps, no "thinking" phase. `qwen3:8b`, PLAN.md's
+earlier default, gave the best judgement but needs a card with at least 8 GB.
+
+**Setting up the graphics card.** Docker inside WSL (not Docker Desktop) can only give a container
+the graphics card with NVIDIA's Container Toolkit installed; without it, Docker refuses with
+"failed to discover GPU vendor". Without a graphics card, the model runs on the processor, much
+more slowly.
+
+## 7. Testing and labelled packages
+
+### 7.1 The labelled set
 
 *Built in DS-28* (`evals/`). Unit tests check that the code does what it says; the labelled set
 checks that DepScout reaches the **right answer for the right reasons** on packages where we know
@@ -4472,7 +4554,7 @@ still a small sample. Most attacks in it use techniques GuardDog knows; the ctx 
 payload GuardDog has no rule for is only caught if it adds a start-up hook, an install hook or a
 new command, or once an advisory exists. The failure cases cover one broken upstream at a time.
 
-### 6.2 How the MCP server is tested
+### 7.2 How the MCP server is tested
 
 *Built in DS-24; explained in DS-25.* The server is tested in three layers, because no single kind
 of test can show everything.
@@ -4524,7 +4606,7 @@ configuration and the behaviour of a real model.
 | Redis (`test_redis_runner.py`, `packages/queue/tests`) | A real Redis, as a user limited by the stack's ACL rules; workers in-process or as a separate process | Jobs through Redis and a worker, crash recovery, no pickle, the ACL rules, TLS host checking |
 | MCP Inspector and Claude Desktop (by hand) | Started by a real client, through `wsl.exe` | Real clients and the launch configuration work end to end |
 
-## 7. Using DepScout from MCP clients
+## 8. Using DepScout from MCP clients
 
 *Tested in DS-25.* Setup and copy-paste configuration are in the README; this section explains
 what happens and what we learnt.
@@ -4560,7 +4642,7 @@ MCP tasks would not help Claude Desktop today.
 - The Inspector treats the first `--` on its command line as its own separator, so give it the
   server through a configuration file, not as one command line.
 
-## 8. Architecture decisions
+## 9. Architecture decisions
 
 Summary and links to each ADR in `docs/adr/`.
 
@@ -4571,6 +4653,6 @@ Summary and links to each ADR in `docs/adr/`.
 | [0003](adr/0003-remote-mode-jobs-sessions-auth.md) | Remote mode: jobs on arq (JSON only) behind `JobRunner` with separate workers, stateless HTTP sessions, and the server as a Keycloak resource server with tag-based scopes |
 | [0004](adr/0004-scanner-without-network.md) | GuardDog runs in a separate scanner container with no network, handed packages through a shared, size-capped folder |
 
-## 9. Glossary
+## 10. Glossary
 
 _(not started)_
