@@ -38,6 +38,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
 6. [The assessment agent (Phase 3)](#6-the-assessment-agent-phase-3)
    1. [Choosing a local model (DS-54)](#61-choosing-a-local-model-ds-54)
    2. [How the agent acts for the user (DS-53)](#62-how-the-agent-acts-for-the-user-ds-53)
+   3. [Phase 3's design in one page (ADR-0005, ADR-0006)](#63-phase-3s-design-in-one-page-adr-0005-adr-0006)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4404,7 +4405,7 @@ model provider the same interface, so a different provider can be swapped in lat
 4. When the model stops asking for tools, it writes a report in a fixed format: an outcome, a
    summary, and claims, each naming the tool that supports it.
 5. The report's outcome is compared with `assess_package`'s outcome from its fixed rules: the
-   **floor**. The model may be stricter than the floor, never looser (§4.5; this rule gets its own ADR in DS-55).
+   **floor**. The model may be stricter than the floor, never looser (§4.5, ADR-0005, §6.3).
 
 The packages covered three outcomes: two ordinary upgrades (idna, markupsafe:
 `no_blocking_findings`), two old releases with known, fixed vulnerabilities (urllib3 1.26.5,
@@ -4527,6 +4528,49 @@ it refused the DPoP way of sending a token (HTTP 401), and accepted the same bou
 ordinary way, without any signature. So DPoP would add nothing until DepScout checks it itself. In
 Phase 3 the agent's tokens never leave DepScout's own servers, so this is left for Phase 6's
 hardening (noted on DS-5).
+
+### 6.3 Phase 3's design in one page (ADR-0005, ADR-0006)
+
+*Decided in DS-55*, from the Phase 3 kickoff and the two spikes. Two ADRs record it:
+[ADR-0005](adr/0005-outcome-floor.md) and [ADR-0006](adr/0006-phase3-design.md). What happens
+when you ask the web app to assess a package:
+
+1. **You sign in.** The web app's backend does the login with Keycloak and keeps the tokens; your
+   browser only gets a cookie that page scripts can't read. Signing in always asks for your
+   password.
+2. **You submit a question.** The backend records a *run* in Postgres, the database that is the
+   source of truth for runs, and has the agent client exchange your login for a token to call
+   DepScout as you (§6.2). That token is stored encrypted with the run. Only the run's ID goes on
+   the queue (arq on Redis, as for tool jobs).
+3. **An agent worker picks it up.** It runs `assess_package` first: every essential check runs,
+   and the fixed rules give the **floor**, the least strict outcome the report may have. Then the
+   model (`qwen3.5:4b`, §6.1) chooses further checks, at most 8 steps, and writes the report.
+4. **The output guard checks the report**, in code, not in the prompt (ADR-0005):
+   - the outcome may be stricter than the floor, never looser. Strictness, least to most:
+     `no_blocking_findings`, `adopt_with_caution`, `needs_review`, `avoid`. "Incomplete"
+     (`needs_review`) ranks above "a known risk" (`adopt_with_caution`), so an unfinished
+     assessment can't be passed off as a bounded one;
+   - each claim names a tool that was called in this run, and each link appears exactly in that
+     tool's evidence.
+
+   A rejected report goes back to the model once, with the reason. If it fails again, the run ends
+   as `needs_review`, or `avoid` if that was the floor, with the rules' own reasons.
+5. **Nothing is lost if a worker dies.** After every step, the run's progress is saved in Postgres
+   (LangGraph's checkpointer), and every tool call is recorded by run, step, tool and arguments, so
+   another worker carries on from the last step without calling any tool twice. That is Phase 3's
+   gate.
+6. **If you sign out**, your runs stop at their next token renewal and end as `needs_review`
+   ("authorization ended").
+
+**Why the floor matters.** The model reads text that package authors wrote, and a crafted package
+can try to talk it into "safe". Small models also simply make mistakes: in the spike, two models
+reported a release that doesn't exist as fine, though told the rules said `avoid`. With the floor
+enforced in code, neither can make DepScout call a package safer than its fixed rules do. External
+MCP clients calling `assess_package` get the rules' outcome directly.
+
+**Later phases:** a second model checking the agent's steps and claims, tracing with Langfuse, and
+per-user API keys for other providers come in Phase 4; a refined interface in Phase 5; the sandbox
+(with MinIO) and DPoP in Phase 6.
 
 ## 7. Testing and labelled packages
 
@@ -4728,6 +4772,8 @@ Summary and links to each ADR in `docs/adr/`.
 | [0002](adr/0002-fastmcp-4.md) | The MCP server uses FastMCP 4, pinned to an exact version, rather than the 3.x line |
 | [0003](adr/0003-remote-mode-jobs-sessions-auth.md) | Remote mode: jobs on arq (JSON only) behind `JobRunner` with separate workers, stateless HTTP sessions, and the server as a Keycloak resource server with tag-based scopes |
 | [0004](adr/0004-scanner-without-network.md) | GuardDog runs in a separate scanner container with no network, handed packages through a shared, size-capped folder |
+| [0005](adr/0005-outcome-floor.md) | `assess_package`'s rules set the outcome's floor; the LLM may only make it stricter, and the output guard rejects a report below it |
+| [0006](adr/0006-phase3-design.md) | Phase 3: a backend-for-frontend web app; runs in Postgres on an arq queue with checkpoints; the agent acts for the user by token exchange tied to the web session; `qwen3.5:4b` on Ollama |
 
 ## 10. Glossary
 
