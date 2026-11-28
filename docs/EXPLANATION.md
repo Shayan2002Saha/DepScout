@@ -37,6 +37,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    18. [Checking remote mode end to end (DS-47)](#518-checking-remote-mode-end-to-end-ds-47)
 6. [The assessment agent (Phase 3)](#6-the-assessment-agent-phase-3)
    1. [Choosing a local model (DS-54)](#61-choosing-a-local-model-ds-54)
+   2. [How the agent acts for the user (DS-53)](#62-how-the-agent-acts-for-the-user-ds-53)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -2323,6 +2324,10 @@ only at its own door.
 
 #### Open for Phase 3: a token that represents the user
 
+*Answered in DS-53: see §6.2. The chosen design is a variant of option B below, where the refresh
+token only works while the user is signed in to the web app. The text below is the question as it
+stood in Phase 2.*
+
 This is an open question for the Phase 3 spike, written down now so the Phase 2 setup leaves room
 for it.
 
@@ -4451,6 +4456,77 @@ earlier default, gave the best judgement but needs a card with at least 8 GB.
 the graphics card with NVIDIA's Container Toolkit installed; without it, Docker refuses with
 "failed to discover GPU vendor". Without a graphics card, the model runs on the processor, much
 more slowly.
+
+### 6.2 How the agent acts for the user (DS-53)
+
+*A spike, DS-53* (no code in the repo: the test script was thrown away, and the temporary Keycloak
+clients it created were deleted). It answers the question §5.5 left open ("Open for Phase 3: a token
+that represents the user").
+
+**The problem.** When you ask the web app to assess a package, the work is done later by an agent
+worker, a separate program. That worker calls DepScout's MCP server, and the server must see **you**
+as the caller, not the worker: your scopes decide which tools it may use, and the job must be yours.
+A worker logging in with its own name and password would get a token whose subject is the worker.
+And it can't just reuse your web-app token: that token is addressed to the web app, and passing it
+on would be token passthrough (§5.5).
+
+**What was tried**, on the dev stack's Keycloak:
+
+- **Token exchange.** A DepScout program hands Keycloak your web-app token and asks for a new
+  one for the MCP server. The new token's subject is still you, it is addressed to the MCP server
+  (`aud: depscout-mcp`), and it carries only the scopes both you and the program are allowed: dev-user
+  didn't get `analysis:static`, because dev-user's role doesn't include it. There's no claim naming
+  the program as acting for you (Keycloak's "delegation" feature is experimental and off), but the
+  token names the program that asked for it (`azp`). The MCP server accepted it like any login.
+- **Getting a refresh token from the exchange.** A run makes several calls over a minute or two,
+  and access tokens last 5 minutes, so the worker needs a way to get fresh ones. Keycloak can return
+  a refresh token from the exchange, **tied to your web-app session** (the setting is called
+  `SAME_SESSION`). It can only be renewed while that session exists.
+- **A separate agent client doing the exchange.** If the web app exchanged, the refresh token
+  would belong to the web app, and the worker would need the web app's secret to use it. Instead, a
+  separate Keycloak client for the agent does the exchange. The refresh token then belongs to the
+  agent client: only the agent's secret can renew it, and Keycloak refused the web app's ("Token
+  client and authorized client don't match"). For this, the web app's tokens name the agent client
+  in their audience, which tells Keycloak the agent may exchange them.
+- **The agent's own offline login.** The other design: the agent logs in for you once, with
+  offline access, like Claude Desktop does (§5.17), and keeps that login.
+
+**What each one does when you sign out of the web app:**
+
+| | Token exchange tied to your web session | The agent's own offline login |
+| --- | --- | --- |
+| Asking you | Nothing extra | A consent screen for the agent |
+| On the account page | No separate app: the agent appears in your web app's session | A separate app with offline access |
+| You sign out of the web app | The agent's next renewal fails ("Session not active") | It keeps working |
+| How it ends otherwise | When the web session ends (8 h idle, 24 h at most) | Remove access on the account page, or 8 h unused |
+| What DepScout stores | A refresh token that only works while you're signed in | A long-lived credential for every user |
+
+Two other things were checked: Keycloak refuses to exchange for an offline token ("offline_access
+not allowed for token exchange"), and after sign-out, **the last access token the agent got still
+works for up to 5 minutes**, because the MCP server checks tokens itself, without asking Keycloak.
+
+**The decision (2026-11-28): token exchange, tied to your web session.**
+
+- When you submit an assessment, the backend has the agent client exchange your web-app token
+  for a token for the MCP server, with the run's scopes, and a refresh token.
+- The refresh token is stored **encrypted in the run's row in Postgres**, with a key the database
+  doesn't hold. The queue message carries only the run's ID. The token is never logged, and it is
+  deleted when the run ends.
+- The worker renews it into 5-minute access tokens with the agent client's secret as the run goes.
+- **Signing out of the web app stops your runs.** The next renewal fails, and the run ends as
+  `needs_review` with the reason "authorization ended", never as a clean result. Runs take about
+  half a minute to a few minutes (§6.1), so there's no need for them to outlive a sign-out.
+
+In §5.5's table this is option B ("also get a refresh token"), with its main drawback removed: the
+stored refresh token is only renewable while you're signed in.
+
+**Not used yet: DPoP.** DPoP ties a token to a key that only its holder has: every request carries a
+fresh signature made with that key, so a copied token is useless on its own. Keycloak supports it,
+and an exchange keeps the binding. But FastMCP, which checks tokens for the MCP server, doesn't:
+it refused the DPoP way of sending a token (HTTP 401), and accepted the same bound token sent the
+ordinary way, without any signature. So DPoP would add nothing until DepScout checks it itself. In
+Phase 3 the agent's tokens never leave DepScout's own servers, so this is left for Phase 6's
+hardening (noted on DS-5).
 
 ## 7. Testing and labelled packages
 
