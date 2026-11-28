@@ -103,4 +103,16 @@ cleanup_unused_apps() {
 }
 cleanup_unused_apps
 
+# Development email (DS-56): when the `mail` profile runs Mailpit (its name resolves on the `mail`
+# network), send the realm's email there, unless a mail server is already set. Only Mailpit is
+# ever set here; a real mail server is entered in Keycloak's admin console (EXPLANATION §5.5),
+# and this never replaces it.
+if getent hosts mailpit >/dev/null 2>&1; then
+  if ! "$KCADM" get "realms/$REALM" --fields smtpServer | grep -q '"host"'; then
+    "$KCADM" update "realms/$REALM" -s smtpServer.host=mailpit -s smtpServer.port=1025 \
+      -s smtpServer.from=noreply@depscout.invalid -s smtpServer.fromDisplayName=DepScout
+    echo "realm: email goes to Mailpit"
+  fi
+fi
+
 echo "keycloak configured"

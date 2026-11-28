@@ -18,6 +18,7 @@ from pathlib import Path
 # Every secret the setup generates, and what it protects (shown to the user; never the value).
 GENERATED: dict[str, str] = {
     "REDIS_PASSWORD": "Redis",
+    "POSTGRES_PASSWORD": "Postgres (used on the first start only)",
     "KEYCLOAK_ADMIN_PASSWORD": "Keycloak's first admin account (used on the first start only)",
     "DEPSCOUT_TEST_CLIENT_SECRET": "the depscout-dev-test Keycloak client",
     "DEPSCOUT_DEV_USER_PASSWORD": "the dev-user test account",

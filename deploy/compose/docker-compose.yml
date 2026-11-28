@@ -9,6 +9,12 @@
 # Redis for the worker (DS-40). The worker hands GuardDog scans to the scanner, which has no
 # network at all (DS-43). The DepScout services have CPU, memory, process and temporary-space
 # limits, set in .env (DEPSCOUT_*_CPUS, _MEMORY, ...; EXPLANATION §5.14).
+#
+# For Phase 3 (DS-56; EXPLANATION §6.4): Postgres, the source of truth for assessment runs, and
+# Ollama, the local model, each alone on an internal network that only the services needing them
+# will join (the App API, the agent workers). Ollama runs on the CPU; with an NVIDIA GPU, add
+# `-f deploy/compose/docker-compose.gpu.yml`. Mailpit, a mail catcher for Keycloak's emails, runs
+# only with `--profile mail`.
 
 name: depscout
 
@@ -82,7 +88,8 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
-    networks: [edge]
+    # mail: Mailpit's SMTP port, when the `mail` profile runs it.
+    networks: [edge, mail]
 
 
   # Applies the Keycloak settings the realm import can't hold, or that a realm imported before
@@ -104,7 +111,8 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
-    networks: [edge]
+    # mail: to see whether Mailpit is running, and point the realm's email at it.
+    networks: [edge, mail]
 
   redis:
     image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
@@ -253,16 +261,134 @@ services:
           pids: 256
     <<: *hardening
 
+  postgres:
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    restart: unless-stopped
+    # The source of truth for assessment runs from Phase 3 (ADR-0006); its tables come with DS-57.
+    # Runs as the image's `postgres` user (uid 70), not root, on a read-only filesystem: only its
+    # data volume and the socket and temporary folders are writable.
+    user: postgres
+    environment:
+      POSTGRES_USER: depscout
+      POSTGRES_DB: depscout
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run uv run depscout-setup first}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    tmpfs: [/var/run/postgresql, "/tmp:size=64m"]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_POSTGRES_CPUS:-1}"
+          memory: ${DEPSCOUT_POSTGRES_MEMORY:-512m}
+          pids: 128
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "depscout", "-d", "depscout"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Only its own internal network: no internet, no published port. The App API and the agent
+    # workers will join `db` (DS-58, DS-62); the MCP server and the tool workers can't reach it.
+    networks: [db]
+
+  # Downloads the model into the models volume if it isn't there yet, then exits. The only Ollama
+  # container with internet access; with the model in place, it finishes without the network.
+  ollama-pull:
+    image: &ollama-image ollama/ollama:0.40.15@sha256:0e59999e0e8f9fd4e704bd788a89b7e4cad399367fb1365f8c102ac662288761
+    restart: "no"
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        ollama serve >/dev/null 2>&1 &
+        for i in $$(seq 30); do ollama list >/dev/null 2>&1 && break; sleep 1; done;
+        if ollama show "$$DEPSCOUT_LLM_MODEL" >/dev/null 2>&1;
+        then echo "model $$DEPSCOUT_LLM_MODEL already present";
+        else echo "downloading $$DEPSCOUT_LLM_MODEL (once)" && ollama pull "$$DEPSCOUT_LLM_MODEL" >/dev/null;
+        fi
+    environment:
+      DEPSCOUT_LLM_MODEL: ${DEPSCOUT_LLM_MODEL:-qwen3.5:4b}
+    volumes:
+      - ollama-models:/root/.ollama
+    tmpfs: [/tmp]
+    <<: *hardening
+    networks: [edge]
+
+  ollama:
+    image: *ollama-image
+    restart: unless-stopped
+    # The local model for the Phase 3 agent (DS-54, ADR-0006). Its settings fit qwen3.5:4b with a
+    # 16k context into 6 GB of GPU memory: flash attention and an 8-bit KV cache roughly halve the
+    # model's working memory; one request at a time.
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${DEPSCOUT_LLM_CONTEXT:-16384}
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      # Read-only: the serving container can't change the models, only ollama-pull can.
+      - ollama-models:/root/.ollama:ro
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_OLLAMA_CPUS:-4}"
+          memory: ${DEPSCOUT_OLLAMA_MEMORY:-6g}
+          pids: 256
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    # Only its own internal network: no internet. The agent workers will join `llm` (DS-62).
+    networks: [llm]
+
+  # A mail catcher for development: Keycloak's emails (password resets, invitations, when they
+  # are turned on) land here instead of being sent. Only with `--profile mail`. Its web page is
+  # published on this machine only: http://127.0.0.1:8025.
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    profiles: [mail]
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: 500
+    ports:
+      - "127.0.0.1:8025:8025"
+    tmpfs: [/tmp, /data]
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [mail]
+
 networks:
   edge: {}
   data:
     internal: true
+  # Postgres, and only the services that need it (from DS-58 and DS-62).
+  db:
+    internal: true
+  # Ollama, and only the agent workers (from DS-62).
+  llm:
+    internal: true
+  # Keycloak and Mailpit. Not internal, because a published port (Mailpit's web page) needs a
+  # network with a way out; Mailpit doesn't relay mail anywhere.
+  mail: {}
 
 volumes:
   caddy-data: {}
   caddy-config: {}
   keycloak-data: {}
   redis-data: {}
+  postgres-data: {}
+  # The local model, downloaded once by ollama-pull (several GB).
+  ollama-models: {}
   # Release files the worker downloaded, keyed by SHA-256 and checked again on every reuse
   # (DS-44). Only the worker mounts it; DepScout caps it at DEPSCOUT_RELEASE_CACHE_SIZE.
   release-cache: {}

@@ -1,0 +1,17 @@
+# Give Ollama an NVIDIA GPU (DS-56; EXPLANATION §6.4). Use it on top of the main file:
+#
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.gpu.yml up -d
+#
+# Needs the NVIDIA driver on the host and NVIDIA's Container Toolkit in Docker (on WSL, the driver
+# comes from Windows; the toolkit is installed inside WSL). Without them, Docker refuses to start
+# Ollama ("failed to discover GPU vendor"): leave this file out to run on the CPU.
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
