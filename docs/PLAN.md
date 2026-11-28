@@ -181,7 +181,7 @@ flowchart TB
 
 *System architecture · 12 components*
 
-A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a service-account token. Long-running tools hand work to tool workers through a Redis-backed job queue (arq, JSON only, behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
+A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a token for the user, obtained by token exchange (ADR-0006). Long-running tools hand work to tool workers through a Redis-backed job queue (arq, JSON only, behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
 
 | Component | Stateless | Scales independently | Talks to |
 | --- | --- | --- | --- |
@@ -237,12 +237,12 @@ The loop is plan, guard, execute, sanitize, until the model decides it has enoug
 
 The LLM reads text written by package authors, so it must not be the one that decides whether a package is safe. The outcome is set in two layers:
 
-- **Rules set the floor.** The deterministic rules from `assess_package` compute a minimum outcome from the check results: for example, a malicious-package advisory or a high-confidence critical finding gives `avoid`, and a failed or skipped essential check gives `needs_review`. No prompt can move a package past these.
+- **Rules set the floor.** Every run starts with `assess_package`, so every essential check runs whatever the model later chooses. Its deterministic rules compute a minimum outcome from the check results: for example, a malicious-package advisory or a high-confidence critical finding gives `avoid`, and a failed or skipped essential check gives `needs_review`. No prompt can move a package past these.
 - **The LLM may only escalate.** It can make the outcome stricter (for example `no_blocking_findings` to `adopt_with_caution`) when it sees something the rules missed, but never downgrade it below the floor.
 - **The LLM's job** is choosing which checks to run for the question asked, weighing nuanced evidence, and writing a readable report that explains the outcome.
-- **The output guard enforces it:** a report whose outcome is below the rule floor is rejected.
+- **The output guard enforces it:** a report whose outcome is below the rule floor is rejected, as is one whose claims name a tool not called in the run or cite a link not found verbatim in that tool's evidence. Strictness, least to most: `no_blocking_findings`, `adopt_with_caution`, `needs_review`, `avoid`. After one retry, a run whose report is still rejected ends as `needs_review`, or with the floor if that is stricter.
 
-External MCP clients calling `assess_package` get the same rule-based outcome, so the guarantee holds whichever client or model is used. An ADR records this decision when Phase 3 starts.
+External MCP clients calling `assess_package` get the same rule-based outcome, so the guarantee holds whichever client or model is used. ADR-0005 records this decision; the DS-54 spike showed that telling the model the floor isn't enough (two models went below it).
 
 ### Limits and durability
 
@@ -320,8 +320,8 @@ The environment sets instance defaults and the outer limits; the UI works within
 
 ```
 LLM_DEFAULT_PROVIDER=ollama
-LLM_DEFAULT_MODEL=qwen3:8b
-LLM_DEFAULT_BASE_URL=http://ollama:11434/v1
+LLM_DEFAULT_MODEL=qwen3.5:4b
+LLM_DEFAULT_BASE_URL=http://ollama:11434
 LLM_ALLOWED_PROVIDERS=ollama,openai,anthropic
 LLM_ALLOW_USER_KEYS=true
 SECRETS_MASTER_KEY=<from secret store>
@@ -339,6 +339,8 @@ The resolved configuration is snapshotted onto the job at creation, so every rep
 ### Model capability profiles
 
 Small models call tools less reliably than frontier APIs, so each configured model carries a profile: context window, native tool-calling support, parallel tool calls, and a max-steps budget.
+
+**The Phase 3 default (DS-54, ADR-0006):** `qwen3.5:4b` through LangChain's Ollama chat model (the OpenAI-compatible client stays for other providers), with 16,384 tokens of context, native tool calls, parallel calls allowed, at most 8 steps and no thinking phase. Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_NUM_PARALLEL=1`, which fits the model fully on a 6 GB GPU. `qwen3:8b` judged better in the spike but needs at least 8 GB of GPU memory.
 
 - A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call.
 - Every tool call is validated against the tool's JSON Schema before execution. On failure, the validation error goes back to the model for one repair attempt, then the job fails cleanly.
@@ -407,14 +409,14 @@ The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization
 - **No token passthrough.** A client's token is never forwarded to GitHub, PyPI or any upstream API; the servers use their own credentials there.
 - **Audience binding.** Tokens minted for the app API are rejected by MCP servers and vice versa.
 - **stdio mode:** no OAuth, per the spec. Either a personal access token in an environment variable (talking to a hosted backend) or a local single-user mode.
-- **Service accounts** for the agent worker use client credentials with only the scopes they need.
+- **The agent never acts under its own identity.** It calls the MCP server with a token for the user, obtained by token exchange (ADR-0006); its own client credentials only authenticate the exchange and renewals.
 
 ### Web app login (Phase 3, decided 2026-11-14)
 
 - **Backend-for-frontend:** the App API does the OIDC login (authorization code + PKCE) and keeps the tokens on the server; the browser gets only an `HttpOnly` session cookie, so no token is ever readable by page scripts.
 - **Sign-in always asks for the password** (`prompt=login`), even when the browser is already signed in to Keycloak.
 - **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity.
-- **The agent calls the MCP server with a token for the user** (token exchange or its own login: decided by the Phase 3 token spike, DS-53).
+- **The agent calls the MCP server with a token for the user** (DS-53, ADR-0006). A separate agent client exchanges the user's web-app token when a run is submitted, for `depscout-mcp` and the run's scopes, with a refresh token tied to the user's web session. It is stored encrypted in the run's Postgres row (never in the queue), renewed into 5-minute access tokens by the worker, and deleted when the run ends. Signing out of the web app stops the user's runs: they end as `needs_review` ("authorization ended"). No DPoP in Phase 3; FastMCP doesn't verify it (Phase 6).
 
 ### App-side RBAC
 
@@ -550,7 +552,7 @@ depscout/
 │   │   ├── graph.py           # nodes and edges
 │   │   ├── nodes/             # input_guard, plan, tool_guard, execute, sanitize, synthesize, output_guard
 │   │   ├── state.py
-│   │   ├── mcp_client.py      # langchain-mcp-adapters with service-account OAuth
+│   │   ├── mcp_client.py      # langchain-mcp-adapters with the user's exchanged token
 │   │   └── cli.py             # headless: query in, JSON report out
 │   ├── llm-providers/         # ModelProvider, capability profiles, probe test
 │   ├── guards/                # DecisionModel interface, guard policies, eval runner
