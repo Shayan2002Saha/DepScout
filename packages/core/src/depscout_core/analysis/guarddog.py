@@ -110,8 +110,11 @@ def _which(name: str) -> Path | None:
     return Path(found) if found else None
 
 
-# A closed local port (discard): any download GuardDog tries fails at once.
-NO_INTERNET = "http://127.0.0.1:9"
+# A proxy that can't exist: `.invalid` names never resolve (RFC 6761), so any download GuardDog
+# tries fails at once, on every network. Not a closed local port: under WSL's mirrored networking
+# a connection to one hangs instead of being refused, and every scan waited out its time limit
+# (DS-70).
+NO_INTERNET = "http://no-internet.invalid:9"
 # Where a GuardDog installation keeps its bundled lists of popular packages.
 _BUNDLED_LISTS = "lib/python3*/site-packages/guarddog/analyzer/metadata/resources"
 
@@ -141,9 +144,10 @@ def _clean_environment(executable: Path, workdir: Path, lists: Path) -> dict[str
     Everything GuardDog writes stays in the scan's own folder, including its lists of popular
     packages (``_seed_cache``). And it gets no internet: a source-code scan needs none, but on
     start-up GuardDog refreshes those lists from three websites with no time limit, so one slow
-    site stalled a scan until DepScout's limit killed it. Its proxy is a closed local port, so
-    every download fails at once and the copied lists are used. (A program could ignore proxy
-    settings: in the Compose stack, GuardDog runs in a container with no network at all, DS-43.)
+    site stalled a scan until DepScout's limit killed it. Its proxy is a name that never resolves
+    (``NO_INTERNET``), so every download fails at once and the copied lists are used. (A program
+    could ignore proxy settings: in the Compose stack, GuardDog runs in a container with no network
+    at all, DS-43.)
     """
     return {
         "HTTP_PROXY": NO_INTERNET,

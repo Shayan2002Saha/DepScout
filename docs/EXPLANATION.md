@@ -3643,10 +3643,12 @@ environment, `analysis/guarddog.py`) and tested with the real GuardDog:
    each scan's folder starts with a copy of them, about 750 KB.
 3. **Its downloads have no time limit.** One slow website stalled a scan until DepScout's 120-second
    limit killed it, and the assessment then rightly ended in `needs_review` (it happened in two of
-   four runs). A source-code scan needs no internet, so GuardDog now gets none: its proxy is a closed
-   local port, every download fails at once, and the copied lists are used. A program could ignore
-   proxy settings, so this isn't a security boundary; DS-43 adds real network isolation for the
-   worker.
+   four runs). A source-code scan needs no internet, so GuardDog now gets none: its proxy is a name
+   that can never exist (`no-internet.invalid`; names ending in `.invalid` never resolve), so every
+   download fails at once, and the copied lists are used. At first it was a closed local port, but
+   under WSL's *mirrored* networking a connection to a closed port hangs instead of being refused,
+   so every scan waited out its time limit (DS-70). A program could ignore proxy settings, so this
+   isn't a security boundary; DS-43 adds real network isolation for the worker.
 
 #### Checked live
 
@@ -3791,9 +3793,9 @@ The tests now cover all three cases.
   the running Redis kept refusing the new command until it was restarted. After updating DepScout,
   restart Redis if `deploy/compose/redis/acl-rules.txt` changed (the README says so too).
 
-On this machine (WSL), connecting to a closed local port hangs instead of being refused, and the
-Redis client waits for ever by default. DepScout's connections already have a 5-second connect
-timeout; the test helpers now do too, so a missing test Redis fails in seconds.
+On this machine (WSL, mirrored networking), connecting to a closed local port hangs instead of
+being refused, and the Redis client waits for ever by default. DepScout's connections already have
+a 5-second connect timeout; the test helpers now do too, so a missing test Redis fails in seconds.
 
 **Tests (DS-41):** in `packages/queue/tests/test_resilience.py`, on a real Redis as an ACL-limited
 user: workers killed on both tries (the job fails, "gave up after too many tries"); a crash after

@@ -7,10 +7,16 @@ import stat
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
-from depscout_core.analysis.guarddog import ENV_VAR, GuardDogScanner, ScannerError
+from depscout_core.analysis.guarddog import (
+    ENV_VAR,
+    NO_INTERNET,
+    GuardDogScanner,
+    ScannerError,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -38,6 +44,13 @@ async def test_report_is_parsed_and_arguments_are_safe(tmp_path: Path) -> None:
     assert "--no-sandbox" not in report["argv"]  # GuardDog's own sandbox stays on
 
 
+def test_the_proxy_is_a_name_that_never_resolves() -> None:
+    # Not a closed local port: under WSL's mirrored networking, connecting to one hangs instead
+    # of being refused, so every GuardDog download waited out the scan's time limit (DS-70).
+    host = urlsplit(NO_INTERNET).hostname
+    assert host is not None and host.endswith(".invalid")
+
+
 async def test_secrets_in_the_environment_are_not_passed_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -51,7 +64,7 @@ async def test_secrets_in_the_environment_are_not_passed_on(
     # GuardDog's cache of popular packages goes to the scan's folder, not its own install.
     assert env["GUARDDOG_TOP_PACKAGES_CACHE_LOCATION"] == str(home / "guarddog-lists")
     # No internet: a source scan needs none, and GuardDog's list downloads have no time limit.
-    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == env["ALL_PROXY"] == "http://127.0.0.1:9"
+    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == env["ALL_PROXY"] == NO_INTERNET
     assert set(env) <= {
         "HTTP_PROXY",
         "HTTPS_PROXY",
