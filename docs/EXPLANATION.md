@@ -39,6 +39,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    1. [Choosing a local model (DS-54)](#61-choosing-a-local-model-ds-54)
    2. [How the agent acts for the user (DS-53)](#62-how-the-agent-acts-for-the-user-ds-53)
    3. [Phase 3's design in one page (ADR-0005, ADR-0006)](#63-phase-3s-design-in-one-page-adr-0005-adr-0006)
+   4. [The development stack for Phase 3 (DS-56)](#64-the-development-stack-for-phase-3-ds-56)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4573,6 +4574,69 @@ MCP clients calling `assess_package` get the rules' outcome directly.
 **Later phases:** a second model checking the agent's steps and claims, tracing with Langfuse, and
 per-user API keys for other providers come in Phase 4; a refined interface in Phase 5; the sandbox
 (with MinIO) and DPoP in Phase 6.
+
+### 6.4 The development stack for Phase 3 (DS-56)
+
+*Built in DS-56* (`deploy/compose/`). The Compose stack (§5.6) gains what the agent and the web app
+will need, before any of their code exists:
+
+| Service | What it's for |
+| --- | --- |
+| `postgres` | The database that holds assessment runs (ADR-0006); its tables come with DS-57 |
+| `ollama` | Serves the local model, `qwen3.5:4b` (§6.1) |
+| `ollama-pull` | Downloads the model into a volume once, then exits |
+| `mailpit` | Catches Keycloak's emails in development, only with `--profile mail` |
+
+**Each service reaches only what it needs.** Docker networks decide who can talk to whom:
+
+| Network | Members now | Joining later | Internet |
+| --- | --- | --- | --- |
+| `db` | Postgres | the App API (DS-58), the agent workers (DS-62) | no |
+| `llm` | Ollama | the agent workers (DS-62) | no |
+| `data` | Redis, the MCP server, the worker | the App API, the agent workers | no |
+| `mail` | Mailpit, Keycloak | | (Mailpit relays nothing) |
+
+So the MCP server and the tool worker, which handle packages from strangers, can't reach the
+database or the model at all. Ollama has no internet: once the model is in its volume, it needs
+none. Only `ollama-pull` has internet access, to download the model the first time; on later
+starts it sees the model is there and exits without using the network. The end-to-end check
+(§5.18) now proves this too: 14 checks, with "Postgres and Ollama answer", "the MCP server can't
+reach Postgres or Ollama" and "Ollama has no internet".
+
+**Hardened like the rest.** Both run read-only, with no Linux capabilities and no way to gain
+privileges. Postgres runs as its own `postgres` user, not root. Ollama mounts its models read-only,
+so even the serving container can't change the model it serves; only `ollama-pull` can write
+there. Each has CPU and memory limits in `.env`.
+
+**The graphics card is optional.** Ollama runs on the processor by default, because asking Docker
+for a graphics card fails on a machine without one (or without NVIDIA's Container Toolkit). A
+second file, `docker-compose.gpu.yml`, adds the request, and is added to the `up` command when
+there is a card. Measured: with the file, the model runs entirely on the card (3.4 GB of its
+memory); without it, entirely on the processor, using 3.9 GB of ordinary memory, within its 6 GB
+limit, and noticeably slower.
+
+**Email.** Keycloak can send emails (password resets, invitations), but in development they
+shouldn't go anywhere real. With `--profile mail`, Mailpit runs, and the Keycloak configuration job
+(§5.17) points the realm's email at it, only if Mailpit is running and no mail server has been set,
+so it never replaces a real one. Tested with a real Keycloak email: it arrived in Mailpit, from
+`noreply@depscout.invalid` to dev-user. Mailpit's page is published on `127.0.0.1` only. (It is
+on a network with a way out because Docker can only publish a port from such a network; it relays
+nothing.)
+
+**Images**, each pinned by digest and at least two weeks old: Postgres 18.6 (19.0 had just come
+out), Ollama 0.40.15 (as measured in §6.1), Mailpit 1.33.1.
+
+**Found along the way:**
+
+- **GuardDog's start-up downloads hung on this machine** (DS-70, fixed): WSL had been switched to
+  *mirrored* networking, where a connection to a closed local port hangs instead of being refused.
+  DepScout pointed GuardDog's proxy at such a port, so every scan run outside the Compose stack
+  waited out its time limit. The proxy is now a name that never resolves (§5.11).
+- **The first configuration run in a while deleted 11 app registrations** (old Inspector, CLI
+  proxy and check registrations, unused for over 7 days): the clean-up from §5.17, working as
+  designed.
+- **One queue-resilience test failed once** in two full runs and never on its own: probably
+  timing-sensitive under load. If it fails again, it gets a bug.
 
 ## 7. Testing and labelled packages
 

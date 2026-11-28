@@ -199,8 +199,9 @@ The report also lists every finding with how it was weighed, and each check's re
 
 The remote, multi-user setup runs as containers: a Caddy proxy (the one public entry point, with
 HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a
-worker that runs the slow checks, and a scanner that runs GuardDog with no network at all. You
-need Docker with Compose.
+worker that runs the slow checks, and a scanner that runs GuardDog with no network at all. For the
+Phase 3 agent it also runs Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`);
+the first start downloads the model once (3.3 GB). You need Docker with Compose.
 
 ```bash
 uv run depscout-setup                                              # once: creates deploy/compose/.env
@@ -212,8 +213,19 @@ docker compose -f deploy/compose/docker-compose.yml down           # stop (add -
 readable only by you. It never changes a value that is already set, so it's safe to run again.
 Back that file up, and never commit it (git ignores it).
 
+**With an NVIDIA GPU**, add `-f deploy/compose/docker-compose.gpu.yml` to the `up` command, and
+Ollama runs the model on the GPU. That needs the NVIDIA driver and NVIDIA's Container Toolkit in
+Docker (on WSL, the driver comes from Windows and the toolkit is installed inside WSL); without
+them Docker refuses to start Ollama ("failed to discover GPU vendor"). Leave the file out and the
+model runs on the CPU: several times slower, and using up to `DEPSCOUT_OLLAMA_MEMORY` of memory.
+
+**Email in development:** start with `--profile mail` and Keycloak's emails (password resets,
+invitations, once they're turned on) land in Mailpit, at `http://127.0.0.1:8025`, reachable from
+this machine only. Nothing is sent out.
+
 Every DepScout container has CPU, memory, process and temporary-space limits, set in `.env`
-(`DEPSCOUT_SERVER_*`, `DEPSCOUT_WORKER_*`, `DEPSCOUT_SCANNER_*`, `DEPSCOUT_SCAN_SPACE`; see
+(`DEPSCOUT_SERVER_*`, `DEPSCOUT_WORKER_*`, `DEPSCOUT_SCANNER_*`, `DEPSCOUT_SCAN_SPACE`,
+`DEPSCOUT_POSTGRES_*`, `DEPSCOUT_OLLAMA_*`; see
 [EXPLANATION §5.14](docs/EXPLANATION.md#514-isolating-the-worker-and-the-scanner-ds-43)). To change
 `DEPSCOUT_SCAN_SPACE`, run `docker compose down` first: Docker keeps a volume's options until the
 volume is removed.
@@ -300,8 +312,9 @@ already signed in, and the consent page's link shows as whom. Apps register them
 once; registrations unused for 7 days (`DEPSCOUT_UNUSED_APP_DAYS`) are deleted automatically. See
 [EXPLANATION §5.17](docs/EXPLANATION.md#517-signing-out-connected-apps-and-the-account-page-ds-51).
 
-After updating DepScout, run `docker compose -f deploy/compose/docker-compose.yml up -d --build`,
-then restart:
+After updating DepScout, run `uv run depscout-setup` again: it adds settings that are new in
+`.env.example`, with their defaults, and never changes values you've set. Then run
+`docker compose -f deploy/compose/docker-compose.yml up -d --build`, and restart:
 
 - **Redis**, if `deploy/compose/redis/acl-rules.txt` changed: Redis reads its access rules only when
   it starts (`docker compose -f deploy/compose/docker-compose.yml restart redis`);

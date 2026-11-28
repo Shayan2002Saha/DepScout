@@ -370,6 +370,48 @@ def check_isolation() -> list[Result]:
     ]
 
 
+def check_phase3_services() -> list[Result]:
+    """Postgres and Ollama answer, each only on its own internal network (DS-56)."""
+    ready = compose("exec", "-T", "postgres", "pg_isready", "-U", "depscout", "-d", "depscout")
+    models = compose("exec", "-T", "ollama", "ollama", "list")
+    model = read_env().get("DEPSCOUT_LLM_MODEL") or "qwen3.5:4b"
+    # From an MCP server copy: neither name resolves, since it isn't on their networks.
+    reach = compose(
+        "exec", "-T", "mcp-server", "python", "-c",
+        "import socket\n"
+        "def found(h):\n"
+        "    try:\n"
+        "        socket.getaddrinfo(h, None); return True\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "print(found('postgres'), found('ollama'))",
+    ).strip()  # fmt: skip
+    # From Ollama: no DNS and no route out (its image has bash, not Python).
+    out = compose(
+        "exec", "-T", "ollama", "bash", "-c",
+        "getent hosts pypi.org >/dev/null && echo dns; "
+        "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null && echo internet; echo done",
+    ).strip()  # fmt: skip
+    return [
+        Result(
+            "Postgres and Ollama answer, with the model in place",
+            "accepting connections" in ready and model in models,
+            f"Postgres: {'ready' if 'accepting' in ready else ready or 'no answer'}; "
+            f"model {model}: {'present' if model in models else 'MISSING'}",
+        ),
+        Result(
+            "The MCP server can't reach Postgres or Ollama",
+            reach.endswith("False False"),
+            f"postgres, ollama resolvable from mcp-server: {reach or 'no answer'}",
+        ),
+        Result(
+            "Ollama has no internet",
+            out.endswith("done") and "dns" not in out and "internet" not in out,
+            f"DNS and internet from ollama: {out.replace(chr(10), ' ') or 'no answer'}",
+        ),
+    ]
+
+
 # --- Running --------------------------------------------------------------------------------
 
 
@@ -395,6 +437,7 @@ async def run(ca: Path) -> list[Result]:
         results.extend(outcome if isinstance(outcome, list) else [outcome])
     results.append(check_server_copies(since))
     results.extend(check_isolation())
+    results.extend(check_phase3_services())
     return results
 
 
