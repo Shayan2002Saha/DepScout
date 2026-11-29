@@ -1,0 +1,23 @@
+[project]
+name = "depscout-store"
+version = "0.0.1"
+description = "DepScout's Postgres store for assessment runs: the tables and their Alembic migrations"
+requires-python = ">=3.12"
+dependencies = [
+    "depscout-core",
+    # The mature 2.0 line: 2.1 came out on 2026-09-24 and was still getting weekly fixes.
+    "sqlalchemy>=2.0.54,<2.1",
+    "alembic>=1.20,<2",
+    # psycopg 3, the driver LangGraph's Postgres checkpointer uses too (one driver, DS-57).
+    "psycopg[binary]>=3.3,<4",
+]
+
+[project.scripts]
+depscout-migrate = "depscout_store.migrate:main"
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

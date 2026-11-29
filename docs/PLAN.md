@@ -465,7 +465,7 @@ Claude Desktop speaks the 2025-11-25 protocol and does not advertise the tasks e
 
 ## Data model
 
-Postgres holds nine core tables; users and roles themselves live in Keycloak and are referenced by subject ID. Schema migrations use Alembic.
+Postgres holds nine core tables; users and roles themselves live in Keycloak and are referenced by subject ID. Schema migrations use Alembic. Phase 3 builds four of these: `jobs`, `job_steps`, `tool_results` and `reports`; the others come with the phases that need them (DS-57).
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
@@ -476,7 +476,7 @@ Postgres holds nine core tables; users and roles themselves live in Keycloak and
 | `job_steps` | job\_id, step, node, tool, args\_hash, status, started\_at, duration\_ms | Idempotency key = (job\_id, step, tool, args\_hash) |
 | `tool_results` | step\_id, result (JSONB), untrusted\_flags, size\_bytes | Large artifacts go to object storage, referenced by key |
 | `guard_decisions` | job\_id, step, guard, decision, probability, policy\_version | Feeds evals and audits |
-| `reports` | job\_id, verdict, summary, claims (JSONB, each with evidence step IDs) | Exposed as `report://{id}` |
+| `reports` | job\_id, outcome, floor, summary, claims (JSONB, each with evidence step IDs) | Exposed as `report://{id}`; the outcome is never below the floor (ADR-0005) |
 | `policies` | team\_id, kind (allowlist/blocklist/guard), body, version | Versioned, never edited in place |
 
 LangGraph's checkpoint tables are created by its Postgres checkpointer and kept in a separate schema. Large artifacts (downloaded packages, diffs, sandbox captures) go to S3-compatible object storage; MinIO runs locally.
@@ -557,13 +557,13 @@ depscout/
 │   ├── llm-providers/         # ModelProvider, capability profiles, probe test
 │   ├── guards/                # DecisionModel interface, guard policies, eval runner
 │   │   └── policies/          # versioned threshold files
-│   └── sandbox/               # sandbox image, honeytokens, capture agent
+│   ├── sandbox/               # sandbox image, honeytokens, capture agent
+│   └── store/                 # Postgres tables and Alembic migrations for assessment runs (DS-57)
 ├── apps/
 │   ├── api/                   # FastAPI: jobs, reports, teams, provider settings, secrets
 │   │   ├── routes/
 │   │   ├── rbac.py
-│   │   ├── secrets.py         # envelope encryption
-│   │   └── migrations/        # Alembic
+│   │   └── secrets.py         # envelope encryption
 │   ├── workers/               # depscout-worker: runs queued tool jobs (no MCP server); pipeline workers later
 │   └── web/                   # React SPA
 ├── deploy/

@@ -40,6 +40,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    2. [How the agent acts for the user (DS-53)](#62-how-the-agent-acts-for-the-user-ds-53)
    3. [Phase 3's design in one page (ADR-0005, ADR-0006)](#63-phase-3s-design-in-one-page-adr-0005-adr-0006)
    4. [The development stack for Phase 3 (DS-56)](#64-the-development-stack-for-phase-3-ds-56)
+   5. [Where runs are stored (DS-57)](#65-where-runs-are-stored-ds-57)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4637,6 +4638,84 @@ out), Ollama 0.40.15 (as measured in §6.1), Mailpit 1.33.1.
   designed.
 - **One queue-resilience test failed once** in two full runs and never on its own: probably
   timing-sensitive under load. If it fails again, it gets a bug.
+
+### 6.5 Where runs are stored (DS-57)
+
+*Built in DS-57* (`packages/store`). Every assessment run lives in Postgres, the source of truth
+(ADR-0006): the web app shows it from there, and a worker that takes over a run finds everything
+there. A shared library holds the tables, because both the App API and the agent workers use them,
+and one service never imports another.
+
+**Four tables:**
+
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `jobs` | run | who asked (the Keycloak user's `sub`, and their team), the package and question, the state and why, the model settings used, tokens and cost, the times, and the agent's encrypted credential while the run lasts (§6.2) |
+| `job_steps` | step | the graph node, and for a tool call, which tool and a fingerprint (SHA-256) of its arguments; the step's status, times and any error |
+| `tool_results` | tool step | what the tool returned (JSON), which parts are untrusted text from package authors, and its size |
+| `reports` | run | the outcome, the rules' **floor**, a summary, and the claims, each naming the steps behind it |
+
+A run's ID is also LangGraph's `thread_id`, so a resumed run finds its own checkpoints (§6.3).
+
+**Rules the database enforces itself.** A bug in the API or the agent can't store what must never
+be stored, because Postgres refuses it:
+
+| Rule | Why |
+| --- | --- |
+| A run's state is one of PLAN's eight (`queued` … `cancelled`) | A test reads PLAN.md and checks the list matches |
+| A finished run has a finish time and **no credential** | The agent's refresh token is deleted when the run ends (§6.2) |
+| One record per tool call: `(job_id, step, tool, args_hash)` is unique | See below |
+| A tool result is at most 1 MiB, and its recorded size is its real size | Keeps one huge answer from filling the database |
+| A report's outcome is never looser than its floor | ADR-0005's last line of defence; the agent's output guard is the first |
+| Deleting a run deletes its steps, results and report | Nothing left behind |
+
+**The idempotency key**, simply: before the agent calls a tool, it records "step 3, `osv_lookup`,
+these arguments". If a worker is killed mid-run and another takes over, it replays the run from its
+last checkpoint and reaches step 3 again. The database won't accept a second identical record, so
+the new worker looks up the first one and its stored result, instead of calling the tool again.
+That is what Phase 3's gate needs: a resumed run with no duplicate tool calls. (Steps that call no
+tool have no fingerprint, and are never blocked.)
+
+**Migrations.** The tables are created and later changed by *migrations*: small, numbered scripts
+that Alembic applies in order and records in the database, so every copy of DepScout's database can
+be brought to the same shape. The first one (`0001`) creates the four tables and an empty
+`langgraph` schema, a separate area where LangGraph's checkpointer will keep its own tables (DS-62).
+`depscout-migrate` applies them:
+
+```bash
+DEPSCOUT_DATABASE_URL=postgresql://depscout:...@host:5432/depscout uv run depscout-migrate
+```
+
+The address comes only from the environment, never from the command line (where other users of the
+machine could see the password), and is never printed. Undoing the first migration refuses to
+delete LangGraph's schema while it still holds checkpoints.
+
+**Choices:**
+
+- **SQLAlchemy 2.0, not 2.1.** 2.1 came out on 2026-09-24 and had eight bug-fix releases in its
+  first two months; 2.0 is the mature line. With Alembic 1.20.0 and psycopg 3.3.6, all from before
+  the workspace's date limit (2026-10-01).
+- **psycopg 3** as the Postgres driver, the one LangGraph's checkpointer uses, so DepScout has one.
+- **Text with a check, not Postgres enum types,** for states and outcomes: adding a state later is
+  a one-line change of the check.
+
+**How it's tested,** against a real Postgres, as in CI (where a Postgres service is required, so
+the tests can't be silently skipped). Each test gets a fresh, empty database. The tests apply the
+migrations, undo them and apply them again; check that the table definitions and the migrations
+describe exactly the same thing, so neither can drift; check every rule above; and run
+`depscout-migrate` as the database's owner without superuser rights, as in a real installation.
+
+**Found along the way:**
+
+- **The Dockerfile copies every workspace member's `pyproject.toml`**, so that `uv sync --locked`
+  sees the whole workspace; a new library has to be added there, or every image build fails. The
+  images still install only their own package: the server and worker contain no database code.
+- **A stopped test Redis made 25 queue tests hang** rather than fail fast: under WSL's mirrored
+  networking, connecting to a closed port waits (§5.12). The test Redis container doesn't survive a
+  restart; start it again before the full suite.
+
+**Not yet:** a Compose service that runs the migrations (it needs the App API's image, DS-58), and
+separate database users for the App API and the agent workers, each allowed only what it needs.
 
 ## 7. Testing and labelled packages
 
