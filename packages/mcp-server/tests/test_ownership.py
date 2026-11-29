@@ -15,8 +15,8 @@ from fastmcp.server.auth.providers.jwt import RSAKeyPair
 from mcp_testing import fake_services, serving
 from test_static_scan import fake_guarddog, guarddog_report
 
-from depscout_core.jobs import Identity
-from depscout_mcp.auth import AuthSettings, auth_provider, identity_from_claims
+from depscout_core.jobs import Identity, identity_from_claims
+from depscout_mcp.auth import AuthSettings, auth_provider
 from depscout_mcp.http_transport import MCP_PATH
 from depscout_mcp.server import create_server
 

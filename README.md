@@ -204,24 +204,32 @@ The report also lists every finding with how it was weighed, and each check's re
 
 ## Running the remote stack (Docker Compose)
 
-The remote, multi-user setup runs as containers: a Caddy proxy (the one public entry point, with
-HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a
-worker that runs the slow checks, and a scanner that runs GuardDog with no network at all. For the
-Phase 3 agent it also runs Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`);
-the first start downloads the model once (3.3 GB). You need Docker with Compose.
+The remote, multi-user setup runs as containers, from one of two Compose files. You need Docker
+with Compose.
+
+| File | Runs |
+| --- | --- |
+| `deploy/compose/docker-compose.yml` | **The MCP stack:** a Caddy proxy (the one public entry point, with HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a worker that runs the slow checks, and a scanner that runs GuardDog with no network at all |
+| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) |
 
 ```bash
-uv run depscout-setup                                              # once: creates deploy/compose/.env
-docker compose -f deploy/compose/docker-compose.yml up -d --build  # start
-docker compose -f deploy/compose/docker-compose.yml down           # stop (add -v to delete all data)
+uv run depscout-setup                                                  # once: creates deploy/compose/.env
+docker compose -f deploy/compose/docker-compose.yml up -d --build      # the MCP stack only
+docker compose -f deploy/compose/docker-compose.app.yml up -d --build  # or: the MCP stack + the web app
+docker compose -f deploy/compose/docker-compose.app.yml down           # stop (add -v to delete all data)
 ```
+
+Both files are the same Compose project (`depscout`), so you can switch between them and keep your
+data; going from the web app back to the MCP stack alone needs `--remove-orphans` to stop the web
+app's containers. Use the file you started with for later commands (the app file reaches every
+service).
 
 `depscout-setup` generates every internal password and secret into `deploy/compose/.env`,
 readable only by you. It never changes a value that is already set, so it's safe to run again.
 Back that file up, and never commit it (git ignores it).
 
-**With an NVIDIA GPU**, add `-f deploy/compose/docker-compose.gpu.yml` to the `up` command, and
-Ollama runs the model on the GPU. That needs the NVIDIA driver and NVIDIA's Container Toolkit in
+**With an NVIDIA GPU**, add `-f deploy/compose/docker-compose.gpu.yml` after the app file in the `up`
+command, and Ollama runs the model on the GPU. That needs the NVIDIA driver and NVIDIA's Container Toolkit in
 Docker (on WSL, the driver comes from Windows and the toolkit is installed inside WSL); without
 them Docker refuses to start Ollama ("failed to discover GPU vendor"). Leave the file out and the
 model runs on the CPU: several times slower, and using up to `DEPSCOUT_OLLAMA_MEMORY` of memory.
@@ -232,7 +240,7 @@ this machine only. Nothing is sent out.
 
 Every DepScout container has CPU, memory, process and temporary-space limits, set in `.env`
 (`DEPSCOUT_SERVER_*`, `DEPSCOUT_WORKER_*`, `DEPSCOUT_SCANNER_*`, `DEPSCOUT_SCAN_SPACE`,
-`DEPSCOUT_POSTGRES_*`, `DEPSCOUT_OLLAMA_*`; see
+`DEPSCOUT_POSTGRES_*`, `DEPSCOUT_OLLAMA_*`, `DEPSCOUT_API_*`; see
 [EXPLANATION §5.14](docs/EXPLANATION.md#514-isolating-the-worker-and-the-scanner-ds-43)). To change
 `DEPSCOUT_SCAN_SPACE`, run `docker compose down` first: Docker keeps a volume's options until the
 volume is removed.
@@ -243,6 +251,7 @@ default 2 GB; see [EXPLANATION §5.15](docs/EXPLANATION.md#515-caching-release-f
 | --- | --- |
 | `https://localhost/mcp` | The MCP server |
 | `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
+| `https://localhost/app/login` | Sign in to the web app (always asks for the password). Its pages come in DS-64; for now it lands on `/app/` |
 | `https://localhost/auth/realms/depscout/account` | Your DepScout account: connected apps (Claude Desktop shows as "MCP CLI Proxy"), with **Remove access** for each; sign-out; password |
 
 Three test accounts are created on the first start, with their passwords in `.env`: `dev-user`
@@ -320,15 +329,17 @@ once; registrations unused for 7 days (`DEPSCOUT_UNUSED_APP_DAYS`) are deleted a
 [EXPLANATION §5.17](docs/EXPLANATION.md#517-signing-out-connected-apps-and-the-account-page-ds-51).
 
 After updating DepScout, run `uv run depscout-setup` again: it adds settings that are new in
-`.env.example`, with their defaults, and never changes values you've set. Then run
-`docker compose -f deploy/compose/docker-compose.yml up -d --build`, and restart:
+`.env.example`, with their defaults, and never changes values you've set. Then run `up -d --build`
+again with the file (or files) you use, and restart:
 
 - **Redis**, if `deploy/compose/redis/acl-rules.txt` changed: Redis reads its access rules only when
   it starts (`docker compose -f deploy/compose/docker-compose.yml restart redis`);
 - **Keycloak**, if its theme folder was replaced rather than edited (for example by switching to a
   branch without it and back): the theme is mounted from your working directory, and a running
   Keycloak keeps the folder it started with, quietly falling back to its default theme
-  (`docker compose -f deploy/compose/docker-compose.yml restart keycloak`).
+  (`docker compose -f deploy/compose/docker-compose.yml restart keycloak`);
+- **the proxy**, if a file in `deploy/compose/routes/` was added or changed: Caddy reads its route
+  files only when it starts (`docker compose -f deploy/compose/docker-compose.yml restart proxy`).
 
 ## Limitations
 

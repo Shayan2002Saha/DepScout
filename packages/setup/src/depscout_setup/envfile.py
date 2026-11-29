@@ -19,6 +19,8 @@ from pathlib import Path
 GENERATED: dict[str, str] = {
     "REDIS_PASSWORD": "Redis",
     "POSTGRES_PASSWORD": "Postgres (used on the first start only)",
+    "DEPSCOUT_WEB_CLIENT_SECRET": "the depscout-web Keycloak client (the web app's backend)",
+    "DEPSCOUT_APP_SECRET_KEY": "the key sealing the web app's sessions",
     "KEYCLOAK_ADMIN_PASSWORD": "Keycloak's first admin account (used on the first start only)",
     "DEPSCOUT_TEST_CLIENT_SECRET": "the depscout-dev-test Keycloak client",
     "DEPSCOUT_DEV_USER_PASSWORD": "the dev-user test account",

@@ -53,6 +53,12 @@ two; the spikes measured the last two on the dev stack (Keycloak 26.7.5; an RTX 
   `needs_review` with the reason "authorization ended" (ADR-0005's rule still applies: never looser
   than the floor). The last access token stays valid for up to 5 minutes, since the MCP server
   checks tokens itself.
+
+  *Amended 2026-11-29 (DS-58):* Keycloak can't end one app's login alone: revoking the web app's
+  token, or its logout endpoint, also signs the browser out (measured). So the App API ends only
+  its own session and doesn't tell Keycloak, and it stops the user's unfinished runs itself,
+  deleting their stored credential, so they end as `needs_review` ("authorization ended") (from
+  DS-59). The outcome is unchanged: signing out stops your runs, and the browser stays signed in.
 - **No DPoP in Phase 3.** FastMCP 4.0.10 doesn't verify it: a DPoP-bound token sent as `Bearer`,
   without a proof, is accepted. The agent's tokens never leave DepScout's servers.
 
@@ -62,8 +68,12 @@ two; the spikes measured the last two on the dev stack (Keycloak 26.7.5; an RTX 
   `ModelProvider`. LangChain's OpenAI-compatible client remains for other providers. Never LiteLLM.
 - Its capability profile: 16,384 tokens of context, native tool calls, parallel tool calls
   allowed, at most 8 steps, no thinking phase.
-- Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1`,
-  `OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_NUM_PARALLEL=1`; one agent run at a time per GPU.
+- Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1` and
+  `OLLAMA_KV_CACHE_TYPE=q8_0`. How many requests it answers at once is a setting,
+  `DEPSCOUT_OLLAMA_PARALLEL`, 1 by default; others wait their turn. *Amended 2026-11-29 (DS-58):*
+  on the 6 GB card, 2 measured better (3.8 GB instead of 3.4, still all on the GPU; two requests
+  in 5.5 s instead of 8.5), so a machine with room can raise it. The agent workers' concurrency
+  should match it (DS-62).
 - CI always uses a fake model, with no network.
 
 ### The pipeline's shape

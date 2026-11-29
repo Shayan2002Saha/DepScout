@@ -41,6 +41,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    3. [Phase 3's design in one page (ADR-0005, ADR-0006)](#63-phase-3s-design-in-one-page-adr-0005-adr-0006)
    4. [The development stack for Phase 3 (DS-56)](#64-the-development-stack-for-phase-3-ds-56)
    5. [Where runs are stored (DS-57)](#65-where-runs-are-stored-ds-57)
+   6. [The web app's backend and sign-in (DS-58)](#66-the-web-apps-backend-and-sign-in-ds-58)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4518,9 +4519,10 @@ works for up to 5 minutes**, because the MCP server checks tokens itself, withou
   doesn't hold. The queue message carries only the run's ID. The token is never logged, and it is
   deleted when the run ends.
 - The worker renews it into 5-minute access tokens with the agent client's secret as the run goes.
-- **Signing out of the web app stops your runs.** The next renewal fails, and the run ends as
-  `needs_review` with the reason "authorization ended", never as a clean result. Runs take about
-  half a minute to a few minutes (§6.1), so there's no need for them to outlive a sign-out.
+- **Signing out of the web app stops your runs.** The run ends as `needs_review` with the reason
+  "authorization ended", never as a clean result. Runs take about half a minute to a few minutes
+  (§6.1), so there's no need for them to outlive a sign-out. (How: DepScout stops them itself,
+  since Keycloak can't end the web app's login alone; see §6.6.)
 
 In §5.5's table this is option B ("also get a refresh token"), with its main drawback removed: the
 stored refresh token is only renewable while you're signed in.
@@ -4563,8 +4565,8 @@ when you ask the web app to assess a package:
    (LangGraph's checkpointer), and every tool call is recorded by run, step, tool and arguments, so
    another worker carries on from the last step without calling any tool twice. That is Phase 3's
    gate.
-6. **If you sign out**, your runs stop at their next token renewal and end as `needs_review`
-   ("authorization ended").
+6. **If you sign out**, your runs stop and end as `needs_review` ("authorization ended"); the
+   App API stops them itself (§6.6).
 
 **Why the floor matters.** The model reads text that package authors wrote, and a crafted package
 can try to talk it into "safe". Small models also simply make mistakes: in the spike, two models
@@ -4579,7 +4581,9 @@ per-user API keys for other providers come in Phase 4; a refined interface in Ph
 ### 6.4 The development stack for Phase 3 (DS-56)
 
 *Built in DS-56* (`deploy/compose/`). The Compose stack (§5.6) gains what the agent and the web app
-will need, before any of their code exists:
+will need, before any of their code exists. They're in their own file,
+`docker-compose.app.yml`, which includes the MCP stack's `docker-compose.yml` and adds to it, so
+someone who only wants the MCP server runs the first file and gets none of this (split in DS-58):
 
 | Service | What it's for |
 | --- | --- |
@@ -4609,10 +4613,24 @@ privileges. Postgres runs as its own `postgres` user, not root. Ollama mounts it
 so even the serving container can't change the model it serves; only `ollama-pull` can write
 there. Each has CPU and memory limits in `.env`.
 
+**How many requests at once** is a setting, `DEPSCOUT_OLLAMA_PARALLEL` (1 by default); requests
+beyond it wait their turn in Ollama's queue, never refused. Generating text on a GPU is limited by
+reading the model's weights from memory for every next token, not by calculation: with two slots,
+Ollama answers both requests in the same pass over the weights, so it costs little more than one.
+Measured on the 6 GB card with `qwen3.5:4b` (added in DS-58):
+
+| Slots | GPU memory | One request alone | Two requests at once |
+| --- | --- | --- | --- |
+| 1 | 3.4 GB | 43.5 tokens/s | one after the other: 8.5 s |
+| 2 | 3.8 GB | 43.6 tokens/s | together, 38.3 tokens/s each: 5.5 s |
+
+The default stays 1, safe on any machine: on the processor, two requests at once share it, and on a
+smaller card a second slot's memory could push part of the model off the GPU, slowing everything.
+
 **The graphics card is optional.** Ollama runs on the processor by default, because asking Docker
 for a graphics card fails on a machine without one (or without NVIDIA's Container Toolkit). A
-second file, `docker-compose.gpu.yml`, adds the request, and is added to the `up` command when
-there is a card. Measured: with the file, the model runs entirely on the card (3.4 GB of its
+third file, `docker-compose.gpu.yml`, adds the request, and is added after the app file in the
+`up` command when there is a card. Measured: with the file, the model runs entirely on the card (3.4 GB of its
 memory); without it, entirely on the processor, using 3.9 GB of ordinary memory, within its 6 GB
 limit, and noticeably slower.
 
@@ -4716,6 +4734,148 @@ describe exactly the same thing, so neither can drift; check every rule above; a
 
 **Not yet:** a Compose service that runs the migrations (it needs the App API's image, DS-58), and
 separate database users for the App API and the agent workers, each allowed only what it needs.
+
+### 6.6 The web app's backend and sign-in (DS-58)
+
+*Built in DS-58* (`apps/api`). The web app gets a backend of its own, the **App API** (FastAPI),
+which does the signing in. It's a *backend-for-frontend*: the web pages (DS-64) never handle a
+token. They talk only to this backend, which keeps the tokens on the server (ADR-0006).
+
+| Address | What |
+| --- | --- |
+| `GET /app/login` | Starts a sign-in: sends the browser to Keycloak's login page |
+| `GET /app/callback` | Keycloak sends the browser back here; the session is created |
+| `POST /app/logout` | Ends the web app's login only (below) |
+| `GET /app/api/session` | Who is signed in (name, roles, teams) and the CSRF token |
+| `GET /app/health` | Health check |
+
+**Signing in, step by step:**
+
+1. `/app/login` creates a *pending login*: three random values, `state`, `nonce` and a PKCE
+   *verifier*, kept on the server for 10 minutes. The browser gets a short-lived login cookie that
+   points to it.
+2. The browser goes to Keycloak with `state`, `nonce`, a *challenge* (a fingerprint of the
+   verifier, not the verifier itself) and `prompt=login`, so Keycloak always asks for the password
+   (decided 2026-11-12).
+3. After the password, Keycloak sends the browser back to `/app/callback` with a one-time *code*.
+4. The App API checks that `state` matches the pending login from **this browser's** login cookie.
+   Then it trades the code for tokens over the internal network, with its client secret and the
+   verifier. A stolen code is useless without both.
+5. It checks the ID token before trusting anything in it: Keycloak's signature, our realm, our
+   app, not expired, and the `nonce` of this login.
+6. It creates a session under a brand-new random ID, so nobody can plant one in advance, and sets
+   the session cookie. The pending login is deleted; it can never be used twice.
+
+Each piece stops a known attack: `state` and the login cookie stop someone sending you their own
+sign-in link (login CSRF); PKCE makes an intercepted code worthless; the `nonce` ties the ID token
+to this sign-in.
+
+**No token in the browser.** The browser holds only the session cookie, a random ID. The session
+(name, roles, teams, the tokens and the CSRF token) lives in Redis, so any App API copy can serve
+it. It is **sealed** with AES-GCM under a key from `depscout-setup`, so reading Redis reveals no
+token, and a record can't be altered or passed off as another kind. It is stored under a hash of
+the ID, so even Redis's key names don't give anyone a usable cookie. The tests check every response
+the browser received for every token Keycloak issued, and the end-to-end check looks for any JWT.
+
+**The cookie,** `__Host-depscout_session`, with each flag doing one job:
+
+| Flag | Effect |
+| --- | --- |
+| `__Host-` prefix, `Path=/`, no `Domain` | Only this exact site can set or read it, never a subdomain |
+| `HttpOnly` | Page scripts can't read it, so injected script can't steal it |
+| `Secure` | Sent only over HTTPS |
+| `SameSite=Lax` | Not sent with other sites' forms; sent when Keycloak sends you back |
+| No `Max-Age` | Gone when the browser closes; the server decides how long a session lasts |
+
+**CSRF,** someone else's page making your browser send a request with your cookie, is stopped in
+three layers. Every POST, PUT, PATCH or DELETE must:
+
+- carry the session's CSRF token in an `X-CSRF-Token` header (another site can't read it);
+- not come from another site's page (the `Origin` and `Sec-Fetch-Site` headers);
+- and the cookie itself isn't sent with another site's forms (`SameSite=Lax`).
+
+**Renewal and expiry.** Access tokens last 5 minutes, and the App API renews them on the server
+when they're about to expire, picking up changed roles and teams. When Keycloak refuses to renew
+(you signed out on the account page, access was removed, or the login's 8 idle or 24 total hours
+are up), the session is deleted and the API answers 401.
+
+**Signing out.** The decision (2026-11-12) was that signing out of the web app ends only the web
+app's login, and the browser stays signed in to Keycloak. Measured on Keycloak 26.7.5, with a real
+browser login:
+
+| How the web app signs out | Web app | Agent's token (DS-53) | Browser's Keycloak sign-in |
+| --- | --- | --- | --- |
+| Revoke its refresh token | ended | ended | **ended** |
+| Keycloak's logout endpoint | ended | ended | **ended** |
+
+Keycloak can't end one app's login alone: anything the web app asks of it signs the browser out
+too. So the App API signs out **by itself**: it deletes its session and the tokens in it, and
+clears the cookie, without telling Keycloak. The discarded tokens existed only on the server, and
+Keycloak's session expires on its own after 8 idle hours. The answer carries the signed-out message
+and the account-page link, for signing out completely. From DS-59, the user's unfinished runs are
+stopped there too, by DepScout rather than by Keycloak (ADR-0006, amended).
+
+**Roles, teams and limits.** Who you are comes from the checked ID token, through the same
+function the MCP server uses (moved into core), so job ownership follows the Phase 2 rules (§5.9).
+Each user may make 120 App API calls a minute (`DEPSCOUT_LIMIT_APP_PER_MINUTE`), and the hourly
+budget (`DEPSCOUT_LIMIT_PER_HOUR`) is **shared with the MCP server**: one budget per person,
+whichever app they use (§5.13).
+
+**In Keycloak,** a new client, `depscout-web`: confidential (it has a secret, from
+`depscout-setup`), PKCE required, one callback address, no password grant and no consent screen
+(DepScout's own app). Its own mappers put teams and roles into the ID token. It's in the realm file
+for new installs; Keycloak's configuration job adds it to existing realms, and keeps its callback
+and secret in line with `.env`.
+
+**In the stack,** an `api` service from a fourth image target (no MCP server, no database code),
+on the `edge` network (the proxy, Keycloak) and `data` (Redis), with limits and a health check;
+Caddy sends `/app` to it (`routes/app.caddy`). Its logs show method, path and status, never a query
+string: the callback's query carries the login code.
+
+**Two Compose files.** The App API, Postgres and Ollama live in `docker-compose.app.yml`, which
+includes the MCP stack's file and adds them; `docker-compose.yml` alone is the MCP stack, exactly
+as in Phase 2:
+
+| Command | Starts |
+| --- | --- |
+| `docker compose -f deploy/compose/docker-compose.yml up -d` | The MCP stack: proxy, Keycloak, Redis, MCP servers, worker, scanner |
+| `docker compose -f deploy/compose/docker-compose.app.yml up -d` | The same, plus the App API, Postgres and Ollama |
+
+Both are the same Compose project, so switching keeps every volume; going back to the MCP stack
+alone needs `--remove-orphans`. A few web-app settings stay in the MCP file, because an included
+file can't be changed by the one including it: Keycloak gets the web client's secret, and Mailpit
+stays behind its profile. They do nothing while the web app isn't running (`/app` then answers 502).
+The end-to-end check runs its web-app, Postgres and Ollama checks only when those services are
+running, and reports them as skipped otherwise (tested both ways: 17 of 17, and 11 of 11 with one
+skipped).
+
+
+**How it's tested:** 37 tests against a fake Keycloak that signs with its own key and checks the
+PKCE verifier. They cover each refused sign-in (wrong `state`, no login cookie, a reused or expired
+login, a forged or expired ID token, a swapped challenge), the cookie's flags, no token in any
+response, renewal, the session ending with Keycloak's login, CSRF and other-site refusals,
+sign-out, the per-minute limit, and the sealed store on the real test Redis as DepScout's
+restricted Redis user. The end-to-end check (§5.18) now has 17 checks, three of them a real
+browser-style sign-in through `/app`, the CSRF refusals, and sign-out leaving the browser signed in
+to Keycloak.
+
+**Found along the way:**
+
+- **PyJWT checks token times against the real clock,** which made a controllable test clock
+  impossible. The App API now checks `exp` and `iat` itself, against the same clock it uses for
+  everything else.
+- **Phase 2's safety test caught the new Redis connection** without JSON serialisers. The App API
+  queues no jobs, but every DepScout connection must make a pickle fallback impossible (ADR-0003).
+- **Redis's access rules stopped a test** from listing keys as DepScout's user: as they should. The
+  test looks inside with the test server's admin login instead.
+- **Caddy reads its route files only at start;** after adding one, restart the proxy (README).
+- **The end-to-end check's own probe needed PKCE:** `depscout-web` refuses any login without it,
+  even a silent one.
+- **An included Compose file's project name isn't carried over.** Without its own
+  `name: depscout`, the app file was taken as a new project named after its folder (`compose`),
+  and its first `up` started building a second, separate stack with new, empty volumes; the
+  existing stack was untouched, and the stray one was removed. The app file now names the project,
+  and CI checks that both files resolve to `depscout`.
 
 ## 7. Testing and labelled packages
 

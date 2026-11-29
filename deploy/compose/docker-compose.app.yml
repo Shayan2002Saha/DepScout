@@ -1,0 +1,171 @@
+# DepScout's MCP stack plus the web app and the agent (Phase 3; EXPLANATION §6.4, §6.6).
+#
+#   docker compose -f deploy/compose/docker-compose.app.yml up -d --build
+#   docker compose -f deploy/compose/docker-compose.app.yml -f deploy/compose/docker-compose.gpu.yml up -d
+#
+# It includes docker-compose.yml (the MCP stack, unchanged) and adds the App API (the web app's
+# backend, under /app), Postgres (the source of truth for assessment runs) and Ollama (the local
+# model). Postgres and Ollama are each alone on an internal network that only the services
+# needing them join. Ollama runs on the CPU; with an NVIDIA GPU, add docker-compose.gpu.yml.
+# Both files are the same Compose project, so switching between them keeps the data; going back
+# to the MCP stack alone needs `--remove-orphans` to stop this file's services.
+
+# The same project as docker-compose.yml: an included file's name isn't carried over, and without
+# this Compose would name the project after the folder ("compose") and start a second, separate
+# stack with new, empty volumes (found in DS-58).
+name: depscout
+
+include:
+  - docker-compose.yml
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  api:
+    build:
+      context: ../..
+      target: api
+    image: depscout-api:dev
+    restart: unless-stopped
+    # The web app's backend-for-frontend (DS-58; EXPLANATION §6.6), under /app behind the proxy.
+    # It signs people in with Keycloak and keeps their tokens itself: the browser only ever gets
+    # an HttpOnly session cookie. Sessions live in Redis, sealed, so any API copy can serve them.
+    environment:
+      DEPSCOUT_PUBLIC_URL: https://${DEPSCOUT_PUBLIC_HOST:-localhost}
+      DEPSCOUT_AUTH_ISSUER: https://${DEPSCOUT_PUBLIC_HOST:-localhost}/auth/realms/depscout
+      DEPSCOUT_AUTH_INTERNAL_URL: http://keycloak:8080/auth/realms/depscout
+      DEPSCOUT_WEB_CLIENT_SECRET: ${DEPSCOUT_WEB_CLIENT_SECRET:?run uv run depscout-setup first}
+      DEPSCOUT_APP_SECRET_KEY: ${DEPSCOUT_APP_SECRET_KEY:?run uv run depscout-setup first}
+      DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
+      DEPSCOUT_LIMIT_APP_PER_MINUTE: ${DEPSCOUT_LIMIT_APP_PER_MINUTE:-120}
+      DEPSCOUT_LIMIT_PER_HOUR: ${DEPSCOUT_LIMIT_PER_HOUR:-600}
+      DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_API_CPUS:-1}"
+          memory: ${DEPSCOUT_API_MEMORY:-512m}
+          pids: 128
+    <<: *hardening
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/app/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # edge: reached by the proxy, and Keycloak's token endpoint. data: Redis (sessions, limits).
+    # Not yet `db`: Postgres comes with the run endpoints (DS-59).
+    networks: [edge, data]
+
+  postgres:
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    restart: unless-stopped
+    # The source of truth for assessment runs from Phase 3 (ADR-0006); its tables come with DS-57.
+    # Runs as the image's `postgres` user (uid 70), not root, on a read-only filesystem: only its
+    # data volume and the socket and temporary folders are writable.
+    user: postgres
+    environment:
+      POSTGRES_USER: depscout
+      POSTGRES_DB: depscout
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run uv run depscout-setup first}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    tmpfs: [/var/run/postgresql, "/tmp:size=64m"]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_POSTGRES_CPUS:-1}"
+          memory: ${DEPSCOUT_POSTGRES_MEMORY:-512m}
+          pids: 128
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "depscout", "-d", "depscout"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Only its own internal network: no internet, no published port. The App API and the agent
+    # workers will join `db` (DS-58, DS-62); the MCP server and the tool workers can't reach it.
+    networks: [db]
+
+  # Downloads the model into the models volume if it isn't there yet, then exits. The only Ollama
+  # container with internet access; with the model in place, it finishes without the network.
+  ollama-pull:
+    image: &ollama-image ollama/ollama:0.40.15@sha256:0e59999e0e8f9fd4e704bd788a89b7e4cad399367fb1365f8c102ac662288761
+    restart: "no"
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        ollama serve >/dev/null 2>&1 &
+        for i in $$(seq 30); do ollama list >/dev/null 2>&1 && break; sleep 1; done;
+        if ollama show "$$DEPSCOUT_LLM_MODEL" >/dev/null 2>&1;
+        then echo "model $$DEPSCOUT_LLM_MODEL already present";
+        else echo "downloading $$DEPSCOUT_LLM_MODEL (once)" && ollama pull "$$DEPSCOUT_LLM_MODEL" >/dev/null;
+        fi
+    environment:
+      DEPSCOUT_LLM_MODEL: ${DEPSCOUT_LLM_MODEL:-qwen3.5:4b}
+    volumes:
+      - ollama-models:/root/.ollama
+    tmpfs: [/tmp]
+    <<: *hardening
+    networks: [edge]
+
+  ollama:
+    image: *ollama-image
+    restart: unless-stopped
+    # The local model for the Phase 3 agent (DS-54, ADR-0006). Its settings fit qwen3.5:4b with a
+    # 16k context into 6 GB of GPU memory: flash attention and an 8-bit KV cache roughly halve the
+    # model's working memory. DEPSCOUT_OLLAMA_PARALLEL requests are answered at once; more wait
+    # their turn in Ollama's queue (each extra one needs another context's working memory).
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${DEPSCOUT_LLM_CONTEXT:-16384}
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_NUM_PARALLEL: ${DEPSCOUT_OLLAMA_PARALLEL:-1}
+    volumes:
+      # Read-only: the serving container can't change the models, only ollama-pull can.
+      - ollama-models:/root/.ollama:ro
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_OLLAMA_CPUS:-4}"
+          memory: ${DEPSCOUT_OLLAMA_MEMORY:-6g}
+          pids: 256
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    # Only its own internal network: no internet. The agent workers will join `llm` (DS-62).
+    networks: [llm]
+
+networks:
+  # Postgres, and only the services that need it (from DS-58 and DS-62).
+  db:
+    internal: true
+  # Ollama, and only the agent workers (from DS-62).
+  llm:
+    internal: true
+
+volumes:
+  postgres-data: {}
+  # The local model, downloaded once by ollama-pull (several GB).
+  ollama-models: {}

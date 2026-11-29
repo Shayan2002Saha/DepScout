@@ -33,7 +33,10 @@ from typing import Any
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.yml")]
+# The app file includes the MCP stack's file, so this reaches every service, whichever file the
+# stack was started with (DS-58).
+COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.app.yml")]
+APP_SERVICES = {"api", "postgres", "ollama"}
 ENV_FILE = ROOT / "deploy" / "compose" / ".env"
 BASE = "https://localhost"
 MCP_URL = f"{BASE}/mcp"
@@ -63,6 +66,7 @@ class Result:
     name: str
     passed: bool
     detail: str
+    skipped: bool = False  # not applicable: the web app's services aren't running
 
 
 # --- Logging in and calling -----------------------------------------------------------------
@@ -370,6 +374,90 @@ def check_isolation() -> list[Result]:
     ]
 
 
+async def check_web_app(env: dict[str, str]) -> list[Result]:
+    """The web app's sign-in, CSRF and sign-out, as a browser does them (DS-58)."""
+    from urllib.parse import parse_qs, urlsplit
+
+    results: list[Result] = []
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
+        start = await browser.get(f"{BASE}/app/login")
+        login_url = start.headers.get("location", "")
+        query = {k: v[0] for k, v in parse_qs(urlsplit(login_url).query).items()}
+        page = await browser.get(login_url)
+        form = re.search(r'id="kc-form-login"[^>]*action="([^"]+)"', page.text)
+        if form is None:
+            raise RuntimeError("no Keycloak login form for the web app")
+        sent = await browser.post(
+            html.unescape(form.group(1)),
+            data={"username": "dev-user", "password": env["DEPSCOUT_DEV_USER_PASSWORD"]},
+        )
+        back = await browser.get(sent.headers.get("location", ""))
+        me = await browser.get(f"{BASE}/app/api/session")
+        user = me.json().get("user", {}) if me.status_code == 200 else {}
+        seen = " ".join(
+            r.text + json.dumps(dict(r.headers.multi_items())) for r in (start, back, me)
+        )
+        cookie = next(
+            (h for h in back.headers.get_list("set-cookie") if "__Host-depscout_session" in h), ""
+        )
+        flags = all(f in cookie.lower() for f in ("httponly", "secure", "samesite=lax", "path=/"))
+        results.append(
+            Result(
+                "The web app signs in with the password, PKCE, and a cookie only",
+                query.get("prompt") == "login"
+                and query.get("code_challenge_method") == "S256"
+                and back.status_code == 303
+                and user.get("name") == "dev-user"
+                and "dev" in user.get("teams", [])
+                and flags
+                and "eyJ" not in seen,  # no JWT (ID or access token) reached the browser
+                f"prompt={query.get('prompt')}, PKCE {query.get('code_challenge_method')}; "
+                f"signed in as {user.get('name')} (teams {user.get('teams')}); session cookie "
+                f"{'HttpOnly, Secure, SameSite=Lax' if flags else 'FLAGS MISSING'}; tokens in "
+                f"the browser: {'FOUND' if 'eyJ' in seen else 'none'}",
+            )
+        )
+        csrf = me.json().get("csrf_token", "") if me.status_code == 200 else ""
+        no_token = await browser.post(f"{BASE}/app/logout")
+        other_site = await browser.post(
+            f"{BASE}/app/logout",
+            headers={"origin": "https://evil.example", "x-csrf-token": csrf},
+        )
+        results.append(
+            Result(
+                "Changing requests need the CSRF token and DepScout's own origin",
+                no_token.status_code == 403 and other_site.status_code == 403,
+                f"without the token: HTTP {no_token.status_code}; from another site: HTTP "
+                f"{other_site.status_code}",
+            )
+        )
+        out = await browser.post(f"{BASE}/app/logout", headers={"x-csrf-token": csrf})
+        after = await browser.get(f"{BASE}/app/api/session")
+        # Still signed in to Keycloak in this browser? Ask for a login without a password.
+        # (depscout-web requires PKCE on every login, so the probe sends a challenge too.)
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        silent = await browser.get(
+            f"{BASE}/auth/realms/depscout/protocol/openid-connect/auth",
+            params={"client_id": "depscout-web", "response_type": "code", "scope": "openid",
+                    "redirect_uri": f"{BASE}/app/callback", "prompt": "none",
+                    "state": secrets.token_urlsafe(8),
+                    "code_challenge": challenge.rstrip(b"=").decode(),
+                    "code_challenge_method": "S256"},
+        )  # fmt: skip
+        still_in = "code=" in silent.headers.get("location", "")
+        results.append(
+            Result(
+                "Signing out ends the web app's login only",
+                out.status_code == 200 and after.status_code == 401 and still_in,
+                f"sign-out: HTTP {out.status_code}; the web app afterwards: HTTP "
+                f"{after.status_code}; the browser still signed in to Keycloak: "
+                f"{'yes' if still_in else 'NO'}",
+            )
+        )
+    return results
+
+
 def check_phase3_services() -> list[Result]:
     """Postgres and Ollama answer, each only on its own internal network (DS-56)."""
     ready = compose("exec", "-T", "postgres", "pg_isready", "-U", "depscout", "-d", "depscout")
@@ -429,6 +517,9 @@ async def run(ca: Path) -> list[Result]:
         lambda: check_account_page(env),
         lambda: check_consent_page(env),
     ]
+    app_running = set(compose("ps", "--status", "running", "--services").split()) >= APP_SERVICES
+    if app_running:
+        steps.append(lambda: check_web_app(env))
     for step in steps:
         try:
             outcome = await step()
@@ -437,7 +528,17 @@ async def run(ca: Path) -> list[Result]:
         results.extend(outcome if isinstance(outcome, list) else [outcome])
     results.append(check_server_copies(since))
     results.extend(check_isolation())
-    results.extend(check_phase3_services())
+    if app_running:
+        results.extend(check_phase3_services())
+    else:
+        results.append(
+            Result(
+                "The web app, Postgres and Ollama",
+                True,
+                "not running: the stack was started with docker-compose.yml only (MCP stack)",
+                skipped=True,
+            )
+        )
     return results
 
 
@@ -455,8 +556,12 @@ def main() -> None:
     else:
         width = max(len(r.name) for r in results)
         for r in results:
-            print(f"{'PASS' if r.passed else 'FAIL'}  {r.name.ljust(width)}  {r.detail}")
-        print(f"\n{sum(r.passed for r in results)}/{len(results)} checks passed")
+            mark = "SKIP" if r.skipped else ("PASS" if r.passed else "FAIL")
+            print(f"{mark}  {r.name.ljust(width)}  {r.detail}")
+        ran = [r for r in results if not r.skipped]
+        skipped = len(results) - len(ran)
+        print(f"\n{sum(r.passed for r in ran)}/{len(ran)} checks passed"
+              + (f" ({skipped} skipped)" if skipped else ""))  # fmt: skip
     sys.exit(0 if all(r.passed for r in results) else 1)
 
 

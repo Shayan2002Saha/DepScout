@@ -4,8 +4,8 @@ version = "0.0.0"
 description = "DepScout workspace root: evidence-backed due diligence for PyPI packages over MCP"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["depscout-core", "depscout-mcp", "depscout-queue", "depscout-scanner", "depscout-setup",
-    "depscout-store", "depscout-worker"]
+dependencies = ["depscout-api", "depscout-core", "depscout-mcp", "depscout-queue", "depscout-scanner",
+    "depscout-setup", "depscout-store", "depscout-worker"]
 
 [dependency-groups]
 dev = ["mypy", "pytest", "ruff"]
@@ -23,6 +23,7 @@ members = ["packages/*", "apps/*"]
 exclude = ["tools/*"]
 
 [tool.uv.sources]
+depscout-api = { workspace = true }
 depscout-core = { workspace = true }
 depscout-mcp = { workspace = true }
 depscout-setup = { workspace = true }
@@ -48,8 +49,8 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["depscout_core", "depscout_mcp", "depscout_queue", "depscout_setup", "depscout_store",
-    "depscout_worker"]
+known-first-party = ["depscout_api", "depscout_core", "depscout_mcp", "depscout_queue", "depscout_setup",
+    "depscout_store", "depscout_worker"]
 
 [tool.ruff.lint.per-file-ignores]
 # Migrations are frozen records drafted by Alembic: their SQL checks stay on one line.
@@ -64,7 +65,7 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
-    "packages/store/tests", "evals"]
+    "packages/store/tests", "apps/api/tests", "evals"]
 files = ["packages/*/src", "packages/*/tests", "apps/*/src", "apps/*/tests", "scripts", "evals"]
 # evals/conftest.py only wires pytest hooks; checking it would clash with the core tests' conftest.
 exclude = ["^evals/conftest\\.py$"]
@@ -77,7 +78,7 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "evals"]
 pythonpath = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
-    "packages/store/tests", "evals"]
+    "packages/store/tests", "apps/api/tests", "evals"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
 filterwarnings = [
     # Inside arq 0.28.0 (it calls redis-py's renamed close()); not DepScout's code.

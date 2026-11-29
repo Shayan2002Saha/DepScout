@@ -340,7 +340,7 @@ The resolved configuration is snapshotted onto the job at creation, so every rep
 
 Small models call tools less reliably than frontier APIs, so each configured model carries a profile: context window, native tool-calling support, parallel tool calls, and a max-steps budget.
 
-**The Phase 3 default (DS-54, ADR-0006):** `qwen3.5:4b` through LangChain's Ollama chat model (the OpenAI-compatible client stays for other providers), with 16,384 tokens of context, native tool calls, parallel calls allowed, at most 8 steps and no thinking phase. Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0` and `OLLAMA_NUM_PARALLEL=1`, which fits the model fully on a 6 GB GPU. `qwen3:8b` judged better in the spike but needs at least 8 GB of GPU memory.
+**The Phase 3 default (DS-54, ADR-0006):** `qwen3.5:4b` through LangChain's Ollama chat model (the OpenAI-compatible client stays for other providers), with 16,384 tokens of context, native tool calls, parallel calls allowed, at most 8 steps and no thinking phase. Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, which fits the model fully on a 6 GB GPU; how many requests it answers at once is `DEPSCOUT_OLLAMA_PARALLEL` (1 by default; on the 6 GB card, 2 measured about 1.75 times the throughput for 0.4 GB more). `qwen3:8b` judged better in the spike but needs at least 8 GB of GPU memory.
 
 - A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call.
 - Every tool call is validated against the tool's JSON Schema before execution. On failure, the validation error goes back to the model for one repair attempt, then the job fails cleanly.
@@ -415,7 +415,7 @@ The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization
 
 - **Backend-for-frontend:** the App API does the OIDC login (authorization code + PKCE) and keeps the tokens on the server; the browser gets only an `HttpOnly` session cookie, so no token is ever readable by page scripts.
 - **Sign-in always asks for the password** (`prompt=login`), even when the browser is already signed in to Keycloak.
-- **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity.
+- **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity. Keycloak can't end one app's login alone (revoking the web app's token also signs the browser out, measured in DS-58), so the App API forgets its own session and tokens without telling Keycloak, and stops the user's runs itself.
 - **The agent calls the MCP server with a token for the user** (DS-53, ADR-0006). A separate agent client exchanges the user's web-app token when a run is submitted, for `depscout-mcp` and the run's scopes, with a refresh token tied to the user's web session. It is stored encrypted in the run's Postgres row (never in the queue), renewed into 5-minute access tokens by the worker, and deleted when the run ends. Signing out of the web app stops the user's runs: they end as `needs_review` ("authorization ended"). No DPoP in Phase 3; FastMCP doesn't verify it (Phase 6).
 
 ### App-side RBAC
@@ -560,14 +560,15 @@ depscout/
 │   ├── sandbox/               # sandbox image, honeytokens, capture agent
 │   └── store/                 # Postgres tables and Alembic migrations for assessment runs (DS-57)
 ├── apps/
-│   ├── api/                   # FastAPI: jobs, reports, teams, provider settings, secrets
-│   │   ├── routes/
-│   │   ├── rbac.py
-│   │   └── secrets.py         # envelope encryption
+│   ├── api/                   # FastAPI backend-for-frontend, under /app (DS-58)
+│   │   ├── app.py             # routes: sign-in, sign-out, session; CSRF, limits, renewal
+│   │   ├── oidc.py            # the Keycloak login: authorization code + PKCE, ID token checks
+│   │   ├── sessions.py        # server-side sessions, sealed in Redis
+│   │   └── settings.py
 │   ├── workers/               # depscout-worker: runs queued tool jobs (no MCP server); pipeline workers later
 │   └── web/                   # React SPA
 ├── deploy/
-│   ├── compose/               # docker-compose.yml, Caddyfile, keycloak realm, redis ACL rules, .env.example
+│   ├── compose/               # docker-compose.yml (MCP stack), docker-compose.app.yml (+ web app, agent), Caddyfile, keycloak realm, redis ACL rules, .env.example
 │   ├── helm/                  # chart per service, KEDA ScaledObjects
 │   └── grafana/               # dashboards as code
 ├── evals/
