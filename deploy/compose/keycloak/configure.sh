@@ -69,6 +69,53 @@ if [ "$events" != "true,$(( EVENT_DAYS * 86400 ))" ]; then
   echo "realm: event log on, kept $EVENT_DAYS days"
 fi
 
+# The web app's client (DS-58): its backend signs people in (authorization code with PKCE) and
+# keeps their tokens on the server. The realm file has it for new installs; this adds it to
+# realms imported earlier, and keeps its callback address and secret in line with .env.
+WEB_CALLBACK="https://${DEPSCOUT_PUBLIC_HOST:-localhost}/app/callback"
+WEB=$(id_of clients -q clientId=depscout-web)
+if [ -z "$WEB" ]; then
+  cat > /tmp/depscout-web.json <<EOF
+{
+  "clientId": "depscout-web",
+  "name": "DepScout web app",
+  "description": "The web app's backend (App API, DS-58): signs people in and keeps their tokens on the server",
+  "enabled": true, "publicClient": false, "clientAuthenticatorType": "client-secret",
+  "secret": "${DEPSCOUT_WEB_CLIENT_SECRET}",
+  "standardFlowEnabled": true, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false, "consentRequired": false, "frontchannelLogout": false,
+  "protocol": "openid-connect",
+  "redirectUris": ["${WEB_CALLBACK}"], "webOrigins": [],
+  "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": ""},
+  "defaultClientScopes": ["basic", "roles", "profile"], "optionalClientScopes": [],
+  "protocolMappers": [
+    {"name": "teams (groups)", "protocol": "openid-connect",
+     "protocolMapper": "oidc-group-membership-mapper",
+     "config": {"full.path": "true", "claim.name": "groups", "id.token.claim": "true",
+                "access.token.claim": "false", "userinfo.token.claim": "false",
+                "introspection.token.claim": "false"}},
+    {"name": "realm roles (ID token)", "protocol": "openid-connect",
+     "protocolMapper": "oidc-usermodel-realm-role-mapper",
+     "config": {"claim.name": "realm_access.roles", "jsonType.label": "String",
+                "multivalued": "true", "id.token.claim": "true", "access.token.claim": "false",
+                "userinfo.token.claim": "false", "introspection.token.claim": "false"}}
+  ]
+}
+EOF
+  "$KCADM" create clients -r "$REALM" -f /tmp/depscout-web.json >/dev/null
+  rm -f /tmp/depscout-web.json
+  echo "depscout-web: created"
+else
+  if [ "$("$KCADM" get "clients/$WEB" -r "$REALM" --fields redirectUris --format csv --noquotes)" != "$WEB_CALLBACK" ]; then
+    "$KCADM" update "clients/$WEB" -r "$REALM" -s "redirectUris=[\"$WEB_CALLBACK\"]"
+    echo "depscout-web: callback set to $WEB_CALLBACK"
+  fi
+  if [ "$("$KCADM" get "clients/$WEB/client-secret" -r "$REALM" --fields value --format csv --noquotes)" != "$DEPSCOUT_WEB_CLIENT_SECRET" ]; then
+    "$KCADM" update "clients/$WEB" -r "$REALM" -s "secret=$DEPSCOUT_WEB_CLIENT_SECRET"
+    echo "depscout-web: secret updated from .env"
+  fi
+fi
+
 # Self-registered apps (MCP clients registering themselves, DS-36) never expire, and the realm
 # allows 100 (the anti-abuse limit): unused ones would pile up until no one can connect a new
 # app. Keycloak doesn't record when an app was last used, so this does: an app with no sessions

@@ -1,6 +1,6 @@
-# Give Ollama an NVIDIA GPU (DS-56; EXPLANATION §6.4). Use it on top of the main file:
+# Give Ollama an NVIDIA GPU (DS-56; EXPLANATION §6.4). Use it on top of the app file:
 #
-#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.gpu.yml up -d
+#   docker compose -f deploy/compose/docker-compose.app.yml -f deploy/compose/docker-compose.gpu.yml up -d
 #
 # Needs the NVIDIA driver on the host and NVIDIA's Container Toolkit in Docker (on WSL, the driver
 # comes from Windows; the toolkit is installed inside WSL). Without them, Docker refuses to start

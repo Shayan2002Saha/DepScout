@@ -1,0 +1,27 @@
+[project]
+name = "depscout-api"
+version = "0.0.1"
+description = "DepScout's App API: the web app's backend-for-frontend, with the Keycloak login"
+requires-python = ">=3.12"
+dependencies = [
+    "depscout-core",
+    "depscout-queue",
+    # The web framework (PLAN.md); on the Starlette the MCP server already uses.
+    "fastapi>=0.142.2,<0.143",
+    "uvicorn>=0.54",
+    "httpx>=0.28",
+    # Verifying Keycloak's ID tokens (RS256), and sealing sessions (AES-GCM).
+    "pyjwt[crypto]>=2.15",
+    "cryptography>=45",
+]
+
+[project.scripts]
+depscout-api = "depscout_api.__main__:main"
+
+[tool.uv.sources]
+depscout-core = { workspace = true }
+depscout-queue = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

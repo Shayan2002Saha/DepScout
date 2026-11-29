@@ -23,7 +23,7 @@ never used. Without a login (stdio), jobs have no owner and anyone can see them.
 import asyncio
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -111,6 +111,34 @@ def may_see(owner: Identity | None, caller: Identity | None) -> bool:
     if caller is None:
         return False
     return caller.subject == owner.subject or bool(caller.admin_of & owner.teams)
+
+
+# Teams are Keycloak groups: /teams/<name> for members, /teams/<name>/admins for its admins. The
+# token's "groups" claim lists the person's groups by path (a mapper on each DepScout scope,
+# and on the web app's client).
+TEAMS_GROUP = "/teams/"
+ADMINS_SUBGROUP = "admins"
+
+
+def identity_from_claims(claims: Mapping[str, Any]) -> Identity | None:
+    """The person behind a token, with their teams, or None if the token names no subject."""
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject:
+        return None
+    groups = claims.get("groups")
+    paths: Iterable[Any] = groups if isinstance(groups, list) else ()
+    teams: set[str] = set()
+    admin_of: set[str] = set()
+    for path in paths:
+        if not isinstance(path, str) or not path.startswith(TEAMS_GROUP):
+            continue
+        parts = path[len(TEAMS_GROUP) :].split("/")
+        if len(parts) == 1 and parts[0]:
+            teams.add(parts[0])
+        elif len(parts) == 2 and parts[0] and parts[1] == ADMINS_SUBGROUP:
+            teams.add(parts[0])
+            admin_of.add(parts[0])
+    return Identity(subject=subject, teams=frozenset(teams), admin_of=frozenset(admin_of))
 
 
 class JobsError(Exception):
