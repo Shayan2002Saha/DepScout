@@ -5,7 +5,7 @@ description = "DepScout workspace root: evidence-backed due diligence for PyPI p
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["depscout-core", "depscout-mcp", "depscout-queue", "depscout-scanner", "depscout-setup",
-    "depscout-worker"]
+    "depscout-store", "depscout-worker"]
 
 [dependency-groups]
 dev = ["mypy", "pytest", "ruff"]
@@ -28,6 +28,7 @@ depscout-mcp = { workspace = true }
 depscout-setup = { workspace = true }
 depscout-queue = { workspace = true }
 depscout-scanner = { workspace = true }
+depscout-store = { workspace = true }
 depscout-worker = { workspace = true }
 
 [tool.ruff]
@@ -47,9 +48,12 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["depscout_core", "depscout_mcp", "depscout_queue", "depscout_setup", "depscout_worker"]
+known-first-party = ["depscout_core", "depscout_mcp", "depscout_queue", "depscout_setup", "depscout_store",
+    "depscout_worker"]
 
 [tool.ruff.lint.per-file-ignores]
+# Migrations are frozen records drafted by Alembic: their SQL checks stay on one line.
+"**/migrations/versions/*" = ["E501"]
 "{**/tests/**,evals/**}" = [
     "S101",  # assert is how pytest works
     "S105", "S106",  # tests use fake tokens and page cursors, not real secrets
@@ -59,7 +63,8 @@ known-first-party = ["depscout_core", "depscout_mcp", "depscout_queue", "depscou
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-mypy_path = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests", "evals"]
+mypy_path = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
+    "packages/store/tests", "evals"]
 files = ["packages/*/src", "packages/*/tests", "apps/*/src", "apps/*/tests", "scripts", "evals"]
 # evals/conftest.py only wires pytest hooks; checking it would clash with the core tests' conftest.
 exclude = ["^evals/conftest\\.py$"]
@@ -71,7 +76,8 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "evals"]
-pythonpath = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests", "evals"]
+pythonpath = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
+    "packages/store/tests", "evals"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
 filterwarnings = [
     # Inside arq 0.28.0 (it calls redis-py's renamed close()); not DepScout's code.
@@ -80,5 +86,6 @@ filterwarnings = [
 markers = [
     "guarddog: runs the real GuardDog scanner (installed from tools/scanners)",
     "redis: needs a real Redis (DEPSCOUT_TEST_REDIS_URL)",
+    "postgres: needs a real Postgres (DEPSCOUT_TEST_DATABASE_URL)",
     "redis_tls: needs a TLS Redis (DEPSCOUT_TEST_REDIS_TLS_*)",
 ]

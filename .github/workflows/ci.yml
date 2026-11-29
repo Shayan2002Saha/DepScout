@@ -27,6 +27,17 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+      # A real Postgres for the store's tests (marked `postgres`, DS-57): migrations on an empty
+      # database, and the rules the database enforces. The same image as the Compose stack. The
+      # password is a throwaway for this runner only.
+      postgres:
+        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s
+          --health-retries 15
     steps:
       # Actions are pinned to full commit SHAs (a tag can be moved to point at other code).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +82,9 @@ jobs:
           DEPSCOUT_TEST_REDIS_URL: redis://localhost:6379/0
           # Fail, rather than skip, the Redis and TLS tests if either Redis is missing.
           DEPSCOUT_REQUIRE_REDIS: "1"
+          DEPSCOUT_TEST_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/postgres
+          # Fail, rather than skip, the Postgres tests if Postgres is missing.
+          DEPSCOUT_REQUIRE_POSTGRES: "1"
           DEPSCOUT_GUARDDOG: tools/scanners/.venv/bin/guarddog
           # Fail, rather than skip, the real-GuardDog tests if the scanner is missing.
           DEPSCOUT_REQUIRE_GUARDDOG: "1"

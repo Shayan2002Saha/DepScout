@@ -70,6 +70,13 @@ eval "$(scripts/start_test_redis_tls.sh)"
 DEPSCOUT_TEST_REDIS_URL=redis://127.0.0.1:6390/0 uv run pytest
 ```
 
+The database tests need a Postgres they may create databases on, and are skipped without one:
+
+```bash
+docker run -d --rm --name depscout-test-postgres -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=test postgres:18.6-alpine
+DEPSCOUT_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:5433/postgres uv run pytest
+```
+
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
 ```bash

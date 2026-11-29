@@ -29,6 +29,7 @@ COPY packages/core/pyproject.toml packages/core/
 COPY packages/mcp-server/pyproject.toml packages/mcp-server/
 COPY packages/queue/pyproject.toml packages/queue/
 COPY packages/setup/pyproject.toml packages/setup/
+COPY packages/store/pyproject.toml packages/store/
 COPY apps/workers/pyproject.toml apps/workers/
 COPY apps/scanner/pyproject.toml apps/scanner/
 
