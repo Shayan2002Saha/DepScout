@@ -14,6 +14,7 @@ from arq.connections import ArqRedis, create_pool
 
 from depscout_api.app import create_app
 from depscout_api.oidc import Oidc
+from depscout_api.runs import ArqRunQueue, RunQueue, RunStore
 from depscout_api.sessions import MemoryStore, RawStore, RedisStore, Sealer, Sessions
 from depscout_api.settings import ApiSettings, SettingsError
 from depscout_core.ratelimit import Counter, MemoryCounter
@@ -50,19 +51,24 @@ def main() -> None:
         async def connection() -> ArqRedis:
             nonlocal pool
             if pool is None:
-                # JSON, never pickle, like every DepScout connection (ADR-0003), though the
-                # App API queues no jobs yet.
+                # JSON, never pickle, like every DepScout connection (ADR-0003).
                 pool = await create_pool(redis, job_serializer=dumps, job_deserializer=loads)
             return pool
 
         store, limiter = RedisStore(connection), RedisCounter(connection)
+        queue: RunQueue | None = ArqRunQueue(connection)
     else:
         logger.warning("no DEPSCOUT_REDIS_URL: sessions kept in memory (one App API copy only)")
         store, limiter = MemoryStore(), MemoryCounter()
+        queue = None
+
+    runs = RunStore.connect(settings.database_url) if settings.database_url else None
+    if runs is None or queue is None:
+        logger.warning("runs are off: they need DEPSCOUT_DATABASE_URL and DEPSCOUT_REDIS_URL")
 
     http = httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5))
     app = create_app(settings, Sessions(store, Sealer(settings.secret_key)), Oidc(settings, http),
-                     limiter)  # fmt: skip
+                     limiter, runs=runs, queue=queue)  # fmt: skip
     port = int(os.environ.get("DEPSCOUT_API_PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port, access_log=False, log_config=None)  # noqa: S104
 

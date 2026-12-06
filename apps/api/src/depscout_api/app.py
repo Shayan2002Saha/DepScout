@@ -8,23 +8,49 @@
 | ``GET /app/api/session``| Who is signed in, and the CSRF token for changing requests |
 | ``GET /app/health``     | Health check |
 
+Assessment runs (DS-59; ``runs``), for the runs the caller may see:
+
+| Path                                  | What |
+| ------------------------------------- | ---- |
+| ``POST /app/api/runs``                | Submit a run (queued for an agent worker) |
+| ``GET /app/api/runs``                 | The runs you may see, newest first |
+| ``GET /app/api/runs/{id}``            | A run's state and steps (poll it every few seconds) |
+| ``GET /app/api/runs/{id}/report``     | Its report, once there is one |
+| ``POST /app/api/runs/{id}/cancel``    | Cancel your own unfinished run |
+
 No token ever leaves the server: responses carry names, roles and teams, never tokens.
 """
 
+import hashlib
 import logging
 import secrets
 import time
+import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from depscout_api.oidc import Oidc, OidcError, SessionEnded, Tokens, new_secret
+from depscout_api.runs import (
+    SIGN_IN_ENDED,
+    ReportView,
+    RunDetail,
+    RunQueue,
+    RunRequest,
+    RunStore,
+    RunSummary,
+    StepView,
+    TooManyRuns,
+    summary,
+)
 from depscout_api.sessions import LOGIN_SECONDS, PendingLogin, Sessions, WebSession
 from depscout_api.settings import PREFIX, ApiSettings
 from depscout_core.jobs import identity_from_claims
 from depscout_core.ratelimit import Counter, Limit, user_key
+from depscout_store.credentials import seal
 
 logger = logging.getLogger("depscout_api")
 
@@ -45,6 +71,8 @@ def create_app(
     oidc: Oidc,
     limiter: Counter,
     clock: Callable[[], float] = time.time,
+    runs: RunStore | None = None,
+    queue: RunQueue | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="DepScout App API", docs_url=None, redoc_url=None, openapi_url=None
@@ -86,6 +114,7 @@ def create_app(
         realm_access = claims.get("realm_access")
         roles = realm_access.get("roles", []) if isinstance(realm_access, dict) else []
         name = claims.get("preferred_username") or claims.get("name") or identity.subject
+        sid = claims.get("sid")
         return WebSession(
             subject=identity.subject,
             name=str(name),
@@ -99,6 +128,7 @@ def create_app(
             access_expires_at=tokens.access_expires_at,
             refresh_expires_at=tokens.refresh_expires_at,
             created_at=clock(),
+            sign_in_ref=hashlib.sha256(sid.encode()).hexdigest() if isinstance(sid, str) else "",
         )
 
     # --- Who is asking ------------------------------------------------------------------------
@@ -115,8 +145,11 @@ def create_app(
                 claims = await oidc.id_claims(tokens.id_token, nonce=None)
                 session = session_from(tokens, claims, session.csrf_token)
             except SessionEnded:
-                # Signed out on the account page, access removed, or the 24 hours are up.
+                # Signed out on the account page, access removed, or the 24 hours are up. The
+                # sign-in's runs can't renew either: end them now, not at their next step.
                 await sessions.delete(session_id)
+                if runs is not None:
+                    await runs.stop_sign_in(session.sign_in_ref, SIGN_IN_ENDED)
                 raise HTTPException(401, "your sign-in has ended; sign in again") from None
             except OidcError as error:
                 logger.warning("token renewal failed: %s", error)
@@ -227,6 +260,11 @@ def create_app(
             if not secrets.compare_digest(sent.encode(), session.csrf_token.encode()):
                 raise HTTPException(403, "missing or wrong CSRF token")
             await sessions.delete(session_id)
+            if runs is not None:
+                # Stopped by DepScout, since Keycloak isn't told (ADR-0006, amended).
+                stopped = await runs.stop_sign_in(session.sign_in_ref)
+                if stopped:
+                    logger.info("signed out: %d unfinished runs stopped", stopped)
         response = JSONResponse(
             {"signed_out": True, "message": SIGNED_OUT_MESSAGE, "account_url": settings.account_url}
         )
@@ -247,6 +285,123 @@ def create_app(
             "csrf_token": session.csrf_token,
             "account_url": settings.account_url,
         }
+
+    # --- Assessment runs (DS-59) ---------------------------------------------------------------
+
+    def run_store() -> RunStore:
+        if runs is None or queue is None or settings.run_key is None:
+            raise HTTPException(503, "runs aren't available on this server")
+        return runs
+
+    def run_services() -> tuple[RunStore, RunQueue, bytes]:
+        store = run_store()
+        if queue is None or settings.run_key is None:
+            raise HTTPException(503, "runs aren't available on this server")
+        return store, queue, settings.run_key
+
+    def not_found() -> HTTPException:
+        # The same answer whether the run doesn't exist or isn't yours to see.
+        return HTTPException(404, "no run with this ID")
+
+    @router.post("/api/runs", status_code=202)
+    async def submit(
+        body: RunRequest, session: Annotated[WebSession, Depends(csrf_checked)]
+    ) -> RunSummary:
+        store, run_queue, run_key = run_services()
+        refusal = await limiter.hit(
+            [(f"{user_key(session.subject)}:runs", Limit(settings.runs_per_minute, 60))]
+        )
+        if refusal is not None:
+            raise HTTPException(
+                429,
+                f"too many runs submitted: {refusal.limit.describe()} per user",
+                headers={"Retry-After": str(refusal.retry_after)},
+            )
+        run_id = uuid.uuid4()
+        try:
+            credential = await oidc.exchange_for_agent(session.access_token)
+        except SessionEnded:
+            raise HTTPException(401, "your sign-in has ended; sign in again") from None
+        except OidcError as error:
+            logger.warning("agent token exchange failed: %s", error)
+            raise HTTPException(503, "the sign-in service is unavailable") from None
+        sealed = seal(run_key, run_id, credential)
+        try:
+            job = await store.submit(run_id, session.identity(), body, session.sign_in_ref,
+                                     sealed, settings.active_runs)  # fmt: skip
+        except TooManyRuns as error:
+            raise HTTPException(429, str(error)) from None
+        try:
+            await run_queue.enqueue(run_id)
+        except Exception as error:  # Redis down, or anything else: the run must not dangle
+            logger.warning("run couldn't be queued: %s", type(error).__name__)
+            await store.mark_not_queued(run_id)
+            raise HTTPException(503, "the run couldn't be queued; submit it again") from None
+        return summary(job, session.identity())
+
+    @router.get("/api/runs")
+    async def list_runs(
+        session: Annotated[WebSession, Depends(signed_in)],
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        before: datetime | None = None,
+    ) -> list[RunSummary]:
+        caller = session.identity()
+        jobs = await run_store().list_visible(caller, limit, before)
+        return [summary(job, caller) for job in jobs]
+
+    @router.get("/api/runs/{run_id}")
+    async def run_detail(
+        run_id: uuid.UUID, session: Annotated[WebSession, Depends(signed_in)]
+    ) -> RunDetail:
+        store, caller = run_store(), session.identity()
+        job = await store.get(run_id, caller)
+        if job is None:
+            raise not_found()
+        steps = [
+            StepView(
+                step=s.step,
+                node=s.node,
+                tool=s.tool,
+                status=s.status,
+                error=s.error,
+                started_at=s.started_at,
+                finished_at=s.finished_at,
+            )
+            for s in await store.steps(run_id)
+        ]
+        has_report = await store.report(run_id) is not None
+        return RunDetail(**summary(job, caller).model_dump(), steps=steps, has_report=has_report)
+
+    @router.get("/api/runs/{run_id}/report")
+    async def run_report(
+        run_id: uuid.UUID, session: Annotated[WebSession, Depends(signed_in)]
+    ) -> ReportView:
+        store = run_store()
+        if await store.get(run_id, session.identity()) is None:
+            raise not_found()
+        report = await store.report(run_id)
+        if report is None:
+            raise HTTPException(404, "this run has no report yet")
+        return ReportView(
+            outcome=report.outcome, floor=report.floor, rules_version=report.rules_version,
+            summary=report.summary, claims=report.claims,
+            model_report_rejected=report.model_report_rejected, created_at=report.created_at,
+        )  # fmt: skip
+
+    @router.post("/api/runs/{run_id}/cancel")
+    async def cancel(
+        run_id: uuid.UUID, session: Annotated[WebSession, Depends(csrf_checked)]
+    ) -> RunSummary:
+        store, caller = run_store(), session.identity()
+        job = await store.get(run_id, caller)
+        if job is None:
+            raise not_found()
+        if job.owner_sub != caller.subject:
+            raise HTTPException(403, "only the run's owner can cancel it")
+        if not await store.cancel(run_id, caller.subject):
+            raise HTTPException(409, "this run has already finished")
+        updated = await store.get(run_id, caller)
+        return summary(updated or job, caller)
 
     app.include_router(router)
     return app

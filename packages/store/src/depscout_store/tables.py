@@ -35,7 +35,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from depscout_core.models import Outcome
@@ -98,7 +98,13 @@ class Job(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
     owner_sub: Mapped[str] = mapped_column(String(255))  # the Keycloak user's `sub`
-    team: Mapped[str | None] = mapped_column(String(255))  # a Keycloak group path, if any
+    # The owner's teams when they submitted: an admin of any of them may see the run (§5.9).
+    owner_teams: Mapped[list[str]] = mapped_column(
+        ARRAY(String(255)), server_default=text("'{}'::varchar[]")
+    )
+    # A fingerprint (SHA-256) of the Keycloak sign-in the run came from: signing out of the web
+    # app stops that sign-in's runs (DS-59).
+    session_ref: Mapped[str | None] = mapped_column(String(64))
     package: Mapped[str] = mapped_column(String(255))
     version: Mapped[str | None] = mapped_column(String(100))
     compare_to: Mapped[str | None] = mapped_column(String(100))
@@ -132,6 +138,8 @@ class Job(Base):
         ),
         CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="tokens"),
         Index(None, "owner_sub", "created_at"),
+        Index(None, "owner_teams", postgresql_using="gin"),
+        Index(None, "session_ref"),
         Index(None, "state"),
     )
 

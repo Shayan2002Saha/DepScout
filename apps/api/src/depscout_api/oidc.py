@@ -22,6 +22,13 @@ import jwt
 from depscout_api.settings import ApiSettings
 
 SCOPE = "openid profile"
+# What a run's agent may ask DepScout's MCP server for; Keycloak narrows it to the user's roles.
+AGENT_SCOPES = "registry:read vuln:read analysis:static assess:run jobs:read"
+AGENT_AUDIENCE = "depscout-mcp"
+EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+# Token *types* (RFC 8693 names), not tokens.
+ACCESS_TOKEN = "urn:ietf:params:oauth:token-type:access_token"  # noqa: S105
+REFRESH_TOKEN = "urn:ietf:params:oauth:token-type:refresh_token"  # noqa: S105
 LEEWAY = 30  # seconds of clock difference tolerated between Keycloak and DepScout
 
 
@@ -91,6 +98,42 @@ class Oidc:
         return await self._token_request(
             {"grant_type": "refresh_token", "refresh_token": refresh_token}
         )
+
+    async def exchange_for_agent(self, access_token: str) -> str:
+        """The agent's refresh token for a run, from the user's web-app login (DS-53).
+
+        The agent client asks Keycloak to exchange the user's access token for one addressed to
+        DepScout's MCP server, with the run's scopes, and a refresh token tied to the user's
+        sign-in (``SAME_SESSION``): renewable only while they're signed in. The subject stays the
+        user. Only the refresh token is returned: the agent renews from it.
+        """
+        if not self.settings.agent_client_secret:
+            raise OidcError("the agent client isn't configured")
+        try:
+            response = await self.http.post(
+                self.settings.token_endpoint,
+                data={
+                    "grant_type": EXCHANGE,
+                    "subject_token": access_token,
+                    "subject_token_type": ACCESS_TOKEN,
+                    "requested_token_type": REFRESH_TOKEN,
+                    "audience": AGENT_AUDIENCE,
+                    "scope": AGENT_SCOPES,
+                    "client_id": self.settings.agent_client_id,
+                    "client_secret": self.settings.agent_client_secret,
+                },
+            )
+        except httpx.HTTPError as error:
+            raise OidcError(f"Keycloak unreachable ({type(error).__name__})") from None
+        if response.status_code == 400 and _error(response) in ("invalid_grant", "invalid_request"):
+            # The user's token is no longer valid: their sign-in has ended.
+            raise SessionEnded("Keycloak refused the exchange: the login has ended")
+        if response.status_code != 200:
+            raise OidcError(f"Keycloak's token exchange answered HTTP {response.status_code}")
+        refresh = response.json().get("refresh_token")
+        if not isinstance(refresh, str) or not refresh:
+            raise OidcError("Keycloak's exchange returned no refresh token")
+        return refresh
 
     async def _token_request(self, form: dict[str, str]) -> Tokens:
         now = self.clock()

@@ -80,9 +80,23 @@ def _calls(name: str) -> list[tuple[Path, ast.Call]]:
     return found
 
 
+def _imports_from_arq(path: Path, name: str) -> bool:
+    """Whether ``name`` in this file is arq's (``from arq... import name``)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return any(
+        isinstance(node, ast.ImportFrom)
+        and (node.module or "").split(".")[0] == "arq"
+        and any(alias.name == name and alias.asname is None for alias in node.names)
+        for node in ast.walk(tree)
+    )
+
+
 def test_arq_jobs_are_made_in_one_place_only() -> None:
-    """arq's Job reads with pickle unless given a deserializer; only _arq_job makes one."""
-    places = _calls("Job")
+    """arq's Job reads with pickle unless given a deserializer; only _arq_job makes one.
+
+    Only arq's ``Job`` counts: the store's ``Job`` (a run's database row, DS-57) shares the name.
+    """
+    places = [(path, call) for path, call in _calls("Job") if _imports_from_arq(path, "Job")]
     assert [path.name for path, _ in places] == ["runner.py"]
     ((_, call),) = places
     assert any(k.arg == "_deserializer" for k in call.keywords)

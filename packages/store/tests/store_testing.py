@@ -47,6 +47,13 @@ def empty_database() -> Iterator[str]:
         admin.dispose()
 
 
+def as_user(url: str, user: str, password: str) -> str:
+    """The same address, logged in as another user."""
+    parts = urlsplit(url)
+    netloc = f"{user}:{password}@{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
 @contextmanager
 def owned_by_new_user(url: str) -> Iterator[str]:
     """The same database, handed to a new login with a random password and no superpowers."""

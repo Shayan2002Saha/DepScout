@@ -116,6 +116,45 @@ else
   fi
 fi
 
+# The agent's client (DS-53, DS-59): exchanges a user's web-app token for one to DepScout's MCP
+# server (standard token exchange), with a refresh token tied to the user's sign-in. No sign-in
+# flows of its own. The web app's tokens name it in their audience, which allows the exchange.
+AGENT=$(id_of clients -q clientId=depscout-agent)
+if [ -z "$AGENT" ]; then
+  cat > /tmp/depscout-agent.json <<EOF
+{
+  "clientId": "depscout-agent",
+  "name": "DepScout agent",
+  "description": "Runs assessments for a user (DS-53, DS-59): exchanges the user's web-app token for one to DepScout's MCP server, renewable only while the user is signed in",
+  "enabled": true, "publicClient": false, "clientAuthenticatorType": "client-secret",
+  "secret": "${DEPSCOUT_AGENT_CLIENT_SECRET}",
+  "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false, "consentRequired": false, "frontchannelLogout": false,
+  "protocol": "openid-connect",
+  "attributes": {"standard.token.exchange.enabled": "true",
+                 "standard.token.exchange.enableRefreshRequestedTokenType": "SAME_SESSION"},
+  "defaultClientScopes": ["basic", "roles"],
+  "optionalClientScopes": ["registry:read", "vuln:read", "analysis:static", "assess:run", "jobs:read"]
+}
+EOF
+  "$KCADM" create clients -r "$REALM" -f /tmp/depscout-agent.json >/dev/null
+  rm -f /tmp/depscout-agent.json
+  echo "depscout-agent: created"
+elif [ "$("$KCADM" get "clients/$AGENT/client-secret" -r "$REALM" --fields value --format csv --noquotes)" != "$DEPSCOUT_AGENT_CLIENT_SECRET" ]; then
+  "$KCADM" update "clients/$AGENT" -r "$REALM" -s "secret=$DEPSCOUT_AGENT_CLIENT_SECRET"
+  echo "depscout-agent: secret updated from .env"
+fi
+WEB=$(id_of clients -q clientId=depscout-web)
+if ! "$KCADM" get "clients/$WEB/protocol-mappers/models" -r "$REALM" --fields name --format csv --noquotes | grep -qx "audience depscout-agent"; then
+  "$KCADM" create "clients/$WEB/protocol-mappers/models" -r "$REALM" \
+    -s name="audience depscout-agent" -s protocol=openid-connect \
+    -s protocolMapper=oidc-audience-mapper \
+    -s 'config."included.client.audience"=depscout-agent' \
+    -s 'config."access.token.claim"=true' -s 'config."id.token.claim"=false' \
+    -s 'config."introspection.token.claim"=true' >/dev/null
+  echo "depscout-web: tokens now name depscout-agent in their audience"
+fi
+
 # Self-registered apps (MCP clients registering themselves, DS-36) never expire, and the realm
 # allows 100 (the anti-abuse limit): unused ones would pile up until no one can connect a new
 # app. Keycloak doesn't record when an app was last used, so this does: an app with no sessions
