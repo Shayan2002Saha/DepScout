@@ -1,9 +1,10 @@
-# DepScout images, built from one file with four targets (EXPLANATION §5.5, §5.11, §5.14, §6.6):
+# DepScout images, built from one file with five targets (EXPLANATION §5.5, §5.11, §5.14, §6.6):
 #
 #   docker build --target server -t depscout-server:dev .     # the MCP server, no scanners
 #   docker build --target worker -t depscout-worker:dev .     # the worker: the slow checks
 #   docker build --target scanner -t depscout-scanner:dev .   # GuardDog, run with no network
 #   docker build --target api -t depscout-api:dev .           # the web app's backend (Phase 3)
+#   docker build --target agent -t depscout-agent:dev .       # the agent workers (Phase 3)
 #
 # The server faces the network and never runs a slow check itself: it queues jobs on Redis. The
 # worker runs them, with no MCP server, web server or FastMCP, and hands each GuardDog scan to the
@@ -33,6 +34,7 @@ COPY packages/mcp-server/pyproject.toml packages/mcp-server/
 COPY packages/queue/pyproject.toml packages/queue/
 COPY packages/setup/pyproject.toml packages/setup/
 COPY packages/store/pyproject.toml packages/store/
+COPY apps/agent-worker/pyproject.toml apps/agent-worker/
 COPY apps/api/pyproject.toml apps/api/
 COPY apps/workers/pyproject.toml apps/workers/
 COPY apps/scanner/pyproject.toml apps/scanner/
@@ -69,6 +71,17 @@ COPY packages/store packages/store
 COPY apps/api apps/api
 RUN uv sync --locked --no-dev --no-editable --package depscout-api
 
+# --- Build: the agent workers' environment (no MCP server, no FastAPI, no scanners) -----------
+FROM sources AS build-agent
+RUN uv sync --locked --no-dev --no-install-workspace --package depscout-agent-worker
+COPY packages/core packages/core
+COPY packages/queue packages/queue
+COPY packages/store packages/store
+COPY packages/llm-providers packages/llm-providers
+COPY packages/agent packages/agent
+COPY apps/agent-worker apps/agent-worker
+RUN uv sync --locked --no-dev --no-editable --package depscout-agent-worker
+
 # --- Build: the scanners, in their own locked environment ------------------------------------
 FROM ${PYTHON_IMAGE} AS scanners
 COPY --from=uv /uv /usr/local/bin/uv
@@ -102,6 +115,14 @@ COPY --from=build-api /app/.venv /app/.venv
 USER depscout
 EXPOSE 8000
 CMD ["depscout-api"]
+
+# --- Agent workers ---------------------------------------------------------------------------
+# Assessment runs from the pipeline queue (DS-62): the model, DepScout's tools over MCP as the
+# run's user, Postgres. Listens on no port.
+FROM runtime AS agent
+COPY --from=build-agent /app/.venv /app/.venv
+USER depscout
+CMD ["depscout-agent-worker"]
 
 # --- Worker ----------------------------------------------------------------------------------
 # No GuardDog: in the Compose stack, scans go to the scanner below (DEPSCOUT_SCAN_DIR).

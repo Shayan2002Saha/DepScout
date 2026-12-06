@@ -91,7 +91,7 @@ DEPSCOUT_MCP_TOKEN=... DEPSCOUT_LLM_BASE_URL=http://127.0.0.1:11434 \
   uv run depscout-agent urllib3 --version 1.26.5 --question "Which version should I use?"
 ```
 
-In the stack, the agent workers run assessments for the web app instead (EXPLANATION §6.9).
+In the stack, the agent workers run assessments for the web app instead (EXPLANATION §6.10).
 
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
@@ -226,7 +226,7 @@ with Compose.
 | File | Runs |
 | --- | --- |
 | `deploy/compose/docker-compose.yml` | **The MCP stack:** a Caddy proxy (the one public entry point, with HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a worker that runs the slow checks, and a scanner that runs GuardDog with no network at all |
-| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB); a one-off `migrate` service brings the database up to date before the App API starts |
+| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs), Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) and the agent workers (`agent`: they run the web app's assessments with the model, calling DepScout's tools as the user); a one-off `migrate` service brings the database up to date before the App API starts |
 
 ```bash
 uv run depscout-setup                                                  # once: creates deploy/compose/.env
@@ -331,7 +331,8 @@ call over a limit is refused with how long to wait.
 the test accounts and checks the running stack end to end: which tools each login sees and may
 call, logins refused without a DepScout token, an assessment through the worker and the scanner,
 who can see a job, rate limits, both server copies answering, the scanner's isolation, the account
-page and the consent page. It prints PASS or FAIL per check and never a secret; it needs the
+page and the consent page; with the app stack, also the web app's sign-in and runs, and a run
+going from the web app to a report on an agent worker. It prints PASS or FAIL per check and never a secret; it needs the
 internet, so it isn't part of CI.
 
 **Signing out and disconnecting apps.** Signing out (on the account page, or Keycloak's logout page)

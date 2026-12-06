@@ -247,7 +247,7 @@ External MCP clients calling `assess_package` get the same rule-based outcome, s
 ### Limits and durability
 
 - **Step budget:** LangGraph's recursion limit plus the model's capability profile cap the loop (for example, fewer steps for a small local model).
-- **Time and token budgets** per job; exceeding either ends the run as `needs_review` with partial evidence.
+- **Time and token budgets** per job (by default 15 minutes and 200,000 model tokens, both configurable; DS-62); exceeding either ends the run as `needs_review` with partial evidence.
 - **Checkpoint after every node** via the Postgres checkpointer with `thread_id = job_id`; a crashed worker's job resumes on another worker.
 - **Interrupts** pause a run when a step needs approval, such as a `sandbox_install` requested by a user without the sandbox scope.
 

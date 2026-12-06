@@ -45,6 +45,15 @@ Signing out stops the runs started from **that sign-in** (each run records a fin
 not all of the user's runs. The pipeline queue is `arq:pipeline`, and the web app follows a run by
 polling.
 
+*Amended 2026-12-06 (DS-62):* the agent workers call the MCP server copies **directly** inside the
+stack (`http://mcp-server:8000/mcp`), not through the proxy: the server checks the user's token the
+same way on either route. They log in to Postgres as a restricted `depscout_agent` role (a run's
+state, times, tokens and credential; steps, results and reports; no deletes). The checkpointer's
+tables live only in the `langgraph` schema, the one schema that role may create tables in, and a
+run's checkpoints are **deleted when it finishes**: they exist only for resuming. Each run has a
+time budget (15 minutes) and a token budget (200,000 model tokens), both configurable. A run is
+tried at most 3 times (a try starts again only when a worker died or shut down), then fails.
+
 ### The agent's token: token exchange, tied to the user's web session (DS-53)
 
 - A separate confidential **agent client** exchanges the user's web-app access token (Keycloak's

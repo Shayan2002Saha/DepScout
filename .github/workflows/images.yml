@@ -59,6 +59,9 @@ jobs:
       - name: Build the App API image
         run: docker build --target api -t depscout-api:ci .
 
+      - name: Build the agent worker image
+        run: docker build --target agent -t depscout-agent:ci .
+
       - name: Smoke-test the images (no network)
         run: |
           docker run --rm --network none depscout-server:ci depscout-mcp --version
@@ -90,6 +93,14 @@ jobs:
             | grep -q DEPSCOUT_DATABASE_URL
           docker run --rm --network none depscout-api:ci depscout-api 2>&1 \
             | grep -q "DEPSCOUT_PUBLIC_URL is not set"
+          # The agent workers (DS-62): unprivileged, no MCP server, web server or scanner inside,
+          # and they won't start without their settings.
+          docker run --rm --network none depscout-agent:ci id -u | grep -qx 10001
+          docker run --rm --network none depscout-agent:ci python -c \
+            "import importlib.util as u, depscout_agent_worker; \
+            assert all(u.find_spec(m) is None for m in ('fastmcp', 'fastapi', 'guarddog'))"
+          docker run --rm --network none depscout-agent:ci depscout-agent-worker 2>&1 \
+            | grep -q "DEPSCOUT_DATABASE_URL is not set"
 
       - name: Check the Caddyfile
         run: |

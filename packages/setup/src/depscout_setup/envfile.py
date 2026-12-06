@@ -24,6 +24,7 @@ GENERATED: dict[str, str] = {
     "DEPSCOUT_AGENT_CLIENT_SECRET": "the depscout-agent Keycloak client (runs' token exchange)",
     "DEPSCOUT_RUN_KEY": "the key sealing runs' agent credentials",
     "DEPSCOUT_DB_API_PASSWORD": "the depscout_api database role (the App API)",
+    "DEPSCOUT_DB_AGENT_PASSWORD": "the depscout_agent database role (the agent workers)",
     "KEYCLOAK_ADMIN_PASSWORD": "Keycloak's first admin account (used on the first start only)",
     "DEPSCOUT_TEST_CLIENT_SECRET": "the depscout-dev-test Keycloak client",
     "DEPSCOUT_DEV_USER_PASSWORD": "the dev-user test account",

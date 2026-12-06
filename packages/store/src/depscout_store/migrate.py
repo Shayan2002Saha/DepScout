@@ -69,6 +69,27 @@ ROLES = (
             "GRANT SELECT ON job_steps, tool_results, reports TO depscout_api",
         ),
     ),
+    # The agent workers (DS-62): run an assessment and record it. They read a run, change only its
+    # state, reason, times, credential, token counts and model snapshot; add steps and change only
+    # their status, error and finish time; add results and reports. They can't create or delete a
+    # run, rewrite a result or a report, or create anything outside the `langgraph` schema, where
+    # LangGraph's checkpointer keeps its own tables (it creates them when a worker starts).
+    Role(
+        "depscout_agent",
+        "DEPSCOUT_DB_AGENT_PASSWORD",
+        (
+            "GRANT USAGE ON SCHEMA public TO depscout_agent",
+            "GRANT SELECT ON jobs TO depscout_agent",
+            "GRANT UPDATE (state, state_reason, updated_at, started_at, finished_at, "
+            "agent_credential, input_tokens, output_tokens, model_config_snapshot) "
+            "ON jobs TO depscout_agent",
+            "GRANT SELECT, INSERT ON job_steps TO depscout_agent",
+            "GRANT UPDATE (status, error, finished_at) ON job_steps TO depscout_agent",
+            "GRANT USAGE ON SEQUENCE job_steps_id_seq TO depscout_agent",
+            "GRANT SELECT, INSERT ON tool_results, reports TO depscout_agent",
+            "GRANT USAGE, CREATE ON SCHEMA langgraph TO depscout_agent",
+        ),
+    ),
 )
 
 

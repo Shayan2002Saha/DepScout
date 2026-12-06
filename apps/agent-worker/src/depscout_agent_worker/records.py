@@ -1,0 +1,209 @@
+"""What an agent worker writes to Postgres, as the restricted ``depscout_agent`` role (DS-62).
+
+Every state change is a row update, so the App API (and the user) can follow a run as it goes.
+Each update is made only while the run is unfinished: once the App API has cancelled it or
+stopped it at sign-out, nothing here can bring it back, and the worker learns it was stopped.
+"""
+
+import hashlib
+import json
+import uuid
+from typing import Any
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+
+from depscout_agent.report import FinalReport
+from depscout_agent.tools import ToolResult
+from depscout_store.migrate import engine_url
+from depscout_store.tables import FINISHED_STATES, MAX_RESULT_BYTES, Job
+
+MAX_ERROR = 500
+
+
+def args_hash(arguments: dict[str, Any]) -> str:
+    """The step's idempotency key part: SHA-256 of the arguments as canonical JSON."""
+    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def untrusted_paths(value: Any, path: str = "$") -> list[str]:
+    """Where a result carries text written by package authors (``untrusted_content`` fields)."""
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{path}.{key}"
+            if key == "untrusted_content":
+                found.append(here)
+            else:
+                found.extend(untrusted_paths(item, here))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(untrusted_paths(item, f"{path}[{index}]"))
+    return found
+
+
+def result_json(data: Any) -> str:
+    """The result as JSON for a ``jsonb`` column: within the size cap, with no NUL characters."""
+    # Postgres's jsonb refuses \u0000; a NUL in a tool result carries no meaning for the agent.
+    encoded = json.dumps(data, ensure_ascii=False).replace("\\u0000", "")
+    # Postgres re-renders jsonb with a few more spaces than this, so keep a margin under the cap.
+    if len(encoded.encode()) > MAX_RESULT_BYTES * 0.9:
+        size = len(encoded.encode())
+        return json.dumps({"omitted": "the result was too large to keep", "size_bytes": size})
+    return encoded
+
+
+def unfinished() -> Any:
+    return Job.state.not_in(FINISHED_STATES)
+
+
+class RunRecords:
+    def __init__(self, engine: AsyncEngine) -> None:
+        self.engine = engine
+        self.session = async_sessionmaker(engine, expire_on_commit=False)
+
+    @classmethod
+    def connect(cls, url: str, pool_size: int = 5) -> "RunRecords":
+        return cls(create_async_engine(engine_url(url), pool_pre_ping=True, pool_size=pool_size))
+
+    async def close(self) -> None:
+        await self.engine.dispose()
+
+    async def load(self, run_id: uuid.UUID) -> Job | None:
+        async with self.session() as session:
+            return await session.get(Job, run_id)
+
+    async def _update(self, run_id: uuid.UUID, **values: Any) -> bool:
+        """Change an unfinished run; False if it's finished (cancelled, stopped) or gone."""
+        async with self.session.begin() as session:
+            result = await session.execute(
+                update(Job)
+                .where(Job.id == run_id, unfinished())
+                .values(updated_at=func.now(), **values)
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    async def start(self, run_id: uuid.UUID, snapshot: dict[str, Any]) -> bool:
+        """Mark the run running. A resumed run keeps its first start time (its time budget)."""
+        return await self._update(
+            run_id,
+            state="running",
+            state_reason=None,
+            started_at=func.coalesce(Job.started_at, func.now()),
+            model_config_snapshot=snapshot,
+        )
+
+    async def set_state(self, run_id: uuid.UUID, state: str) -> bool:
+        return await self._update(run_id, state=state)
+
+    async def save_credential(self, run_id: uuid.UUID, sealed: bytes) -> None:
+        """Keep the newest refresh token, sealed (Keycloak rotates it at each renewal)."""
+        await self._update(run_id, agent_credential=sealed)
+
+    async def is_finished(self, run_id: uuid.UUID) -> bool:
+        async with self.session() as session:
+            state = await session.scalar(select(Job.state).where(Job.id == run_id))
+            return state is None or state in FINISHED_STATES
+
+    async def step_started(
+        self, run_id: uuid.UUID, number: int, node: str, tool: str, arguments: dict[str, Any]
+    ) -> int:
+        """Record a tool step as running; a step tried again (after a crash) reuses its row."""
+        async with self.session.begin() as session:
+            step_id = await session.scalar(
+                text(
+                    "INSERT INTO job_steps (job_id, step, node, tool, args_hash)"
+                    " VALUES (:job, :step, :node, :tool, :hash)"
+                    " ON CONFLICT ON CONSTRAINT uq_job_steps_idempotency DO UPDATE"
+                    " SET status = 'running', error = NULL, finished_at = NULL"
+                    " RETURNING id"
+                ),
+                {
+                    "job": run_id,
+                    "step": number,
+                    "node": node,
+                    "tool": tool,
+                    "hash": args_hash(arguments),
+                },
+            )
+            return int(step_id)
+
+    async def step_finished(self, step_id: int, result: ToolResult) -> None:
+        """Record how the step ended, and what the tool returned."""
+        async with self.session.begin() as session:
+            await session.execute(
+                text(
+                    "UPDATE job_steps SET status = :status, error = :error, finished_at = now()"
+                    " WHERE id = :id"
+                ),
+                {
+                    "id": step_id,
+                    "status": "completed" if result.ok else "failed",
+                    "error": None if result.ok else (result.error or "failed")[:MAX_ERROR],
+                },
+            )
+            if result.ok:
+                # DS-63 reuses a kept result instead of calling the tool again; until then a
+                # step tried again keeps its first result.
+                await session.execute(
+                    text(
+                        "INSERT INTO tool_results (step_id, result, untrusted_flags, size_bytes)"
+                        " VALUES (:id, CAST(:result AS jsonb), CAST(:flags AS jsonb),"
+                        " octet_length(CAST(:result AS jsonb)::text))"
+                        " ON CONFLICT (step_id) DO NOTHING"
+                    ),
+                    {
+                        "id": step_id,
+                        "result": result_json(result.data),
+                        "flags": json.dumps(untrusted_paths(result.data)),
+                    },
+                )
+
+    async def finish(
+        self, run_id: uuid.UUID, final: FinalReport, state: str, reason: str | None
+    ) -> bool:
+        """Write the report and end the run, together; False if the run had already ended."""
+        async with self.session.begin() as session:
+            result = await session.execute(
+                update(Job)
+                .where(Job.id == run_id, unfinished())
+                .values(
+                    state=state,
+                    state_reason=reason,
+                    input_tokens=final.tokens_in,
+                    output_tokens=final.tokens_out,
+                    finished_at=func.now(),
+                    updated_at=func.now(),
+                    agent_credential=None,  # a finished run keeps no credential
+                )
+            )
+            if int(getattr(result, "rowcount", 0) or 0) != 1:
+                await session.rollback()
+                return False
+            await session.execute(
+                text(
+                    "INSERT INTO reports (job_id, outcome, floor, rules_version, summary, claims,"
+                    " model_report_rejected) VALUES (:job, :outcome, :floor, :rules, :summary,"
+                    " CAST(:claims AS jsonb), :rejected)"
+                ),
+                {
+                    "job": run_id,
+                    "outcome": str(final.outcome),
+                    "floor": str(final.floor),
+                    "rules": final.rules_version[:20],
+                    "summary": final.summary,
+                    "claims": json.dumps([c.model_dump(mode="json") for c in final.claims]),
+                    "rejected": final.model_report_rejected,
+                },
+            )
+            return True
+
+    async def fail(self, run_id: uuid.UUID, reason: str) -> bool:
+        return await self._update(
+            run_id,
+            state="failed",
+            state_reason=reason[:MAX_ERROR],
+            finished_at=func.now(),
+            agent_credential=None,
+        )
