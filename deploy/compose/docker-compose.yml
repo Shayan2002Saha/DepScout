@@ -166,7 +166,9 @@ services:
           memory: ${DEPSCOUT_SERVER_MEMORY:-512m}
           pids: 128
     environment:
-      DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost}
+      # The public name, through the proxy; and mcp-server, the agent workers' direct route
+      # inside the stack (DS-62).
+      DEPSCOUT_HTTP_ALLOWED_HOSTS: ${DEPSCOUT_PUBLIC_HOST:-localhost},mcp-server
       # Login (DS-36): tokens name the realm's public address as their issuer, while the server
       # fetches Keycloak's public keys over the internal network.
       DEPSCOUT_PUBLIC_URL: https://${DEPSCOUT_PUBLIC_HOST:-localhost}

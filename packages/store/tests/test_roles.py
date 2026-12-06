@@ -105,3 +105,66 @@ def test_a_run_credential_opens_only_for_its_run_and_key() -> None:
         open_sealed(key, uuid.uuid4(), sealed)  # copied into another run's row
     with pytest.raises(CredentialError):
         open_sealed(secrets.token_bytes(32), run, sealed)  # another key
+
+
+@pytest.fixture
+def agent_db() -> Iterator[tuple[str, Engine]]:
+    """A migrated database, its owner's address, and an engine logged in as depscout_agent."""
+    with empty_database() as url:
+        upgrade(url)
+        password = secrets.token_urlsafe(24)
+        assert apply_roles(url, {"DEPSCOUT_DB_AGENT_PASSWORD": password}) == ["depscout_agent"]
+        with engine(url) as owner, owner.begin() as c:
+            c.execute(text("INSERT INTO jobs (owner_sub, package) VALUES ('u', 'idna')"))
+        with engine(as_user(url, "depscout_agent", password)) as agent:
+            yield url, agent
+
+
+@pytest.mark.postgres
+def test_the_agent_role_can_run_and_record_an_assessment(agent_db: tuple[str, Engine]) -> None:
+    _, agent = agent_db
+    with agent.begin() as c:
+        run_id = c.execute(text("SELECT id FROM jobs")).scalar_one()
+        c.execute(text("UPDATE jobs SET state = 'running', started_at = now() WHERE id = :id"),
+                  {"id": run_id})  # fmt: skip
+        step = c.execute(
+            text("INSERT INTO job_steps (job_id, step, node, tool, args_hash) "
+                 "VALUES (:id, 1, 'assess', 'assess_package', repeat('a', 64)) RETURNING id"),
+            {"id": run_id},
+        ).scalar_one()  # fmt: skip
+        done = "UPDATE job_steps SET status = 'completed', finished_at = now() WHERE id = :s"
+        c.execute(text(done), {"s": step})
+        result = "INSERT INTO tool_results (step_id, result, size_bytes) VALUES (:s, '{}', 2)"
+        c.execute(text(result), {"s": step})
+        c.execute(
+            text("INSERT INTO reports (job_id, outcome, floor, rules_version, summary) "
+                 "VALUES (:id, 'avoid', 'avoid', '2', 's')"),
+            {"id": run_id},
+        )  # fmt: skip
+        c.execute(
+            text("UPDATE jobs SET state = 'succeeded', finished_at = now(), "
+                 "agent_credential = NULL, input_tokens = 10, output_tokens = 5 WHERE id = :id"),
+            {"id": run_id},
+        )  # fmt: skip
+        c.execute(text("CREATE TABLE langgraph.checkpoints (id int)"))  # the checkpointer's own
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO jobs (owner_sub, package) VALUES ('x', 'y')",  # runs come from the App API
+        "DELETE FROM jobs",
+        "UPDATE jobs SET owner_sub = 'someone-else'",
+        "UPDATE jobs SET package = 'other'",
+        "UPDATE job_steps SET tool = 'other'",
+        "UPDATE tool_results SET size_bytes = 1",
+        "UPDATE reports SET outcome = 'no_blocking_findings'",
+        "DELETE FROM reports",
+        "CREATE TABLE public.extra (id int)",
+    ],
+)
+def test_the_agent_role_can_do_nothing_else(agent_db: tuple[str, Engine], statement: str) -> None:
+    _, agent = agent_db
+    with pytest.raises(ProgrammingError, match="permission denied"), agent.begin() as c:
+        c.execute(text(statement))

@@ -45,6 +45,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    7. [Assessment runs through the App API (DS-59)](#67-assessment-runs-through-the-app-api-ds-59)
    8. [The model layer (DS-60)](#68-the-model-layer-ds-60)
    9. [The assessment agent (DS-61)](#69-the-assessment-agent-ds-61)
+   10. [The agent workers (DS-62)](#610-the-agent-workers-ds-62)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -5176,6 +5177,70 @@ an unreachable server, and a refused token, scope or rate limit, each named).
 **New packages,** under the workspace's date limit: `langgraph` 1.2.12 with `langgraph-checkpoint`
 4.2.0, `langgraph-prebuilt` 1.1.0, `langgraph-sdk` 0.4.5 and `ormsgpack`. The MCP SDK was already
 locked.
+
+### 6.10 The agent workers (DS-62)
+
+*Built in DS-62* (`apps/agent-worker`, module `depscout_agent_worker`; the `agent` service in
+`docker-compose.app.yml`). Until now a run submitted in the web app waited in the queue; now an
+agent worker takes it and runs it to a report (ADR-0006, amended).
+
+**One run, from the queue to the report:**
+
+1. **The run's row.** The worker takes the run's ID from the pipeline queue (`arq:pipeline`) and
+   loads the run from Postgres, logged in as its own restricted role, `depscout_agent`. That role
+   may change a run's state, times, token counts and credential, and write steps, tool results and
+   reports; it can't create runs, delete anything, or see web sessions. A run that's already
+   finished (cancelled, or stopped at sign-out) isn't run.
+2. **Acting as the user, never as itself.** The worker opens the run's sealed refresh token (the run
+   key, bound to the run's ID; §6.7) and gets a 5-minute access token for the user from Keycloak,
+   with the agent client's secret, renewing it shortly before it expires. Keycloak hands back a new
+   refresh token with each renewal; it's sealed back into the row, so a resumed run uses the newest.
+   Every MCP call carries the user's token, so the user's scopes and rate limits apply. If Keycloak
+   refuses (the user signed out), the run ends as `needs_review`, "DepScout could no longer act for
+   the user".
+3. **Straight to the MCP server.** The worker calls `http://mcp-server:8000/mcp` inside the stack,
+   not through the proxy; the server checks the token exactly as it does for any client.
+4. **A checkpoint after every node.** LangGraph's Postgres checkpointer saves the run after each
+   step (`thread_id` = the run's ID), in the `langgraph` schema only. If a worker dies, arq hands
+   the run to another try, which carries on from the last finished step instead of starting over.
+   A run interrupted 3 times is marked `failed`, so none stays "running" for ever.
+5. **Every change written as it happens.** Before each node the worker updates the run's state
+   (`waiting_on_tool` while a tool runs, `running` while the model works, `guarding` at the output
+   guard). That update only touches an unfinished run, so it's also how the worker notices a
+   cancel: if the run was cancelled meanwhile, it stops at once and writes nothing more. Each tool
+   step is recorded with its arguments' hash, its status and its result (capped at 1 MiB, with
+   where any `untrusted_content` sits).
+6. **Budgets.** Each run has 15 minutes (counted from its first start, so a resumed run doesn't get
+   a fresh 15) and 200,000 model tokens, input and output. When either runs out, the run ends on the
+   rules' own outcome and reasons, never below the floor, with the evidence so far; the token budget
+   keeps 20,000 back so the model can still write the report. Tokens come from the model's own
+   figures (Ollama reports them), or an estimate of 4 characters a token if a model gives none.
+7. **The end.** The report and the run's final state are written in one transaction: `succeeded`
+   when the model's checked report stands, otherwise `needs_review` with the most direct reason.
+   The credential is deleted, and so are the run's checkpoints, which exist only for resuming.
+
+**How many at once.** `DEPSCOUT_AGENT_CONCURRENCY`, by default the same as
+`DEPSCOUT_OLLAMA_PARALLEL` (1): more runs than Ollama answers at once would only wait in Ollama's
+queue, using up their time budgets. At start the worker runs the model's Test connection (§6.8)
+and logs the result; a failure is a warning, since Ollama may still be loading, and a run that
+can't reach the model ends on the rules' reasons anyway.
+
+**Tested** with 20 tests on a real Postgres (and Redis for the queue): a full run, a run without a
+usable report, a cancel before and during a run, an ended sign-in, the time budget, too many tries,
+and a killed run resuming without redoing finished steps. The end-to-end check gained three
+checks: a run from the web app to a report on the agent, as the user; no credential or
+checkpoints left afterwards; no token or question in the agent's log (22 of 22 pass). A run took
+27 s with the model loaded.
+
+**Found along the way:**
+
+- **Ollama unloads the model after 5 idle minutes,** and reloading it under WSL took 1 m 50 s on
+  the first run. The start-up Test connection loads it, which helps only right after a start.
+- **The end-to-end check expected a submitted run to still be queued;** an agent now takes it
+  within a second, so a running state is accepted too.
+
+**New packages,** under the workspace's date limit: `langgraph-checkpoint-postgres` 3.1.2 (LangGraph's
+Postgres checkpointer, on psycopg 3 like the store) and `psycopg-pool` 3.3.3.
 
 ## 7. Testing and labelled packages
 

@@ -37,7 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # The app file includes the MCP stack's file, so this reaches every service, whichever file the
 # stack was started with (DS-58).
 COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.app.yml")]
-APP_SERVICES = {"api", "postgres", "ollama"}
+APP_SERVICES = {"api", "postgres", "ollama", "agent"}
+OUTCOMES = {"avoid", "adopt_with_caution", "no_blocking_findings", "needs_review"}
 ENV_FILE = ROOT / "deploy" / "compose" / ".env"
 BASE = "https://localhost"
 MCP_URL = f"{BASE}/mcp"
@@ -375,25 +376,34 @@ def check_isolation() -> list[Result]:
     ]
 
 
-async def check_web_app(env: dict[str, str]) -> list[Result]:
-    """The web app's sign-in, CSRF and sign-out, as a browser does them (DS-58)."""
+async def sign_in(
+    browser: httpx.AsyncClient, env: dict[str, str]
+) -> tuple[dict[str, str], httpx.Response, httpx.Response, httpx.Response]:
+    """Sign in to the web app as dev-user, as a browser does: the login URL's query, and the
+    answers from the start, the return to the app, and the session."""
     from urllib.parse import parse_qs, urlsplit
 
+    start = await browser.get(f"{BASE}/app/login")
+    login_url = start.headers.get("location", "")
+    query = {k: v[0] for k, v in parse_qs(urlsplit(login_url).query).items()}
+    page = await browser.get(login_url)
+    form = re.search(r'id="kc-form-login"[^>]*action="([^"]+)"', page.text)
+    if form is None:
+        raise RuntimeError("no Keycloak login form for the web app")
+    sent = await browser.post(
+        html.unescape(form.group(1)),
+        data={"username": "dev-user", "password": env["DEPSCOUT_DEV_USER_PASSWORD"]},
+    )
+    back = await browser.get(sent.headers.get("location", ""))
+    me = await browser.get(f"{BASE}/app/api/session")
+    return query, start, back, me
+
+
+async def check_web_app(env: dict[str, str]) -> list[Result]:
+    """The web app's sign-in, CSRF and sign-out, as a browser does them (DS-58)."""
     results: list[Result] = []
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
-        start = await browser.get(f"{BASE}/app/login")
-        login_url = start.headers.get("location", "")
-        query = {k: v[0] for k, v in parse_qs(urlsplit(login_url).query).items()}
-        page = await browser.get(login_url)
-        form = re.search(r'id="kc-form-login"[^>]*action="([^"]+)"', page.text)
-        if form is None:
-            raise RuntimeError("no Keycloak login form for the web app")
-        sent = await browser.post(
-            html.unescape(form.group(1)),
-            data={"username": "dev-user", "password": env["DEPSCOUT_DEV_USER_PASSWORD"]},
-        )
-        back = await browser.get(sent.headers.get("location", ""))
-        me = await browser.get(f"{BASE}/app/api/session")
+        query, start, back, me = await sign_in(browser, env)
         user = me.json().get("user", {}) if me.status_code == 200 else {}
         seen = " ".join(
             r.text + json.dumps(dict(r.headers.multi_items())) for r in (start, back, me)
@@ -452,7 +462,9 @@ async def check_web_app(env: dict[str, str]) -> list[Result]:
                 "A run is stored, queued with its ID only, and cancelled",
                 first.get("state") == "queued"
                 and queued.strip() not in ("", "(nil)")
-                and stored.startswith("queued|t|{dev}")
+                # An agent worker may have taken it already (DS-62).
+                and stored.split("|", 1)[0] in ("queued", "running", "waiting_on_tool")
+                and stored.endswith("|t|{dev}")
                 and cancelled.get("state") == "cancelled",
                 f"submitted: {first.get('state')}; in arq:pipeline: "
                 f"{'yes' if queued.strip() not in ('', '(nil)') else 'NO'}; "
@@ -498,12 +510,57 @@ async def check_web_app(env: dict[str, str]) -> list[Result]:
                 f"the other run after sign-out: {stopped or 'none'}; database logins: {role}",
             )
         )
-        # No agent yet (slice 3): take the check's runs off the queue again.
-        for run_id in (first_id, second_id):
-            compose("exec", "-T", "redis", "sh", "-c",
-                    f"redis-cli --user depscout zrem arq:pipeline {run_id} >/dev/null; "
-                    f"redis-cli --user depscout del arq:job:{run_id} >/dev/null")  # fmt: skip
     return results
+
+
+async def check_agent_run(env: dict[str, str], seconds: float = 600) -> list[Result]:
+    """A run goes from the web app to a report on an agent worker, as the user (DS-62)."""
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
+        *_, me = await sign_in(browser, env)
+        headers = {"x-csrf-token": me.json()["csrf_token"]}
+        run = {"name": "idna", "version": "3.10", "question": "Is this version safe to use?"}
+        submitted = (await browser.post(f"{BASE}/app/api/runs", json=run, headers=headers)).json()
+        run_id = uuid.UUID(submitted["id"])  # parsed: only ever a UUID in the queries below
+        started, detail = time.monotonic(), {}
+        while time.monotonic() - started < seconds:
+            detail = (await browser.get(f"{BASE}/app/api/runs/{run_id}")).json()
+            if detail.get("finished_at"):
+                break
+            await asyncio.sleep(3)
+        took = time.monotonic() - started
+        report = (await browser.get(f"{BASE}/app/api/runs/{run_id}/report")).json()
+        await browser.post(f"{BASE}/app/logout", headers=headers)
+    steps = detail.get("steps", [])
+    row = sql(
+        "SELECT agent_credential IS NULL, input_tokens > 0, model_config_snapshot->>'model' "  # noqa: S608 (UUID)
+        f"FROM jobs WHERE id = '{run_id}'"
+    )
+    kept = sql(f"SELECT count(*) FROM langgraph.checkpoints WHERE thread_id = '{run_id}'")  # noqa: S608 (UUID)
+    tools = [s.get("tool") for s in steps]
+    logs = compose("logs", "--no-log-prefix", "--since", "15m", "agent")
+    return [
+        Result(
+            "A run finishes on an agent worker, with its steps and a report",
+            detail.get("state") in ("succeeded", "needs_review")
+            and tools[:1] == ["assess_package"]
+            and all(s.get("status") == "completed" for s in steps[:1])
+            and report.get("outcome") in OUTCOMES,
+            f"{detail.get('state')} in {took:.0f} s ({detail.get('state_reason') or 'no reason'}); "
+            f"steps: {', '.join(f'{s.get("tool")} {s.get("status")}' for s in steps) or 'none'}; "
+            f"outcome {report.get('outcome')} (floor {report.get('floor')})",
+        ),
+        Result(
+            "A finished run keeps no credential and no checkpoints",
+            row.startswith("t|t|") and kept == "0",
+            f"credential deleted | tokens counted | model: {row or 'none'}; checkpoints: {kept}",
+        ),
+        Result(
+            "The agent called the tools as the user, never logging a token or the question",
+            "eyJ" not in logs and run["question"] not in logs and bool(steps),
+            f"{len(steps)} tool steps over MCP; tokens or the question in the agent's log: "
+            f"{'FOUND' if 'eyJ' in logs or run['question'] in logs else 'none'}",
+        ),
+    ]
 
 
 def sql(query: str) -> str:
@@ -575,6 +632,7 @@ async def run(ca: Path) -> list[Result]:
     app_running = set(compose("ps", "--status", "running", "--services").split()) >= APP_SERVICES
     if app_running:
         steps.append(lambda: check_web_app(env))
+        steps.append(lambda: check_agent_run(env))
     for step in steps:
         try:
             outcome = await step()

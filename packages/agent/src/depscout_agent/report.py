@@ -107,3 +107,5 @@ class FinalReport(BaseModel):
     rejections: list[str]  # why each rejected report was refused
     steps: list[StepView]
     model: str  # which model wrote it (provider and name)
+    tokens_in: int = 0  # the model's input tokens over the run (reported, or estimated)
+    tokens_out: int = 0

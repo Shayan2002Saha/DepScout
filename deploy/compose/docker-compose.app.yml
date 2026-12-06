@@ -79,6 +79,58 @@ services:
     # the run queue). db: Postgres (runs).
     networks: [edge, data, db]
 
+  # The agent workers (DS-62; EXPLANATION §6.10): take assessment runs from the pipeline queue,
+  # run each with the local model, and call DepScout's tools over MCP as the run's user, renewing
+  # the user's token from the run's sealed credential. They log in to Postgres as the restricted
+  # depscout_agent role and listen on no port. One run per Ollama slot by default: more would
+  # only wait in Ollama's queue and eat into their time budgets.
+  agent:
+    build:
+      context: ../..
+      target: agent
+    image: depscout-agent:dev
+    restart: unless-stopped
+    environment:
+      DEPSCOUT_DATABASE_URL: postgresql://depscout_agent:${DEPSCOUT_DB_AGENT_PASSWORD:?run uv run depscout-setup first}@postgres:5432/depscout
+      DEPSCOUT_REDIS_URL: redis://depscout:${REDIS_PASSWORD:?run uv run depscout-setup first}@redis:6379/0
+      DEPSCOUT_AUTH_INTERNAL_URL: http://keycloak:8080/auth/realms/depscout
+      DEPSCOUT_AGENT_CLIENT_SECRET: ${DEPSCOUT_AGENT_CLIENT_SECRET:?run uv run depscout-setup first}
+      DEPSCOUT_RUN_KEY: ${DEPSCOUT_RUN_KEY:?run uv run depscout-setup first}
+      # Straight to the server copies (Compose spreads the connections over them), not through
+      # the proxy: the same checks of the user's token apply either way.
+      DEPSCOUT_MCP_URL: http://mcp-server:8000/mcp
+      DEPSCOUT_LLM_PROVIDER: ollama
+      DEPSCOUT_LLM_MODEL: ${DEPSCOUT_LLM_MODEL:-qwen3.5:4b}
+      DEPSCOUT_LLM_BASE_URL: http://ollama:11434
+      DEPSCOUT_LLM_CONTEXT: ${DEPSCOUT_LLM_CONTEXT:-16384}
+      DEPSCOUT_OLLAMA_PARALLEL: ${DEPSCOUT_OLLAMA_PARALLEL:-1}
+      DEPSCOUT_AGENT_CONCURRENCY: ${DEPSCOUT_AGENT_CONCURRENCY:-}
+      DEPSCOUT_AGENT_RUN_SECONDS: ${DEPSCOUT_AGENT_RUN_SECONDS:-900}
+      DEPSCOUT_AGENT_TOKEN_BUDGET: ${DEPSCOUT_AGENT_TOKEN_BUDGET:-200000}
+      DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          cpus: "${DEPSCOUT_AGENT_CPUS:-1}"
+          memory: ${DEPSCOUT_AGENT_MEMORY:-1g}
+          pids: 128
+    <<: *hardening
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mcp-server:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # edge: Keycloak's token endpoint and the MCP server. data: the pipeline queue. db: runs.
+    # llm: the model.
+    networks: [edge, data, db, llm]
+
   # Brings the database to the current schema and sets up DepScout's database roles (DS-57,
   # DS-59), then exits; the App API starts only after it succeeds. The only service that logs in
   # as the database's owner. Same image as the App API, which carries the migrations.
@@ -92,6 +144,7 @@ services:
     environment:
       DEPSCOUT_DATABASE_URL: postgresql://depscout:${POSTGRES_PASSWORD:?run uv run depscout-setup first}@postgres:5432/depscout
       DEPSCOUT_DB_API_PASSWORD: ${DEPSCOUT_DB_API_PASSWORD:?run uv run depscout-setup first}
+      DEPSCOUT_DB_AGENT_PASSWORD: ${DEPSCOUT_DB_AGENT_PASSWORD:?run uv run depscout-setup first}
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
     tmpfs: [/tmp]
     <<: *hardening
@@ -127,7 +180,7 @@ services:
       timeout: 5s
       retries: 5
     # Only its own internal network: no internet, no published port. The App API and the agent
-    # workers will join `db` (DS-58, DS-62); the MCP server and the tool workers can't reach it.
+    # workers join `db`; the MCP server and the tool workers can't reach it.
     networks: [db]
 
   # Downloads the model into the models volume if it isn't there yet, then exits. The only Ollama
@@ -184,14 +237,14 @@ services:
     depends_on:
       ollama-pull:
         condition: service_completed_successfully
-    # Only its own internal network: no internet. The agent workers will join `llm` (DS-62).
+    # Only its own internal network, shared with the agent workers: no internet.
     networks: [llm]
 
 networks:
-  # Postgres, and only the services that need it (from DS-58 and DS-62).
+  # Postgres, and only the services that need it: the App API, migrate, the agent workers.
   db:
     internal: true
-  # Ollama, and only the agent workers (from DS-62).
+  # Ollama, and only the agent workers.
   llm:
     internal: true
 
