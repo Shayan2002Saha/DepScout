@@ -12,10 +12,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from store_testing import empty_database, engine
 
+from depscout_core.models import OUTCOME_ORDER
 from depscout_store.migrate import upgrade
 from depscout_store.tables import (
     MAX_RESULT_BYTES,
-    OUTCOME_ORDER,
     Job,
     JobStep,
     Report,

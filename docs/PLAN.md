@@ -513,7 +513,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | --- | --- | --- | --- |
 | MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, arq-backed jobs via `JobRunner`, OTEL spans | `mcp-server` package |
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
-| MCP tools into the agent | langchain-mcp-adapters | Loads MCP tools as LangChain tools over the network | `agent` package |
+| MCP tools into the agent | The MCP SDK's own client (Streamable HTTP) | Calls DepScout's tools with the user's token; not langchain-mcp-adapters, which needs `mcp` below 2.0 while FastMCP 4 needs 2.x (DS-61) | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
 | Decision model | SemIf, Laya or Jevlike (open), Jev API optional | Typed choices and scores for guards and evals | `DecisionModel` |
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
@@ -551,12 +551,12 @@ depscout/
 │   │   ├── resources.py       # report:// and evidence://
 │   │   ├── prompts.py         # assess-dependency
 │   │   └── __main__.py        # stdio and http entry points
-│   ├── agent/                 # LangGraph pipeline
-│   │   ├── graph.py           # nodes and edges
-│   │   ├── nodes/             # input_guard, plan, tool_guard, execute, sanitize, synthesize, output_guard
-│   │   ├── state.py
-│   │   ├── mcp_client.py      # langchain-mcp-adapters with the user's exchanged token
-│   │   └── cli.py             # headless: query in, JSON report out
+│   ├── agent/                 # LangGraph pipeline (DS-61)
+│   │   ├── graph.py           # input guard, assess, plan, execute (tool guard, sanitize), synthesize, output guard
+│   │   ├── tools.py           # ToolRunner; McpToolRunner: the MCP SDK's client with the user's token, job polling
+│   │   ├── report.py          # submit_report schema, the draft and the final report
+│   │   ├── prompts.py
+│   │   └── cli.py             # depscout-agent: a request in, a JSON report out
 │   ├── llm-providers/         # depscout_llm: settings, profiles, ModelProvider, tool-call checks, probe, fake model
 │   ├── guards/                # DecisionModel interface, guard policies, eval runner
 │   │   └── policies/          # versioned threshold files

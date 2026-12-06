@@ -82,6 +82,17 @@ One test asks a real model to make a tool call, and runs only when given an Olla
 yourself, `uv run depscout-llm-probe` asks it for one valid tool call and prints the result as
 JSON (settings `DEPSCOUT_LLM_*`; EXPLANATION §6.8).
 
+**Trying the agent by hand:** `depscout-agent` runs one assessment against a running stack and
+prints the report as JSON. It needs a token for a user with DepScout's scopes, in the environment
+(never on the command line), and a model it can reach:
+
+```bash
+DEPSCOUT_MCP_TOKEN=... DEPSCOUT_LLM_BASE_URL=http://127.0.0.1:11434 \
+  uv run depscout-agent urllib3 --version 1.26.5 --question "Which version should I use?"
+```
+
+In the stack, the agent workers run assessments for the web app instead (EXPLANATION §6.9).
+
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
 ```bash

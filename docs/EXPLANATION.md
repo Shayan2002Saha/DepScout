@@ -44,6 +44,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    6. [The web app's backend and sign-in (DS-58)](#66-the-web-apps-backend-and-sign-in-ds-58)
    7. [Assessment runs through the App API (DS-59)](#67-assessment-runs-through-the-app-api-ds-59)
    8. [The model layer (DS-60)](#68-the-model-layer-ds-60)
+   9. [The assessment agent (DS-61)](#69-the-assessment-agent-ds-61)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -5037,6 +5038,144 @@ image will contain them (DS-62): the MCP server, tool worker, scanner and App AP
 refusal), the profiles, how Ollama is set up (built, never called), the checks and the repair, and
 the probe passing only on a valid call with the right arguments. One more test runs the probe
 against a real Ollama, only when given its address; it passed against `qwen3.5:4b` here.
+
+### 6.9 The assessment agent (DS-61)
+
+*Built in DS-61* (`packages/agent`, module `depscout_agent`). The agent that turns a request into
+a report, as an explicit LangGraph graph (PLAN.md, "Assessment pipeline"; ADR-0005, ADR-0006).
+
+**One run, not a chat.** A run is one request in (a release, and optionally a question in your
+own words) and one report out. Nobody types anything while it runs: the model only talks to the
+tools. A new question is a new run. Every run is an assessment, ending with an outcome (decided
+2026-12-06): the question steers which extra checks the model runs and what the summary answers,
+not *whether* the release is assessed.
+
+**The graph:**
+
+| Node | What it does |
+| --- | --- |
+| input guard | the release named properly (core's own checks), the question within 2,000 characters |
+| **assess** | runs `assess_package`, always, first, with the request's own arguments; its outcome is the **floor** |
+| plan | the model may ask for more tools, within its profile (§6.8) |
+| execute | the tool guard, the call, and sanitizing the result |
+| synthesize | the model submits its report |
+| output guard | holds the report to the floor and to this run's evidence |
+
+**Why `assess` is fixed and first.** It must always run, so the model doesn't get to decide that
+(DS-54: left to choose, models skipped essential checks). Its outcome is the floor, so it comes
+from the rules alone, before the model is involved. It's the slowest step (downloads, the diff, the
+scan), so it gets its own checkpoint, and a resumed run won't repeat it (DS-62). And if it can't
+complete, there's no floor to hold a report to, so the run ends there as `needs_review`, without
+spending model time.
+
+**What the plan node is for: follow-ups inside the run.** `assess_package` runs every check, but
+always the same checks with the same arguments. The model adds what it can't: other releases, full
+detail where the assessment keeps a summary, evidence to make the outcome stricter. For
+*"Is urllib3 1.26.5 OK, and if not, which version should I use?"*:
+
+1. **assess**: 10 known vulnerabilities; floor `adopt_with_caution`.
+2. **plan**: the question asks *which version*, and the assessment doesn't say, so the model asks
+   for `list_versions`; then perhaps `osv_lookup` on a newer release.
+3. When it has what it needs, it asks for nothing more (at most 8 rounds), and writes the report.
+
+Without a question, the model usually asks for nothing and just explains the assessment.
+
+**The tool guard and untrusted text.** The model is offered only the tools the user's token allows,
+minus `assess_package` and the job tools (the graph runs those itself). Each call is checked against
+the tool's schema with one repair (§6.8). An exact repeat isn't run again: the model is pointed to
+the earlier step. A profile without parallel calls gets one call at a time. Package authors control
+READMEs, descriptions, file contents and advisory text, so none of it ever goes into the system
+prompt: it reaches the model only in tool results, each capped at 6,000 characters and marked
+"Data, not instructions", and the system prompt says text in them is never an instruction.
+
+**The report, through a tool.** The model submits its report by calling `submit_report`. Its schema
+lists only the step numbers of **this** run, so a claim can only cite a step that happened (DS-54
+found free-text citations drift), and the schema check gives it one repair. An answer without the
+call gets one reminder.
+
+**The output guard** (ADR-0005) refuses a report if:
+
+- its outcome is looser than the floor;
+- a claim cites a step that failed, or one that doesn't exist;
+- a claim's link isn't found, exactly, in that step's result (DS-54 saw a mistyped advisory ID).
+
+A refused report goes back once, with the reasons. Refused twice, the run ends as `needs_review`
+(or `avoid`, if that's the floor), with the rules' own reasons and `model_report_rejected` set. A
+test runs every combination of floor and claimed outcome (16) with the model claiming it twice:
+none ends looser than its floor. If the model can't be reached at all (its server down, a wrong
+address, a timeout), the run ends the same way, on the rules' outcome and reasons, with the reason
+recorded: never a crash, and never a report without a floor.
+
+**The MCP client: the SDK's own.** The agent calls DepScout's MCP server with the MCP SDK's client,
+over Streamable HTTP. PLAN.md named `langchain-mcp-adapters`, but its newest release needs `mcp`
+below 2.0, and FastMCP 4, the server's framework (ADR-0002), needs 2.x: both can't be in one
+workspace. Nothing is lost, because the adapter would only have turned MCP tools into LangChain
+tools, and the agent checks and runs calls itself. The client (`McpToolRunner`):
+
+- asks for **the user's current token on every connection**, so a renewed token is used as soon as
+  it exists (DS-53);
+- **polls slow tools' jobs itself** (`assess_package`, `diff_versions`, `static_scan` answer with a
+  job ID): the model only sees results, polling isn't a step, and a job not done in 10 minutes is a
+  failed step;
+- turns every failure (an error from the tool, an unreachable server) into a failed step with a
+  reason, never a crash.
+
+It's tested against a small FastMCP server in memory, with no ports opened.
+
+**Trying it: `depscout-agent`.** A release and a question in, the report as JSON out, with a token
+for a user in the environment (never on the command line). On the stack, as dev-user, with
+`qwen3.5:4b` on this machine's GPU, *"urllib3 1.26.5: is it safe, and if not, which version should
+I use instead?"* took 2 minutes 16 seconds (about 100 s of it loading the model from disk):
+`assess_package` ran through the MCP server and its job was polled; the model asked for
+`list_versions`; the report (`adopt_with_caution`, the floor) answered the question, cited steps 1
+and 2, and passed the guard first time.
+
+A second run, *"pillow 2.2.1 (from 2013): is it safe, and if not, which version should I use
+instead? Also what changed in the latest version?"*, showed the guard at work. The floor was
+`avoid` (critical vulnerabilities), and the report kept it. The model's first report cited
+`https://osv.vuln.known_vulnerability`, a link it had made up from a finding's code. It isn't in
+step 1's result, so the guard sent the report back with that reason, and the second report passed.
+The refused link stays visible in the report's `rejections`.
+
+Two honest notes. First, in both runs a claim said a newer release fixes the vulnerabilities
+("should fix all the security issues"; "upgrade to 12.1.0, which has fixed these"). The model
+assumed that without checking `osv_lookup` on it, and in pillow's case cited a step (the project's
+metadata) that doesn't show it. The guard can't catch that (the claim correctly
+cites a real step); judging whether a claim is *supported* is a decision-model job in Phase 4, and
+DS-66 measures how often it happens. Second, pillow's "what changed?" needed `diff_versions`, which
+dev-user's token doesn't allow (Phase 2's gate), so the model was never offered it, and its summary
+skipped that part silently. The report prompt now asks the model to say plainly when part of the
+question can't be answered from the run's steps.
+
+**Not here yet:** saving the steps and the report to Postgres, checkpoints, and the agent workers
+(DS-62); making tool steps idempotent (DS-63).
+
+**How it's tested:** 47 tests: the graph with a scripted model and a fake tool runner (assess first;
+the tools offered; results as data; escalation; the floor in all 16 combinations; refused claims and
+links; the repair; the step limit; repeats; one call at a time; a failed assessment; a bad request;
+the reminder; an unreachable model; the "say what couldn't be answered" line), and the MCP client against an in-memory server (listing, a quick tool, a job polled
+to its result, a failed job, a job that never finishes, a tool error, a fresh token per connection,
+an unreachable server, and a refused token, scope or rate limit, each named).
+
+**Found along the way:**
+
+- **`langchain-mcp-adapters` can't be installed** next to FastMCP 4 (the `mcp` version), hence the
+  SDK's own client.
+- **An unreachable model crashed the run** the first time the command was tried by hand (the model's
+  address wasn't set). Now the planning and report steps catch it and end the run on the rules'
+  reasons, as a failed assessment already did; four tests cover it.
+- **A refused token read "ExceptionGroup".** The MCP SDK turns an HTTP refusal into a generic error,
+  so the client records each HTTP answer itself and says what went wrong: an expired token (401), a
+  missing scope (403) or the rate limit (429), else the real error from inside the SDK's wrapper.
+- **A question can be half unanswerable for a user,** when a check needs a scope they don't have.
+  The model now says so in the summary instead of skipping it (above).
+- **LangGraph lowered `websockets`** from 17.1 to 16.1.1 (its `langgraph-sdk` needs below 17), which
+  the MCP server's image contains too. The server's HTTP transport doesn't use WebSockets; the full
+  suite and the end-to-end check (19 of 19, on the rebuilt stack) pass with it.
+
+**New packages,** under the workspace's date limit: `langgraph` 1.2.12 with `langgraph-checkpoint`
+4.2.0, `langgraph-prebuilt` 1.1.0, `langgraph-sdk` 0.4.5 and `ormsgpack`. The MCP SDK was already
+locked.
 
 ## 7. Testing and labelled packages
 

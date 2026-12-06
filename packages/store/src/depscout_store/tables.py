@@ -38,7 +38,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from depscout_core.models import Outcome
+from depscout_core.models import OUTCOME_ORDER
 
 # PLAN.md, "Job lifecycle": queued → running → (waiting_on_tool ↔ running) → guarding →
 # succeeded | failed | needs_review | cancelled. A test checks this list against PLAN.md.
@@ -54,13 +54,6 @@ JOB_STATES = (
 )
 FINISHED_STATES = ("succeeded", "failed", "needs_review", "cancelled")
 STEP_STATUSES = ("running", "completed", "failed")
-# Least to most strict (ADR-0005): a report may move up this list from its floor, never down.
-OUTCOME_ORDER = (
-    Outcome.NO_BLOCKING_FINDINGS,
-    Outcome.ADOPT_WITH_CAUTION,
-    Outcome.NEEDS_REVIEW,
-    Outcome.AVOID,
-)
 MAX_RESULT_BYTES = 1024 * 1024
 MAX_QUESTION_LENGTH = 2000
 SCHEMA_LANGGRAPH = "langgraph"  # LangGraph's checkpointer keeps its own tables there (DS-62)

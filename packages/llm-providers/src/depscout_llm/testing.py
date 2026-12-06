@@ -38,7 +38,8 @@ def calls(*wanted: tuple[str, dict[str, Any]]) -> AIMessage:
 class ScriptedChatModel(BaseChatModel):
     answers: list[AIMessage] = Field(default_factory=list)
     received: list[list[BaseMessage]] = Field(default_factory=list)
-    bound_tools: list[Any] = Field(default_factory=list)
+    bound_tools: list[Any] = Field(default_factory=list)  # the latest tools offered
+    bindings: list[list[Any]] = Field(default_factory=list)  # every set of tools offered
 
     @property
     def _llm_type(self) -> str:
@@ -62,4 +63,5 @@ class ScriptedChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> Runnable[LanguageModelInput, AIMessage]:
         self.bound_tools = list(tools)
+        self.bindings.append(list(tools))
         return self
