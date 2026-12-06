@@ -38,6 +38,13 @@ two; the spikes measured the last two on the dev stack (Keycloak 26.7.5; an RTX 
 - **Tool steps are idempotent,** keyed by `(job_id, step, tool, args_hash)`: a repeated step returns
   the stored result instead of calling the tool again.
 
+*Amended 2026-12-06 (DS-59):* the App API logs in to Postgres as a restricted `depscout_api` role
+(it may change only a run's state, reason, times and credential; it can't delete), set up with
+every start by a one-off `migrate` service, the only service logging in as the database's owner.
+Signing out stops the runs started from **that sign-in** (each run records a fingerprint of it),
+not all of the user's runs. The pipeline queue is `arq:pipeline`, and the web app follows a run by
+polling.
+
 ### The agent's token: token exchange, tied to the user's web session (DS-53)
 
 - A separate confidential **agent client** exchanges the user's web-app access token (Keycloak's

@@ -53,6 +53,9 @@ class WebSession:
     access_expires_at: float
     refresh_expires_at: float
     created_at: float = field(default_factory=time.time)
+    # A fingerprint of the Keycloak sign-in (the ID token's `sid`): runs submitted from this
+    # sign-in carry it, and signing out stops them (DS-59).
+    sign_in_ref: str = ""
 
     def identity(self) -> Identity:
         return Identity(self.subject, frozenset(self.teams), frozenset(self.admin_of))

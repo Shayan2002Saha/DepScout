@@ -22,3 +22,10 @@ RECORD_TTL = timedelta(hours=3)
 # How long a job may wait in the queue: for its first pickup, and again after its worker died.
 # Well above the longest run (10 minutes), so a merely busy queue doesn't trip it.
 QUEUE_LIMIT = timedelta(minutes=15)
+
+# Assessment runs (Phase 3, DS-59): their own arq queue, separate from the tool jobs' default one,
+# so agent workers take runs and tool workers take tool jobs. The message carries only the run's
+# ID (its row in Postgres holds everything else); the arq job ID is the run's ID, so a run can't be
+# queued twice.
+PIPELINE_QUEUE = "arq:pipeline"
+PIPELINE_TASK = "assessment_run"

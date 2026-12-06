@@ -415,7 +415,7 @@ The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization
 
 - **Backend-for-frontend:** the App API does the OIDC login (authorization code + PKCE) and keeps the tokens on the server; the browser gets only an `HttpOnly` session cookie, so no token is ever readable by page scripts.
 - **Sign-in always asks for the password** (`prompt=login`), even when the browser is already signed in to Keycloak.
-- **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity. Keycloak can't end one app's login alone (revoking the web app's token also signs the browser out, measured in DS-58), so the App API forgets its own session and tokens without telling Keycloak, and stops the user's runs itself.
+- **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity. Keycloak can't end one app's login alone (revoking the web app's token also signs the browser out, measured in DS-58), so the App API forgets its own session and tokens without telling Keycloak, and stops the runs started from that sign-in itself (DS-59).
 - **The agent calls the MCP server with a token for the user** (DS-53, ADR-0006). A separate agent client exchanges the user's web-app token when a run is submitted, for `depscout-mcp` and the run's scopes, with a refresh token tied to the user's web session. It is stored encrypted in the run's Postgres row (never in the queue), renewed into 5-minute access tokens by the worker, and deleted when the run ends. Signing out of the web app stops the user's runs: they end as `needs_review` ("authorization ended"). No DPoP in Phase 3; FastMCP doesn't verify it (Phase 6).
 
 ### App-side RBAC
@@ -445,7 +445,7 @@ Redis is the transport. For assessment runs (Phase 3), Postgres is the source of
 
 `queued → running → (waiting_on_tool ↔ running) → guarding → succeeded | failed | needs_review | cancelled`
 
-Every transition is a row update in Postgres with a timestamp, so the UI, the API and external clients read one consistent state.
+Every transition is a row update in Postgres with a timestamp, so the UI, the API and external clients read one consistent state. The web app follows a run by polling it every few seconds (DS-59); server-sent events can come with the UI phase if needed.
 
 ### Failure handling
 
@@ -472,7 +472,7 @@ Postgres holds nine core tables; users and roles themselves live in Keycloak and
 | `teams` | id, name, default\_model\_config\_id, quotas (JSON) | Admin-managed |
 | `memberships` | user\_sub, team\_id, role | Mirrors Keycloak group membership for fast ownership checks |
 | `provider_configs` | id, scope (instance/team/user), owner, provider, model, base\_url, encrypted\_key, data\_key\_wrapped, capability\_profile (JSON) | Keys never leave encrypted form outside workers |
-| `jobs` | id, owner\_sub, team\_id, query, state, model\_config\_snapshot (JSON), cost, created\_at, finished\_at | One row per assessment |
+| `jobs` | id, owner\_sub, owner\_teams, session\_ref, query, state, model\_config\_snapshot (JSON), cost, agent\_credential (sealed), created\_at, finished\_at | One row per assessment; `session_ref` is the sign-in it came from (DS-59) |
 | `job_steps` | job\_id, step, node, tool, args\_hash, status, started\_at, duration\_ms | Idempotency key = (job\_id, step, tool, args\_hash) |
 | `tool_results` | step\_id, result (JSONB), untrusted\_flags, size\_bytes | Large artifacts go to object storage, referenced by key |
 | `guard_decisions` | job\_id, step, guard, decision, probability, policy\_version | Feeds evals and audits |
@@ -564,6 +564,7 @@ depscout/
 │   │   ├── app.py             # routes: sign-in, sign-out, session; CSRF, limits, renewal
 │   │   ├── oidc.py            # the Keycloak login: authorization code + PKCE, ID token checks
 │   │   ├── sessions.py        # server-side sessions, sealed in Redis
+│   │   ├── runs.py            # assessment runs: submit, list, cancel, stop on sign-out (DS-59)
 │   │   └── settings.py
 │   ├── workers/               # depscout-worker: runs queued tool jobs (no MCP server); pipeline workers later
 │   └── web/                   # React SPA

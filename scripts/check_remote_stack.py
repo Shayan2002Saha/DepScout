@@ -24,6 +24,7 @@ import secrets
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -431,6 +432,34 @@ async def check_web_app(env: dict[str, str]) -> list[Result]:
                 f"{other_site.status_code}",
             )
         )
+        # Runs (DS-59): submit and cancel one; submit another and leave it for sign-out.
+        headers = {"x-csrf-token": csrf}
+        run = {"name": "idna", "version": "3.10"}
+        first = (await browser.post(f"{BASE}/app/api/runs", json=run, headers=headers)).json()
+        first_id = uuid.UUID(first["id"])  # parsed: only ever a UUID in the commands below
+        in_queue = f"redis-cli --user depscout zscore arq:pipeline {first_id}"
+        queued = compose("exec", "-T", "redis", "sh", "-c", in_queue)
+        stored = sql(
+            "SELECT state, agent_credential IS NOT NULL, owner_teams::text "  # noqa: S608 (UUID)
+            f"FROM jobs WHERE id = '{first_id}'"
+        )
+        cancel_url = f"{BASE}/app/api/runs/{first_id}/cancel"
+        cancelled = (await browser.post(cancel_url, headers=headers)).json()
+        second = (await browser.post(f"{BASE}/app/api/runs", json=run, headers=headers)).json()
+        second_id = uuid.UUID(second["id"])
+        results.append(
+            Result(
+                "A run is stored, queued with its ID only, and cancelled",
+                first.get("state") == "queued"
+                and queued.strip() not in ("", "(nil)")
+                and stored.startswith("queued|t|{dev}")
+                and cancelled.get("state") == "cancelled",
+                f"submitted: {first.get('state')}; in arq:pipeline: "
+                f"{'yes' if queued.strip() not in ('', '(nil)') else 'NO'}; "
+                f"row: {stored or 'none'} "
+                f"(state | sealed credential | owner's teams); cancelled: {cancelled.get('state')}",
+            )
+        )
         out = await browser.post(f"{BASE}/app/logout", headers={"x-csrf-token": csrf})
         after = await browser.get(f"{BASE}/app/api/session")
         # Still signed in to Keycloak in this browser? Ask for a login without a password.
@@ -455,7 +484,33 @@ async def check_web_app(env: dict[str, str]) -> list[Result]:
                 f"{'yes' if still_in else 'NO'}",
             )
         )
+        stopped = sql(
+            "SELECT state, state_reason, agent_credential IS NULL FROM jobs "  # noqa: S608 (UUID)
+            f"WHERE id = '{second_id}'"
+        )
+        role = sql("SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity "
+                   "WHERE datname = 'depscout' AND application_name = ''")  # fmt: skip
+        results.append(
+            Result(
+                "Signing out stops the sign-in's runs; the API logs in as depscout_api",
+                stopped == "needs_review|authorization ended: you signed out|t"
+                and "depscout_api" in role.split(","),
+                f"the other run after sign-out: {stopped or 'none'}; database logins: {role}",
+            )
+        )
+        # No agent yet (slice 3): take the check's runs off the queue again.
+        for run_id in (first_id, second_id):
+            compose("exec", "-T", "redis", "sh", "-c",
+                    f"redis-cli --user depscout zrem arq:pipeline {run_id} >/dev/null; "
+                    f"redis-cli --user depscout del arq:job:{run_id} >/dev/null")  # fmt: skip
     return results
+
+
+def sql(query: str) -> str:
+    """One query on the stack's Postgres, as the database's owner, from inside its container."""
+    out = compose("exec", "-T", "postgres", "psql", "-U", "depscout", "-d", "depscout",
+                  "-tA", "-c", query)  # fmt: skip
+    return out.strip()
 
 
 def check_phase3_services() -> list[Result]:

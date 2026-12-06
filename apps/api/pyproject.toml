@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "depscout-core",
     "depscout-queue",
+    "depscout-store",
     # The web framework (PLAN.md); on the Starlette the MCP server already uses.
     "fastapi>=0.142.2,<0.143",
     "uvicorn>=0.54",
@@ -21,6 +22,7 @@ depscout-api = "depscout_api.__main__:main"
 [tool.uv.sources]
 depscout-core = { workspace = true }
 depscout-queue = { workspace = true }
+depscout-store = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<0.14"]

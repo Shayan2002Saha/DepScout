@@ -42,6 +42,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    4. [The development stack for Phase 3 (DS-56)](#64-the-development-stack-for-phase-3-ds-56)
    5. [Where runs are stored (DS-57)](#65-where-runs-are-stored-ds-57)
    6. [The web app's backend and sign-in (DS-58)](#66-the-web-apps-backend-and-sign-in-ds-58)
+   7. [Assessment runs through the App API (DS-59)](#67-assessment-runs-through-the-app-api-ds-59)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4668,7 +4669,7 @@ and one service never imports another.
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `jobs` | run | who asked (the Keycloak user's `sub`, and their team), the package and question, the state and why, the model settings used, tokens and cost, the times, and the agent's encrypted credential while the run lasts (§6.2) |
+| `jobs` | run | who asked (the Keycloak user's `sub`, their teams and, from DS-59, the sign-in), the package and question, the state and why, the model settings used, tokens and cost, the times, and the agent's encrypted credential while the run lasts (§6.2) |
 | `job_steps` | step | the graph node, and for a tool call, which tool and a fingerprint (SHA-256) of its arguments; the step's status, times and any error |
 | `tool_results` | tool step | what the tool returned (JSON), which parts are untrusted text from package authors, and its size |
 | `reports` | run | the outcome, the rules' **floor**, a summary, and the claims, each naming the steps behind it |
@@ -4732,8 +4733,8 @@ describe exactly the same thing, so neither can drift; check every rule above; a
   networking, connecting to a closed port waits (§5.12). The test Redis container doesn't survive a
   restart; start it again before the full suite.
 
-**Not yet:** a Compose service that runs the migrations (it needs the App API's image, DS-58), and
-separate database users for the App API and the agent workers, each allowed only what it needs.
+**Since then:** a Compose service that runs the migrations, and a database role for the App API
+allowed only what it needs, came with DS-59 (§6.7); the agent workers get theirs in DS-62.
 
 ### 6.6 The web app's backend and sign-in (DS-58)
 
@@ -4876,6 +4877,93 @@ to Keycloak.
   and its first `up` started building a second, separate stack with new, empty volumes; the
   existing stack was untouched, and the stray one was removed. The app file now names the project,
   and CI checks that both files resolve to `depscout`.
+
+### 6.7 Assessment runs through the App API (DS-59)
+
+*Built in DS-59* (`apps/api/.../runs.py`, migration `0002`). The web app can now submit assessments
+and follow them. The agent that does the work comes in slice 3 (DS-60 to DS-63); until then, a
+submitted run waits in the queue.
+
+| Address | What |
+| --- | --- |
+| `POST /app/api/runs` | Submit: a package, optionally a version, a release to compare with, and a question in your own words |
+| `GET /app/api/runs` | The runs you may see, newest first, a page at a time |
+| `GET /app/api/runs/{id}` | A run's state, reason, times and steps |
+| `GET /app/api/runs/{id}/report` | Its report, once the agent has written it |
+| `POST /app/api/runs/{id}/cancel` | Cancel your own unfinished run |
+
+**Submitting, step by step:**
+
+1. **Limits.** At most 3 unfinished runs per person (`DEPSCOUT_LIMIT_ACTIVE_RUNS`), counted in
+   Postgres, and 5 submits a minute (`DEPSCOUT_LIMIT_RUNS_PER_MINUTE`). Two submits arriving
+   together take turns on a per-person database lock, so they can't both slip under the limit.
+2. **The agent's token.** The `depscout-agent` client exchanges your web-app login for a token to
+   DepScout's MCP server, narrowed to your roles and renewable only while you're signed in (§6.2).
+3. **Sealing it.** That token is encrypted with the **run key**, a different key from the one
+   sealing web sessions: the agent workers will hold it, and they must never be able to open web
+   sessions. The run's ID is part of the seal, so a credential copied into another run's row won't
+   open.
+4. **The row first, then the queue.** The run is written to Postgres as `queued`, with its sealed
+   credential, the owner's teams and a fingerprint of the sign-in. Only then is it put on the
+   `arq:pipeline` queue, with **nothing but its ID**. If queueing fails, the run is marked `failed`
+   at once and its credential deleted, so nothing is left waiting forever.
+
+**Who may see and cancel.** A run is visible to its owner, and to an admin of any of the owner's
+teams (the Phase 2 rule, §5.9); everyone else gets "no run with this ID", the same answer as for an
+ID that doesn't exist. Only the owner may cancel; a team admin can look, not stop. Cancelling marks
+the run `cancelled` and deletes its credential; the agent checks a run's state between steps, and
+skips one cancelled while still queued.
+
+**Signing out stops that sign-in's runs.** Signing out of the web app ends only its own login, and
+Keycloak isn't told (§6.6), so DepScout stops the runs itself: every unfinished run submitted
+**from that sign-in** ends as `needs_review`, "authorization ended: you signed out", and its
+credential is deleted. Runs started from another browser, a separate sign-in, carry on. The same
+happens, with "your sign-in ended", when the web app finds that the Keycloak sign-in is over, for
+example after signing out on the account page.
+
+**Following a run: polling.** The web app asks for the run's state every few seconds. Runs last
+half a minute to a few minutes, polling needs no long-held connections through the proxy, and
+server-sent events can come with the UI phase if they turn out to be needed.
+
+**The database roles.** The App API no longer logs in as the database's owner. It logs in as
+`depscout_api`, which may:
+
+| Allowed | Not allowed |
+| --- | --- |
+| Submit runs, and read runs, steps, results and reports | Delete anything |
+| Change a run's state, reason, times and credential | Change a run's owner, request or teams; write steps, results or reports |
+
+Those rows are the agent's to write, and they'll get a role of their own with it (DS-62). Roles
+aren't created by a migration: a role belongs to the whole Postgres server, and creating one needs a
+privilege a database's owner may not have. Instead, `depscout-migrate` sets them up after the
+migrations, every time, from `.env`: it creates the role or updates its password, then grants its
+privileges. The password goes to Postgres as a bound value, quoted by Postgres itself. In the stack,
+a one-off **`migrate`** service does this before the App API starts, and is the only service that
+logs in as the owner.
+
+Migration `0002` also replaced `team` with **`owner_teams`**, a list, since a person can be in
+several teams and an admin of any of them may see the run; and it added **`session_ref`**, the
+sign-in a run came from.
+
+**How it's tested:** 21 tests against a real Postgres, with a fake Keycloak that also does token
+exchange, a fake queue, and a **fake agent** that moves runs through PLAN's states and writes steps
+and reports as the real one will. They cover submitting (only the ID queued; the credential sealed
+and never shown; bad requests, CSRF, both limits), following and reading, who may see and cancel,
+sign-out stopping only that sign-in's runs, the sign-in ending at Keycloak, a failed exchange or
+queue, and everything again as the restricted `depscout_api` role. Six more tests check the role:
+what it may and may not do, and a password full of quotes. The end-to-end check (§5.18) now has 19
+checks, two of them a real submit, queue and cancel, and a sign-out stopping a run, on the stack,
+with the real token exchange.
+
+**Found along the way:**
+
+- **Phase 2's safety test mistook a database row for arq's job.** It made sure arq's `Job`, which
+  reads pickle unless told otherwise, is created in only one place, and it matched any call named
+  `Job`, including the store's `Job` row. It now counts only `Job` imported from arq, as strict as
+  before.
+- **A run needs all of its owner's teams,** not one: `team` became `owner_teams`.
+- **Creating a database role needs a privilege a database's owner may not have,** so roles are
+  deployment configuration, set up by `depscout-migrate`, not migrations.
 
 ## 7. Testing and labelled packages
 

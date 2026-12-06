@@ -535,7 +535,49 @@
             "userinfo.token.claim": "false",
             "introspection.token.claim": "false"
           }
+        },
+        {
+          "name": "audience depscout-agent",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "depscout-agent",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
+      ]
+    },
+    {
+      "clientId": "depscout-agent",
+      "name": "DepScout agent",
+      "description": "Runs assessments for a user (DS-53, DS-59): exchanges the user's web-app token for one to DepScout's MCP server, renewable only while the user is signed in",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${DEPSCOUT_AGENT_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "consentRequired": false,
+      "frontchannelLogout": false,
+      "protocol": "openid-connect",
+      "attributes": {
+        "standard.token.exchange.enabled": "true",
+        "standard.token.exchange.enableRefreshRequestedTokenType": "SAME_SESSION"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "registry:read",
+        "vuln:read",
+        "analysis:static",
+        "assess:run",
+        "jobs:read"
       ]
     }
   ],

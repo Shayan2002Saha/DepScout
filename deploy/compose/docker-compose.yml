@@ -70,8 +70,9 @@ services:
       DEPSCOUT_DEV_USER_PASSWORD: ${DEPSCOUT_DEV_USER_PASSWORD:?run uv run depscout-setup first}
       DEPSCOUT_DEV_ADMIN_PASSWORD: ${DEPSCOUT_DEV_ADMIN_PASSWORD:?run uv run depscout-setup first}
       DEPSCOUT_DEV_OUTSIDER_PASSWORD: ${DEPSCOUT_DEV_OUTSIDER_PASSWORD:?run uv run depscout-setup first}
-      # The web app's client (DS-58): its secret, and its callback's host name.
+      # The web app's client (DS-58): its secret, and its callback's host name; the agent's (DS-59).
       DEPSCOUT_WEB_CLIENT_SECRET: ${DEPSCOUT_WEB_CLIENT_SECRET:?run uv run depscout-setup first}
+      DEPSCOUT_AGENT_CLIENT_SECRET: ${DEPSCOUT_AGENT_CLIENT_SECRET:?run uv run depscout-setup first}
       DEPSCOUT_PUBLIC_HOST: ${DEPSCOUT_PUBLIC_HOST:-localhost}
     volumes:
       - keycloak-data:/opt/keycloak/data
@@ -106,6 +107,7 @@ services:
       KEYCLOAK_URL: http://keycloak:8080/auth
       DEPSCOUT_UNUSED_APP_DAYS: ${DEPSCOUT_UNUSED_APP_DAYS:-7}
       DEPSCOUT_WEB_CLIENT_SECRET: ${DEPSCOUT_WEB_CLIENT_SECRET:?run uv run depscout-setup first}
+      DEPSCOUT_AGENT_CLIENT_SECRET: ${DEPSCOUT_AGENT_CLIENT_SECRET:?run uv run depscout-setup first}
       DEPSCOUT_PUBLIC_HOST: ${DEPSCOUT_PUBLIC_HOST:-localhost}
     volumes:
       - ./keycloak/configure.sh:/configure.sh:ro

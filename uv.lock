@@ -476,6 +476,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "depscout-core" },
     { name = "depscout-queue" },
+    { name = "depscout-store" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -487,6 +488,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=45" },
     { name = "depscout-core", editable = "packages/core" },
     { name = "depscout-queue", editable = "packages/queue" },
+    { name = "depscout-store", editable = "packages/store" },
     { name = "fastapi", specifier = ">=0.142.2,<0.143" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15" },
@@ -564,6 +566,7 @@ version = "0.0.1"
 source = { editable = "packages/store" }
 dependencies = [
     { name = "alembic" },
+    { name = "cryptography" },
     { name = "depscout-core" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
@@ -572,6 +575,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.20,<2" },
+    { name = "cryptography", specifier = ">=45" },
     { name = "depscout-core", editable = "packages/core" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "sqlalchemy", specifier = ">=2.0.54,<2.1" },

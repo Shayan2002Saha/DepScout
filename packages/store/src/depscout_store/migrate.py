@@ -5,15 +5,22 @@
 The address comes from the environment only, never from the command line (where ``ps`` would
 show the password), and is never printed. Alembic runs with its configuration built here, so no
 ``alembic.ini`` is needed.
+
+After migrating, it sets up DepScout's database roles (``ROLES``): each role whose password is in
+the environment is created or given that password, then granted exactly what it needs, every run.
+Roles belong to the whole Postgres server, so they're deployment configuration, not migrations.
 """
 
 import argparse
 import os
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import create_engine, pool, text
 
 URL_VARIABLE = "DEPSCOUT_DATABASE_URL"
 MIGRATIONS = Path(__file__).parent / "migrations"
@@ -40,6 +47,70 @@ def upgrade(url: str, revision: str = "head") -> None:
     command.upgrade(config(url), revision)
 
 
+@dataclass(frozen=True)
+class Role:
+    name: str
+    password_variable: str
+    grants: tuple[str, ...]  # SQL GRANT statements, each given exactly what this role needs
+
+
+ROLES = (
+    # The App API (DS-59): submits, reads, cancels and stops runs. It changes only a run's state,
+    # reason, times and credential, and only reads steps, results and reports (the agent writes
+    # those). It can't delete anything.
+    Role(
+        "depscout_api",
+        "DEPSCOUT_DB_API_PASSWORD",
+        (
+            "GRANT USAGE ON SCHEMA public TO depscout_api",
+            "GRANT SELECT, INSERT ON jobs TO depscout_api",
+            "GRANT UPDATE (state, state_reason, updated_at, finished_at, agent_credential) "
+            "ON jobs TO depscout_api",
+            "GRANT SELECT ON job_steps, tool_results, reports TO depscout_api",
+        ),
+    ),
+)
+
+
+def apply_roles(url: str, env: Mapping[str, str] = os.environ) -> list[str]:
+    """Create or update each role whose password is set; grant it its privileges.
+
+    The password goes to Postgres as a bound value, quoted by Postgres itself (``format('%L')``),
+    never pasted into SQL here. Returns the names of the roles set up.
+    """
+    ready = []
+    engine = create_engine(engine_url(url), poolclass=pool.NullPool)
+    try:
+        for role in ROLES:
+            password = env.get(role.password_variable, "").strip()
+            if not password:
+                continue
+            with engine.begin() as connection:
+                connection.execute(
+                    text("SELECT set_config('depscout.role_password', :password, true)"),
+                    {"password": password},
+                )
+                connection.execute(
+                    text(
+                        f"""DO $$ BEGIN
+                        IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{role.name}') THEN
+                          EXECUTE format('ALTER ROLE {role.name} LOGIN PASSWORD %L',
+                                         current_setting('depscout.role_password'));
+                        ELSE
+                          EXECUTE format('CREATE ROLE {role.name} LOGIN PASSWORD %L',
+                                         current_setting('depscout.role_password'));
+                        END IF;
+                        END $$"""
+                    )
+                )
+                for grant in role.grants:
+                    connection.execute(text(grant))
+            ready.append(role.name)
+    finally:
+        engine.dispose()
+    return ready
+
+
 def downgrade(url: str, revision: str) -> None:
     command.downgrade(config(url), revision)
 
@@ -60,6 +131,8 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.action == "upgrade":
             upgrade(url, args.revision or "head")
+            for name in apply_roles(url):
+                print(f"depscout-migrate: role {name} ready")
         elif args.action == "downgrade":
             if not args.revision:
                 parser.error("downgrade needs a target revision (for example: base)")

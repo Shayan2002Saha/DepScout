@@ -210,7 +210,7 @@ with Compose.
 | File | Runs |
 | --- | --- |
 | `deploy/compose/docker-compose.yml` | **The MCP stack:** a Caddy proxy (the one public entry point, with HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a worker that runs the slow checks, and a scanner that runs GuardDog with no network at all |
-| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) |
+| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs) and Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB); a one-off `migrate` service brings the database up to date before the App API starts |
 
 ```bash
 uv run depscout-setup                                                  # once: creates deploy/compose/.env
@@ -240,7 +240,8 @@ this machine only. Nothing is sent out.
 
 Every DepScout container has CPU, memory, process and temporary-space limits, set in `.env`
 (`DEPSCOUT_SERVER_*`, `DEPSCOUT_WORKER_*`, `DEPSCOUT_SCANNER_*`, `DEPSCOUT_SCAN_SPACE`,
-`DEPSCOUT_POSTGRES_*`, `DEPSCOUT_OLLAMA_*`, `DEPSCOUT_API_*`; see
+`DEPSCOUT_POSTGRES_*`, `DEPSCOUT_OLLAMA_*`, `DEPSCOUT_API_*`, and per-user runs:
+`DEPSCOUT_LIMIT_ACTIVE_RUNS`, `DEPSCOUT_LIMIT_RUNS_PER_MINUTE`; see
 [EXPLANATION §5.14](docs/EXPLANATION.md#514-isolating-the-worker-and-the-scanner-ds-43)). To change
 `DEPSCOUT_SCAN_SPACE`, run `docker compose down` first: Docker keeps a volume's options until the
 volume is removed.

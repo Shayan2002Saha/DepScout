@@ -80,12 +80,14 @@ jobs:
           # Without a Redis address it refuses to start, with a clear message (exit 2).
           docker run --rm --network none depscout-worker:ci depscout-worker 2>&1 \
             | grep -q DEPSCOUT_REDIS_URL
-          # The App API (DS-58): unprivileged, no MCP server or database code inside, and it
-          # won't start without its settings.
+          # The App API (DS-58): unprivileged, no MCP server inside (it carries the store and its
+          # migrations, DS-59), and it won't start without its settings.
           docker run --rm --network none depscout-api:ci id -u | grep -qx 10001
           docker run --rm --network none depscout-api:ci python -c \
-            "import importlib.util as u, depscout_api; \
-            assert all(u.find_spec(m) is None for m in ('fastmcp', 'sqlalchemy'))"
+            "import importlib.util as u, depscout_api, depscout_store; \
+            assert u.find_spec('fastmcp') is None"
+          docker run --rm --network none depscout-api:ci depscout-migrate 2>&1 \
+            | grep -q DEPSCOUT_DATABASE_URL
           docker run --rm --network none depscout-api:ci depscout-api 2>&1 \
             | grep -q "DEPSCOUT_PUBLIC_URL is not set"
 

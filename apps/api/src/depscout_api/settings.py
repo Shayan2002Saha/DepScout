@@ -58,6 +58,13 @@ class ApiSettings:
     redis_url: str | None = None
     app_per_minute: int = 120  # App API calls per user per minute
     per_hour: int = 600  # shared with the MCP server: one hourly budget per person (DS-42)
+    # Assessment runs (DS-59): all four together, or none (then the run endpoints are off).
+    database_url: str | None = None  # as the depscout_api role, never the database's owner
+    agent_client_id: str = "depscout-agent"
+    agent_client_secret: str = ""
+    run_key: bytes | None = None  # seals each run's agent credential (shared with the agent)
+    active_runs: int = 3  # unfinished runs per user at once
+    runs_per_minute: int = 5  # submitted runs per user per minute
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "ApiSettings":
@@ -65,6 +72,17 @@ class ApiSettings:
         if urlsplit(public_url).scheme != "https":
             # The session cookie is `Secure`: browsers only send it over HTTPS.
             raise SettingsError("DEPSCOUT_PUBLIC_URL must be an https:// address")
+        database_url = env.get("DEPSCOUT_DATABASE_URL", "").strip() or None
+        runs: dict[str, object] = {}
+        if database_url:
+            runs = dict(
+                database_url=database_url,
+                agent_client_id=env.get("DEPSCOUT_AGENT_CLIENT_ID", "").strip() or "depscout-agent",
+                agent_client_secret=_required(env, "DEPSCOUT_AGENT_CLIENT_SECRET"),
+                run_key=decode_key(_required(env, "DEPSCOUT_RUN_KEY"), "DEPSCOUT_RUN_KEY"),
+                active_runs=_number(env, "DEPSCOUT_LIMIT_ACTIVE_RUNS", 3),
+                runs_per_minute=_number(env, "DEPSCOUT_LIMIT_RUNS_PER_MINUTE", 5),
+            )
         return cls(
             public_url=public_url,
             issuer=_required(env, "DEPSCOUT_AUTH_ISSUER").rstrip("/"),
@@ -77,6 +95,7 @@ class ApiSettings:
             redis_url=env.get("DEPSCOUT_REDIS_URL", "").strip() or None,
             app_per_minute=_number(env, "DEPSCOUT_LIMIT_APP_PER_MINUTE", 120),
             per_hour=_number(env, "DEPSCOUT_LIMIT_PER_HOUR", 600),
+            **runs,  # type: ignore[arg-type]
         )
 
     @property

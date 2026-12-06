@@ -63,6 +63,7 @@ FROM sources AS build-api
 RUN uv sync --locked --no-dev --no-install-workspace --package depscout-api
 COPY packages/core packages/core
 COPY packages/queue packages/queue
+COPY packages/store packages/store
 COPY apps/api apps/api
 RUN uv sync --locked --no-dev --no-editable --package depscout-api
 
