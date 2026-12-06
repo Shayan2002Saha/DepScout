@@ -141,6 +141,27 @@ class Outcome(StrEnum):
     NEEDS_REVIEW = "needs_review"
 
 
+# Least to most strict (ADR-0005): a report may move up this list from the rules' floor, never
+# down. `needs_review` ranks above `adopt_with_caution`: "incomplete" must not pass for "a known,
+# bounded risk".
+OUTCOME_ORDER = (
+    Outcome.NO_BLOCKING_FINDINGS,
+    Outcome.ADOPT_WITH_CAUTION,
+    Outcome.NEEDS_REVIEW,
+    Outcome.AVOID,
+)
+
+
+def at_least(outcome: Outcome, floor: Outcome) -> bool:
+    """Whether ``outcome`` is as strict as ``floor`` or stricter (ADR-0005)."""
+    return OUTCOME_ORDER.index(outcome) >= OUTCOME_ORDER.index(floor)
+
+
+def stricter(a: Outcome, b: Outcome) -> Outcome:
+    """The stricter of two outcomes."""
+    return a if at_least(a, b) else b
+
+
 def _strip_control_chars(text: str) -> str:
     # Keep newlines and tabs; drop other control and format characters (including
     # zero-width and bidirectional overrides) that can hide or disguise text.

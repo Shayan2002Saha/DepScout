@@ -26,6 +26,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /src
 # Project files first: the dependency layers below are rebuilt only when one of these changes.
 COPY pyproject.toml uv.lock ./
+COPY packages/agent/pyproject.toml packages/agent/
 COPY packages/core/pyproject.toml packages/core/
 COPY packages/llm-providers/pyproject.toml packages/llm-providers/
 COPY packages/mcp-server/pyproject.toml packages/mcp-server/
