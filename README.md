@@ -77,6 +77,11 @@ docker run -d --rm --name depscout-test-postgres -p 127.0.0.1:5433:5432 -e POSTG
 DEPSCOUT_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:5433/postgres uv run pytest
 ```
 
+One test asks a real model to make a tool call, and runs only when given an Ollama address
+(`DEPSCOUT_TEST_OLLAMA_URL=http://127.0.0.1:11434`); CI never talks to a model. To check a model
+yourself, `uv run depscout-llm-probe` asks it for one valid tool call and prints the result as
+JSON (settings `DEPSCOUT_LLM_*`; EXPLANATION §6.8).
+
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
 ```bash

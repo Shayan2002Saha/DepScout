@@ -27,6 +27,7 @@ WORKDIR /src
 # Project files first: the dependency layers below are rebuilt only when one of these changes.
 COPY pyproject.toml uv.lock ./
 COPY packages/core/pyproject.toml packages/core/
+COPY packages/llm-providers/pyproject.toml packages/llm-providers/
 COPY packages/mcp-server/pyproject.toml packages/mcp-server/
 COPY packages/queue/pyproject.toml packages/queue/
 COPY packages/setup/pyproject.toml packages/setup/
