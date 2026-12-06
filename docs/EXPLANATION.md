@@ -43,6 +43,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    5. [Where runs are stored (DS-57)](#65-where-runs-are-stored-ds-57)
    6. [The web app's backend and sign-in (DS-58)](#66-the-web-apps-backend-and-sign-in-ds-58)
    7. [Assessment runs through the App API (DS-59)](#67-assessment-runs-through-the-app-api-ds-59)
+   8. [The model layer (DS-60)](#68-the-model-layer-ds-60)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -4964,6 +4965,78 @@ with the real token exchange.
 - **A run needs all of its owner's teams,** not one: `team` became `owner_teams`.
 - **Creating a database role needs a privilege a database's owner may not have,** so roles are
   deployment configuration, set up by `depscout-migrate`, not migrations.
+
+### 6.8 The model layer (DS-60)
+
+*Built in DS-60* (`packages/llm-providers`, module `depscout_llm`). Everything the agent needs to
+talk to a language model, and nothing else: no MCP, web or database code.
+
+**`ModelProvider`.** One small interface that gives the agent two things: a LangChain chat model,
+and that model's capability profile. Every provider has the same shape, so the agent never cares
+which one it's using. Phase 3 builds one, **Ollama**, through LangChain's own Ollama client (chosen
+in DS-54): temperature 0, the profile's context, thinking off, a 5-minute limit per call. OpenAI-
+compatible servers and Anthropic are known names, but their packages come in Phase 4, when they're
+tested: choosing one now says "not available until Phase 4". LiteLLM is never used (PLAN.md).
+
+**Settings,** from `.env`, all starting with `DEPSCOUT_LLM_`: the provider, the model
+(`qwen3.5:4b`), the server's address, which providers are allowed, and the context size. Only the
+instance's default exists in Phase 3; team and personal choices, and personal API keys, come in
+Phase 4.
+
+**Capability profiles.** A small model calls tools less reliably than a large one, so each model
+carries a profile, and the agent stays within it:
+
+| Model | Context | Calls tools natively | Several calls at once | Steps | Thinking |
+| --- | --- | --- | --- | --- | --- |
+| `qwen3.5:4b` (DS-54's choice) | 16,384 | yes | yes | 8 | no |
+| `qwen3:8b` (measured in DS-54) | 16,384 | yes | yes | 8 | no |
+| any other model | 8,192 | yes | **no** | **6** | no |
+
+A model DepScout hasn't measured gets the cautious row: it can't quietly be given more freedom than
+it has earned. `DEPSCOUT_LLM_CONTEXT` can still change the context size.
+
+**Checking tool calls, with one repair.** Before any tool runs, the model's call must name a tool
+it was offered, and its arguments must fit the tool's JSON Schema. If a call doesn't, the model
+gets one chance to fix it:
+
+1. The model asks for `osv_lookup` with `{"package": "idna"}`.
+2. DepScout doesn't run it, and answers: *"Not run: osv_lookup: the arguments: 'name' is a required
+   property. Fix the call and try again."*
+3. The model asks again, with `{"name": "idna"}`, and the call runs.
+
+If the second answer is wrong too, it's a clean failure the agent reports, not a crash or a
+guess. In DS-54 no model needed it (0 invalid calls in 38 runs), but another model or question can.
+
+**Test connection: the probe.** `depscout-llm-probe` offers the model one tiny tool, `add(a, b)`,
+and asks it to add 2 and 3. It passes only if the model answers with a **valid** call with `a=2`
+and `b=3`: reaching the server isn't enough. It prints the result as JSON. The agent workers will
+run it when they start (DS-62). Measured on this machine:
+
+| Run | Result | Time |
+| --- | --- | --- |
+| `qwen3.5:4b`, the model loading from disk | a valid call to `add(a=2, b=3)` | 101 s |
+| the same, right after | a valid call to `add(a=2, b=3)` | 1.1 s |
+| a model that isn't downloaded | failed: "model … not found" | 0.15 s |
+
+**A fake model for tests.** `depscout_llm.testing` has a chat model that answers from a script,
+tool calls included, records what it was sent, and needs no network. CI uses it, and the agent's
+tests will too.
+
+**LangSmith stays off.** LangChain's core library requires `langsmith`, the client for LangChain's
+own tracing service. It sends nothing unless switched on with an environment variable
+(`LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2`), but switched on it would send prompts and package
+text to an outside service. So DepScout's model settings refuse to start if either is on.
+DepScout's tracing will be self-hosted (Langfuse, Phase 4).
+
+**New packages,** all from before the workspace's date limit (2026-10-01): `langchain-core` 1.6.6
+and `langchain-ollama` 1.1.0, with Ollama's client 0.6.3 (the same client and connector DS-54
+measured), and what they need (18 packages in all, including `langsmith`). Only the agent workers'
+image will contain them (DS-62): the MCP server, tool worker, scanner and App API images don't.
+
+**How it's tested:** 26 tests with the fake model, covering the settings (including the tracing
+refusal), the profiles, how Ollama is set up (built, never called), the checks and the repair, and
+the probe passing only on a valid call with the right arguments. One more test runs the probe
+against a real Ollama, only when given its address; it passed against `qwen3.5:4b` here.
 
 ## 7. Testing and labelled packages
 

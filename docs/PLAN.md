@@ -319,13 +319,16 @@ LangChain chat models behind a thin `ModelProvider` interface give every provide
 The environment sets instance defaults and the outer limits; the UI works within them.
 
 ```
-LLM_DEFAULT_PROVIDER=ollama
-LLM_DEFAULT_MODEL=qwen3.5:4b
-LLM_DEFAULT_BASE_URL=http://ollama:11434
-LLM_ALLOWED_PROVIDERS=ollama,openai,anthropic
-LLM_ALLOW_USER_KEYS=true
-SECRETS_MASTER_KEY=<from secret store>
+DEPSCOUT_LLM_PROVIDER=ollama
+DEPSCOUT_LLM_MODEL=qwen3.5:4b
+DEPSCOUT_LLM_BASE_URL=http://ollama:11434
+DEPSCOUT_LLM_ALLOWED_PROVIDERS=ollama,openai,anthropic
+DEPSCOUT_LLM_CONTEXT=16384
+DEPSCOUT_LLM_ALLOW_USER_KEYS=true          # Phase 4
+DEPSCOUT_SECRETS_MASTER_KEY=<from secret store>   # Phase 4
 ```
+
+Every DepScout setting starts with `DEPSCOUT_` (DS-60).
 
 1. Instance defaults from environment variables.
 2. Superadmin policy: allowed providers, whether user keys are permitted (an air-gapped install can forbid external APIs entirely).
@@ -342,7 +345,7 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 
 **The Phase 3 default (DS-54, ADR-0006):** `qwen3.5:4b` through LangChain's Ollama chat model (the OpenAI-compatible client stays for other providers), with 16,384 tokens of context, native tool calls, parallel calls allowed, at most 8 steps and no thinking phase. Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, which fits the model fully on a 6 GB GPU; how many requests it answers at once is `DEPSCOUT_OLLAMA_PARALLEL` (1 by default; on the 6 GB card, 2 measured about 1.75 times the throughput for 0.4 GB more). `qwen3:8b` judged better in the spike but needs at least 8 GB of GPU memory.
 
-- A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call.
+- A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call. In Phase 3 it's the `depscout-llm-probe` command, which the agent workers run when they start (DS-60).
 - Every tool call is validated against the tool's JSON Schema before execution. On failure, the validation error goes back to the model for one repair attempt, then the job fails cleanly.
 
 ### API key handling
@@ -554,7 +557,7 @@ depscout/
 │   │   ├── state.py
 │   │   ├── mcp_client.py      # langchain-mcp-adapters with the user's exchanged token
 │   │   └── cli.py             # headless: query in, JSON report out
-│   ├── llm-providers/         # ModelProvider, capability profiles, probe test
+│   ├── llm-providers/         # depscout_llm: settings, profiles, ModelProvider, tool-call checks, probe, fake model
 │   ├── guards/                # DecisionModel interface, guard policies, eval runner
 │   │   └── policies/          # versioned threshold files
 │   ├── sandbox/               # sandbox image, honeytokens, capture agent

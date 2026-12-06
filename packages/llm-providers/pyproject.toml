@@ -1,0 +1,24 @@
+[project]
+name = "depscout-llm-providers"
+version = "0.0.1"
+description = "DepScout's model layer: ModelProvider, capability profiles, tool-call checks, Test connection"
+requires-python = ">=3.12"
+dependencies = [
+    # LangChain's chat-model interface, and its Ollama connector (measured in DS-54). Never
+    # LiteLLM. Other providers (OpenAI-compatible, Anthropic) come with their packages in Phase 4.
+    "langchain-core>=1.6.6,<2",
+    "langchain-ollama>=1.1.0,<2",
+    # Checking each tool call against the tool's JSON Schema; already locked.
+    "jsonschema>=4.20",
+    "pydantic>=2.9",
+]
+
+[project.scripts]
+depscout-llm-probe = "depscout_llm.probe:main"
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "depscout_llm"
