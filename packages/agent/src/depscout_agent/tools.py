@@ -5,6 +5,10 @@ client, and a token *for the user* (DS-53): every connection asks for the curren
 renewed one is used as soon as it exists. Slow tools (``assess_package``, ``diff_versions``,
 ``static_scan``) answer with a job; the runner polls it here, with ``get_job_status`` and
 ``get_job_result``, so the model only ever sees results, never job IDs.
+
+For resuming a run (DS-63), ``call`` reports a slow tool's job ID as soon as the server hands it
+out (``on_job``), and can poll a job it was given (``job_id``) instead of calling the tool again;
+if that job is gone (expired, or given up on), it calls the tool once more.
 """
 
 import asyncio
@@ -23,6 +27,9 @@ from mcp.client.streamable_http import streamable_http_client
 JOB_TOOLS = frozenset({"assess_package", "diff_versions", "static_scan"})
 POLL_TOOLS = frozenset({"get_job_status", "get_job_result"})
 JOB_TIMEOUT = 600.0  # the tool queue's own limit (DS-41): a job not done by then has failed
+NO_SUCH_JOB = "no job with this ID"  # the server's answer for an unknown or expired job
+
+JobStarted = Callable[[str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -45,8 +52,19 @@ class ToolRunner(Protocol):
         """The tools this user may call (the server lists only those their scopes allow)."""
         ...
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Run a tool to its result, waiting for a slow tool's job."""
+    async def call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        job_id: str | None = None,
+        on_job: JobStarted | None = None,
+    ) -> ToolResult:
+        """Run a tool to its result, waiting for a slow tool's job.
+
+        ``on_job`` is told a slow tool's job ID as soon as it exists; with ``job_id``, that job is
+        polled instead of calling the tool (the tool is called only if the job is gone).
+        """
         ...
 
 
@@ -122,15 +140,35 @@ class McpToolRunner:
             for tool in listed.tools
         ]
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    async def call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        job_id: str | None = None,
+        on_job: JobStarted | None = None,
+    ) -> ToolResult:
         statuses: list[int] = []
         try:
             async with self._session(statuses) as session:
+                if job_id is not None:
+                    resumed = await self._wait(session, job_id)
+                    if not _gone(resumed):
+                        return resumed
                 result = await self._call(session, name, arguments)
                 if not result.ok or not _is_job(result.data):
                     return result
-                return await self._wait(session, str(result.data["job_id"]))
+                started = str(result.data["job_id"])
+                if on_job is not None:
+                    try:
+                        await on_job(started)
+                    except Exception as error:
+                        raise _HookFailed from error
+                return await self._wait(session, started)
         except Exception as error:  # refused, unreachable, broken: a failed step, with the reason
+            inner = _innermost(error)
+            if isinstance(inner, _HookFailed) and inner.__cause__ is not None:
+                raise inner.__cause__ from None  # the caller's own failure, not the tool's
             return ToolResult(False, error=_describe(error, statuses))
 
     async def _call(
@@ -162,6 +200,14 @@ class McpToolRunner:
         if not outcome.ok or not isinstance(outcome.data, dict):
             return ToolResult(False, error=outcome.error or "no job result", job_id=job_id)
         return ToolResult(True, data=outcome.data.get("result"), job_id=job_id)
+
+
+class _HookFailed(Exception):
+    """``on_job`` failed: the caller's problem (its database), not a failed tool step."""
+
+
+def _gone(result: ToolResult) -> bool:
+    return not result.ok and NO_SUCH_JOB in (result.error or "")
 
 
 class ToolsUnavailable(Exception):

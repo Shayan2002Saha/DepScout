@@ -7,7 +7,10 @@ The graph calls its ``RunControl``:
   run out or authorization ended (return the reason: the run ends on the rules' outcome and
   reasons, with the evidence so far). The agent worker also writes the run's state here.
 - **around each tool step** (``run_step``): the worker records the step and its result as they
-  happen (and, from DS-63, reuses a step already done instead of calling the tool again).
+  happen, and on a resumed run reuses a step already done instead of calling the tool again
+  (DS-63). ``call`` takes two optional keyword arguments, passed on to ``ToolRunner.call``:
+  ``job_id`` (poll this tool job instead of calling the tool) and ``on_job`` (told a slow tool's
+  job ID as soon as it exists).
 
 ``FreeRun`` does nothing: the command-line tool and the graph's own tests use it.
 """
@@ -33,7 +36,7 @@ class RunControl(Protocol):
         node: str,
         tool: str,
         arguments: dict[str, Any],
-        call: Callable[[], Awaitable[ToolResult]],
+        call: Callable[..., Awaitable[ToolResult]],
     ) -> ToolResult:
         """Run one tool step (``call``), recording it."""
         ...
@@ -49,6 +52,6 @@ class FreeRun:
         node: str,
         tool: str,
         arguments: dict[str, Any],
-        call: Callable[[], Awaitable[ToolResult]],
+        call: Callable[..., Awaitable[ToolResult]],
     ) -> ToolResult:
         return await call()

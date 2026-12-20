@@ -23,7 +23,9 @@ State is plain data and messages, so LangGraph's checkpointer can save it after 
 (DS-62). Storing steps and the report in Postgres is the worker's job (DS-62, DS-63).
 """
 
+import functools
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -50,7 +52,7 @@ from depscout_agent.report import (
     submit_report_schema,
     submit_report_tool,
 )
-from depscout_agent.tools import POLL_TOOLS, ToolRunner, ToolSpec
+from depscout_agent.tools import POLL_TOOLS, ToolResult, ToolRunner, ToolSpec
 from depscout_core.assessment.assess import AssessRequest
 from depscout_core.models import Outcome, at_least, stricter
 from depscout_llm.provider import ModelProvider
@@ -194,6 +196,10 @@ def build_graph(
 
     # --- assess (always first) ---------------------------------------------------------------
 
+    def step_call(name: str, arguments: dict[str, Any]) -> Callable[..., Awaitable[ToolResult]]:
+        """The call for one tool step; the run's control may pass ``job_id`` or ``on_job``."""
+        return functools.partial(runner.call, name, arguments)
+
     async def assess(state: AgentState) -> dict[str, Any]:
         if why := await ctl.before("assess", state):
             return finish(
@@ -206,7 +212,7 @@ def build_graph(
                 arguments[field] = request[key]
         result = await ctl.run_step(
             1, "assess", "assess_package", arguments,
-            lambda: runner.call("assess_package", arguments),
+            step_call("assess_package", arguments),
         )  # fmt: skip
         step = {
             "number": 1,
@@ -341,7 +347,7 @@ def build_graph(
             number = len(steps) + 1
             result = await ctl.run_step(
                 number, "execute", name, arguments,
-                lambda name=name, arguments=arguments: runner.call(name, arguments),  # type: ignore[misc]
+                step_call(name, arguments),
             )  # fmt: skip
             steps.append({
                 "number": number, "node": "execute", "tool": name, "arguments": arguments,

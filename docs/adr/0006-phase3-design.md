@@ -54,6 +54,15 @@ run's checkpoints are **deleted when it finishes**: they exist only for resuming
 time budget (15 minutes) and a token budget (200,000 model tokens), both configurable. A run is
 tried at most 3 times (a try starts again only when a worker died or shut down), then fails.
 
+*Amended 2026-12-20 (DS-63):* a resumed step looks up its key before calling anything. A slow
+tool's job ID is stored as soon as the server hands it out (`job_steps.tool_job_id`), so a resumed
+step polls the same job. Three cases decided: a job that's gone by the resume (expired, or given up
+on) is **submitted once more**; a quick call cut off mid-way is **repeated**, since DepScout's tools
+are read-only and the only cost is one rate-limit count; and the few milliseconds between the server
+accepting a job and its ID being stored stay open (a kill exactly then leaves one orphaned job that
+finishes and expires). Closing that would need an idempotency key in the Phase 2 tool API, a change
+to a public tool contract, so it's left for now.
+
 ### The agent's token: token exchange, tied to the user's web session (DS-53)
 
 - A separate confidential **agent client** exchanges the user's web-app access token (Keycloak's

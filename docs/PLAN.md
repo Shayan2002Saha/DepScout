@@ -452,7 +452,7 @@ Every transition is a row update in Postgres with a timestamp, so the UI, the AP
 
 ### Failure handling
 
-- **Idempotency.** Each tool execution has a key of `(job_id, step, tool, args_hash)`; a retried step returns the stored result instead of rerunning a 3-minute sandbox.
+- **Idempotency.** Each tool execution has a key of `(job_id, step, tool, args_hash)`; a retried step returns the stored result instead of rerunning a 3-minute sandbox. On a resumed run (DS-63), a step looks up its key before calling anything: a stored result or failure is returned as it was; a slow tool's job, stored as soon as the server hands it out, is polled again rather than resubmitted (and submitted once more only if it's gone); a quick call cut off mid-way is repeated, since DepScout's tools are read-only.
 - **Retries.** Transient errors (network, 429, worker crash) retry with exponential backoff and jitter, up to a per-tool limit.
 - **Dead-letter queue.** Jobs that exhaust retries move to a DLQ with the full error and trace link; admins can inspect and replay them.
 - **Heartbeats and timeouts.** Workers heartbeat while running; a job whose heartbeat stops is reclaimed by another worker.
@@ -476,7 +476,7 @@ Postgres holds nine core tables; users and roles themselves live in Keycloak and
 | `memberships` | user\_sub, team\_id, role | Mirrors Keycloak group membership for fast ownership checks |
 | `provider_configs` | id, scope (instance/team/user), owner, provider, model, base\_url, encrypted\_key, data\_key\_wrapped, capability\_profile (JSON) | Keys never leave encrypted form outside workers |
 | `jobs` | id, owner\_sub, owner\_teams, session\_ref, query, state, model\_config\_snapshot (JSON), cost, agent\_credential (sealed), created\_at, finished\_at | One row per assessment; `session_ref` is the sign-in it came from (DS-59) |
-| `job_steps` | job\_id, step, node, tool, args\_hash, status, started\_at, duration\_ms | Idempotency key = (job\_id, step, tool, args\_hash) |
+| `job_steps` | job\_id, step, node, tool, args\_hash, status, tool\_job\_id, started\_at, duration\_ms | Idempotency key = (job\_id, step, tool, args\_hash); `tool_job_id` is a slow tool's job, polled again on resume (DS-63) |
 | `tool_results` | step\_id, result (JSONB), untrusted\_flags, size\_bytes | Large artifacts go to object storage, referenced by key |
 | `guard_decisions` | job\_id, step, guard, decision, probability, policy\_version | Feeds evals and audits |
 | `reports` | job\_id, outcome, floor, summary, claims (JSONB, each with evidence step IDs) | Exposed as `report://{id}`; the outcome is never below the floor (ADR-0005) |
