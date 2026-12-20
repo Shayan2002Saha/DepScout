@@ -8,6 +8,7 @@ stopped it at sign-out, nothing here can bring it back, and the worker learns it
 import hashlib
 import json
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select, text, update
@@ -52,6 +53,18 @@ def result_json(data: Any) -> str:
         size = len(encoded.encode())
         return json.dumps({"omitted": "the result was too large to keep", "size_bytes": size})
     return encoded
+
+
+@dataclass(frozen=True)
+class StoredStep:
+    """A step's row from an earlier try: how it stood, and its result if it had one."""
+
+    id: int
+    status: str  # running | completed | failed
+    error: str | None
+    tool_job_id: str | None
+    has_result: bool
+    result: Any
 
 
 def unfinished() -> Any:
@@ -106,10 +119,35 @@ class RunRecords:
             state = await session.scalar(select(Job.state).where(Job.id == run_id))
             return state is None or state in FINISHED_STATES
 
+    async def find_step(
+        self, run_id: uuid.UUID, number: int, tool: str, arguments: dict[str, Any]
+    ) -> StoredStep | None:
+        """What's stored for this step's key, from an earlier try of the run (DS-63)."""
+        async with self.session() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT s.id, s.status, s.error, s.tool_job_id,"
+                        " r.step_id IS NOT NULL AS has_result, r.result"
+                        " FROM job_steps s LEFT JOIN tool_results r ON r.step_id = s.id"
+                        " WHERE s.job_id = :job AND s.step = :step AND s.tool = :tool"
+                        " AND s.args_hash = :hash"
+                    ),
+                    {"job": run_id, "step": number, "tool": tool, "hash": args_hash(arguments)},
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        return StoredStep(
+            int(row.id), str(row.status), row.error, row.tool_job_id, bool(row.has_result),
+            row.result,
+        )  # fmt: skip
+
     async def step_started(
         self, run_id: uuid.UUID, number: int, node: str, tool: str, arguments: dict[str, Any]
     ) -> int:
-        """Record a tool step as running; a step tried again (after a crash) reuses its row."""
+        """Record a tool step as running; a step tried again (after a crash) reuses its row, and
+        keeps its tool job."""
         async with self.session.begin() as session:
             step_id = await session.scalar(
                 text(
@@ -129,6 +167,14 @@ class RunRecords:
             )
             return int(step_id)
 
+    async def set_tool_job(self, step_id: int, tool_job_id: str) -> None:
+        """Keep the step's tool job, as soon as the server hands it out (DS-63)."""
+        async with self.session.begin() as session:
+            await session.execute(
+                text("UPDATE job_steps SET tool_job_id = :job WHERE id = :id"),
+                {"id": step_id, "job": tool_job_id[:64]},
+            )
+
     async def step_finished(self, step_id: int, result: ToolResult) -> None:
         """Record how the step ended, and what the tool returned."""
         async with self.session.begin() as session:
@@ -144,8 +190,8 @@ class RunRecords:
                 },
             )
             if result.ok:
-                # DS-63 reuses a kept result instead of calling the tool again; until then a
-                # step tried again keeps its first result.
+                # A resumed run reuses a kept result instead of calling again (DS-63), so a
+                # step's result is written once.
                 await session.execute(
                     text(
                         "INSERT INTO tool_results (step_id, result, untrusted_flags, size_bytes)"

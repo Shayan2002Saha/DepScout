@@ -110,10 +110,34 @@ class WorkerControl:
         node: str,
         tool: str,
         arguments: dict[str, Any],
-        call: Callable[[], Awaitable[ToolResult]],
+        call: Callable[..., Awaitable[ToolResult]],
     ) -> ToolResult:
+        """Run one tool step, calling DepScout at most once for its key (DS-63).
+
+        A run resumed after its worker died finds what its earlier try stored for this step:
+        a result or a failure is returned as it was; a slow tool's job is polled again (and
+        submitted again only if it's gone); a step with nothing to show is called.
+        """
+        stored = await self.records.find_step(self.run_id, number, tool, arguments)
+        if stored is not None and stored.status == "completed" and stored.has_result:
+            logger.info("run %s step %s: reused its stored result", self.run_id, number)
+            return ToolResult(True, data=stored.result, job_id=stored.tool_job_id)
+        if stored is not None and stored.status == "failed":
+            logger.info("run %s step %s: reused its stored failure", self.run_id, number)
+            return ToolResult(False, error=stored.error, job_id=stored.tool_job_id)
+        earlier_job = stored.tool_job_id if stored is not None else None
         step_id = await self.records.step_started(self.run_id, number, node, tool, arguments)
-        result = await call()
+
+        async def keep(tool_job_id: str) -> None:
+            if earlier_job is not None:
+                logger.warning(
+                    "run %s step %s: its tool job was gone; submitted again", self.run_id, number
+                )
+            await self.records.set_tool_job(step_id, tool_job_id)
+
+        if earlier_job is not None:
+            logger.info("run %s step %s: polling its earlier tool job", self.run_id, number)
+        result = await call(job_id=earlier_job, on_job=keep)
         await self.records.step_finished(step_id, result)
         return result
 

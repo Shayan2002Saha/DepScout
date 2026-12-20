@@ -132,6 +132,8 @@ def test_the_agent_role_can_run_and_record_an_assessment(agent_db: tuple[str, En
                  "VALUES (:id, 1, 'assess', 'assess_package', repeat('a', 64)) RETURNING id"),
             {"id": run_id},
         ).scalar_one()  # fmt: skip
+        # A slow tool's job, kept as soon as it's handed out (DS-63).
+        c.execute(text("UPDATE job_steps SET tool_job_id = 'job-1' WHERE id = :s"), {"s": step})
         done = "UPDATE job_steps SET status = 'completed', finished_at = now() WHERE id = :s"
         c.execute(text(done), {"s": step})
         result = "INSERT INTO tool_results (step_id, result, size_bytes) VALUES (:s, '{}', 2)"

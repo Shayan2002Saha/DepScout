@@ -62,7 +62,10 @@ class FakeRunner:
     async def list_tools(self) -> list[ToolSpec]:
         return self.tools
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    async def call(
+        self, name: str, arguments: dict[str, Any], *, job_id: str | None = None,
+        on_job: Any = None,
+    ) -> ToolResult:  # fmt: skip
         self.calls.append((name, arguments))
         answer = self.results.get(name, {"status": "completed", "tool": name})
         if callable(answer):

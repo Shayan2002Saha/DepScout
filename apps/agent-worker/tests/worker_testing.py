@@ -15,10 +15,10 @@ from langchain_core.messages import AIMessage
 from sqlalchemy import Engine, text
 from store_testing import as_user, empty_database, engine
 
-from depscout_agent.tools import ToolResult, ToolSpec
+from depscout_agent.tools import ToolResult, ToolRunner, ToolSpec
 from depscout_agent_worker.__main__ import checkpointer
 from depscout_agent_worker.records import RunRecords
-from depscout_agent_worker.run import WorkerContext
+from depscout_agent_worker.run import RunnerFactory, WorkerContext
 from depscout_agent_worker.settings import WorkerSettings
 from depscout_llm.testing import ScriptedChatModel, calls, say
 from depscout_store.credentials import seal
@@ -92,7 +92,10 @@ class UserRunner:
     async def list_tools(self) -> list[ToolSpec]:
         return await self.fake.list_tools()
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    async def call(
+        self, name: str, arguments: dict[str, Any], *, job_id: str | None = None,
+        on_job: Any = None,
+    ) -> ToolResult:  # fmt: skip
         try:
             self.tokens.append(await self.token())
         except Exception as error:  # McpToolRunner turns any failure into a failed step
@@ -161,18 +164,23 @@ class Harness:
 async def harness(
     db: Database,
     model: ScriptedChatModel,
-    fake: FakeRunner,
+    fake: FakeRunner | None,
     keycloak: FakeKeycloak | None = None,
     clock: Any = None,
+    runner_factory: RunnerFactory | None = None,
     **changes: Any,
 ) -> AsyncIterator[Harness]:
-    """A worker context on the test database, as the agent role, with fakes around it."""
+    """A worker context on the test database, as the agent role, with fakes around it: tools
+    from ``fake`` (each call with the user's token), or from ``runner_factory``."""
     keycloak = keycloak or FakeKeycloak()
     runners: list[UserRunner] = []
 
-    def factory(_: WorkerSettings, token: Any) -> UserRunner:
+    def fake_factory(_: WorkerSettings, token: Any) -> ToolRunner:
+        assert fake is not None
         runners.append(UserRunner(fake, token))
         return runners[-1]
+
+    factory = runner_factory or fake_factory
 
     worker_settings = settings(db.agent_url, **changes)
     records = RunRecords.connect(db.agent_url, pool_size=2)

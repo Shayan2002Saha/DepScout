@@ -46,6 +46,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    8. [The model layer (DS-60)](#68-the-model-layer-ds-60)
    9. [The assessment agent (DS-61)](#69-the-assessment-agent-ds-61)
    10. [The agent workers (DS-62)](#610-the-agent-workers-ds-62)
+   11. [A resumed run never repeats a tool call (DS-63)](#611-a-resumed-run-never-repeats-a-tool-call-ds-63)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -5241,6 +5242,65 @@ checkpoints left afterwards; no token or question in the agent's log (22 of 22 p
 
 **New packages,** under the workspace's date limit: `langgraph-checkpoint-postgres` 3.1.2 (LangGraph's
 Postgres checkpointer, on psycopg 3 like the store) and `psycopg-pool` 3.3.3.
+
+### 6.11 A resumed run never repeats a tool call (DS-63)
+
+*Built in DS-63* (`depscout_agent_worker.run.WorkerControl.run_step`, `McpToolRunner.call`,
+migration 0003). The core of Phase 3's gate: a run whose worker was killed resumes with **exactly
+one call per tool step**.
+
+**Why checkpoints alone aren't enough.** LangGraph saves the run after each node (§6.10), but a
+node can call tools and then die before its save. Resumed from the last save, it would call those
+tools again: a second `assess_package` job, a second `static_scan`. So each tool step is also
+recorded in Postgres as it happens, and a resumed step checks there first.
+
+**The key.** Each step has the key `(run, step number, tool, arguments hash)`. Every part is known
+before the call: the run being resumed, the step number from the checkpoint (a replayed node starts
+from the same steps, with the model's same tool calls), the tool, and a SHA-256 of the arguments as
+canonical JSON. The tool job ID can't be part of the key, because it only exists after the call; it's
+stored *in* the step's row instead. Keys belong to one run only: another run, even for the same
+package, calls the tools fresh.
+
+**What a resumed step finds, and does:**
+
+| Stored for the key | Meaning | Done |
+| --- | --- | --- |
+| a result | the step finished; the checkpoint wasn't saved | returned as it was, no call |
+| a failure | the tool answered with an error | returned as it was, not retried |
+| a slow tool's job ID | killed while the job ran | **the same job is polled**; nothing new is submitted |
+| a job that's gone | it expired, or its worker gave up on it | submitted once more; the row names the new job |
+| nothing, or a quick call cut off | it never started, or no answer arrived | called |
+
+**Storing the job ID right away.** The MCP client tells the worker a slow tool's job ID as soon as
+the server returns it, before the first poll (`on_job`), and the worker writes it to the step's row
+(`job_steps.tool_job_id`, which only the agent role may change). Given a stored ID, the client polls
+that job instead of calling the tool (`job_id`). If saving the ID fails, the run fails, rather than
+the step being reported as a failed tool.
+
+**Decided along the way (ADR-0006, amended):**
+
+- A quick call cut off mid-way is repeated: without a job ID there's no telling whether DepScout
+  answered, and its tools are read-only, so the only cost is one rate-limit count.
+- If the worker dies in the few milliseconds between the server accepting a job and its ID being
+  stored, the resumed step submits again and one orphaned job finishes and expires. Closing that
+  would need an idempotency key in the Phase 2 tool API, so it's left open.
+
+**Tested** on a real Postgres, with the real MCP client and a fake DepScout server that counts every
+call it receives. A run is killed at each point a worker can die, then resumed: before the call,
+right after the job ID was handed out, while polling the job, after a result was stored, before
+LangGraph's save, and between the two calls the model asked for in one turn. Every step reached
+the server exactly once. A gone job is submitted once more, and a stored failure isn't retried. With
+the reuse switched off, six of the eight tests fail, so they really test it.
+
+**Found along the way:**
+
+- **A simulated kill has to stop everything.** At first, a kill raised an error in one of
+  LangGraph's saves while another save went through, so the run resumed past the step under test
+  and passed without any reuse. A real kill stops the whole process, so now a simulated kill blocks
+  every later database write, checkpoint save and MCP call until the resume.
+- **A killed run waits about 17 minutes to resume.** arq hands a run to another worker only when the
+  dead worker's claim on it expires: the run's longest allowed time plus 10 seconds (15 minutes +
+  2 minutes' grace + 10 s). The resume is correct, just slow; noted on DS-65.
 
 ## 7. Testing and labelled packages
 

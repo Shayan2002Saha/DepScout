@@ -31,6 +31,8 @@ def fake_depscout() -> FastMCP:
 
     @server.tool
     def get_job_status(job_id: str) -> dict[str, Any]:
+        if job_id == "job-expired":
+            raise ToolError("no job with this ID (it may have finished and expired)")
         polls[job_id] = polls.get(job_id, 0) + 1
         if job_id == "job-bad":
             return {"job_id": job_id, "state": "failed", "error": "PyPI unreachable"}
@@ -148,3 +150,48 @@ async def test_a_refusal_says_what_went_wrong(status: int, expected: str) -> Non
     assert (
         "ExceptionGroup" not in (result.error or "") and "expired" not in (result.error or "")[60:]
     )
+
+
+async def test_a_slow_tools_job_id_is_reported_before_it_is_polled() -> None:
+    seen: list[str] = []
+
+    async def on_job(job_id: str) -> None:
+        seen.append(job_id)
+
+    async with runner() as (r, _):
+        result = await r.call("assess_package", {"name": "slow"}, on_job=on_job)
+    assert seen == ["job-ok"] and result.ok and result.data["polls"] == 3
+
+
+async def test_a_given_job_is_polled_instead_of_calling_the_tool() -> None:
+    seen: list[str] = []
+
+    async def on_job(job_id: str) -> None:
+        seen.append(job_id)
+
+    async with runner() as (r, _):
+        result = await r.call("assess_package", {"name": "fails"}, job_id="job-ok", on_job=on_job)
+    # The tool wasn't called (it would have handed out job-bad), and no new job was reported.
+    assert result.ok and result.job_id == "job-ok" and seen == []
+
+
+async def test_a_gone_job_is_submitted_once_more() -> None:
+    seen: list[str] = []
+
+    async def on_job(job_id: str) -> None:
+        seen.append(job_id)
+
+    async with runner() as (r, _):
+        result = await r.call(
+            "assess_package", {"name": "slow"}, job_id="job-expired", on_job=on_job
+        )
+    assert result.ok and result.job_id == "job-ok" and seen == ["job-ok"]
+
+
+async def test_a_failure_to_keep_the_job_id_is_raised_not_a_failed_step() -> None:
+    async def on_job(job_id: str) -> None:
+        raise ConnectionError("the database went away")
+
+    async with runner() as (r, _):
+        with pytest.raises(ConnectionError, match="database went away"):
+            await r.call("assess_package", {"name": "slow"}, on_job=on_job)

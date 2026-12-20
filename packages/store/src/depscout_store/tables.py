@@ -150,6 +150,9 @@ class JobStep(Base):
     node: Mapped[str] = mapped_column(String(64))
     tool: Mapped[str | None] = mapped_column(String(64))
     args_hash: Mapped[str | None] = mapped_column(String(64))  # SHA-256 of the canonical arguments
+    # The tool job behind a slow tool's step, stored as soon as the server hands it out: a resumed
+    # run polls the same job instead of submitting a new one (DS-63).
+    tool_job_id: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), server_default="running")
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
