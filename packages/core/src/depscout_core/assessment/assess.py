@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from packaging.version import InvalidVersion, Version
+from pydantic import Field, ValidationError
 
 from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.analysis.handoff import HandoffScanner, Scanner
@@ -31,21 +32,27 @@ from depscout_core.assessment.rules import (
     decide,
 )
 from depscout_core.github import GitHubClient, github_token_from_env
-from depscout_core.http import HttpFetcher
+from depscout_core.http import FetchError, HttpFetcher
 from depscout_core.models import (
     AssessmentOutcome,
     CheckResult,
     CheckStatus,
+    Confidence,
+    Evidence,
+    Finding,
     OptionalVersion,
     PackageName,
+    Severity,
     StrictModel,
     normalize_version,
+    version_key,
 )
 from depscout_core.registry.diff import DiffReport, DiffRequest, OldSources, diff_with_sources
 from depscout_core.registry.metadata import (
     CHECK_METADATA,
     CHECK_VERSIONS,
     MetadataRequest,
+    RawProject,
     VersionsRequest,
     get_package_metadata,
     list_versions,
@@ -170,8 +177,26 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
     if version is None:
         version, unresolved = _latest(metadata)
     sources = OldSources()  # the old text of changed files, once the diff has run
+    missing = (
+        await _missing_release(checkers.pypi, name, version, metadata)
+        if version is not None
+        else None
+    )
 
-    if version is None:
+    if missing is not None:
+        # No such release (DS-71): nothing to look up advisories for and no files to read, so
+        # those checks are skipped with the reason, and one finding says so.
+        typosquat_result, versions_result = await asyncio.gather(typosquat, versions)
+        checks = AssessmentChecks(
+            metadata=metadata.model_copy(update={"findings": (*metadata.findings, missing)}),
+            versions=compact_versions(versions_result),
+            typosquat=typosquat_result,
+            osv=_skipped("osv_lookup", missing.title),
+            provenance=_skipped("check_provenance", missing.title),
+            diff=_skipped("diff_versions", missing.title),
+            static_scan=_skipped("static_scan", missing.title),
+        )
+    elif version is None:
         reason = unresolved or "the version to assess could not be determined"
         typosquat_result, versions_result = await asyncio.gather(typosquat, versions)
         checks = AssessmentChecks(
@@ -275,6 +300,67 @@ async def _guarded[T: Any](check: str, call: Awaitable[CheckResult[T]]) -> Check
         return CheckResult(
             check=check, status=CheckStatus.FAILED, reason=f"internal error ({type(exc).__name__})"
         )
+
+
+async def _missing_release(
+    pypi: PyPIClient, name: str, version: str, metadata: CheckResult[Any]
+) -> Finding | None:
+    """A finding if ``name`` exists but has no release ``version`` with files, else None.
+
+    Read from PyPI's full project document (the metadata check has just fetched it, so it comes
+    from the client's cache), not the version list, which keeps only the most recent releases.
+    ``3.2`` and ``3.2.0`` are the same release. If the document can't be read, None: the checks
+    then report the problem themselves.
+    """
+    if metadata.status is not CheckStatus.COMPLETED:
+        return None  # the package itself is missing, or PyPI failed: the checks say so
+    try:
+        document = await pypi.get_project(name)
+        project = RawProject.model_validate(document.data)
+    except (FetchError, ValidationError):
+        return None
+    released = [v for v, files in project.releases.items() if files]
+    if version_key(version) in {version_key(v) for v in released}:
+        return None
+    observation = (
+        f"Version {version} is not among {name}'s {len(released)} releases with files on PyPI"
+    )
+    nearby = _nearest(released, version)
+    if nearby:
+        observation += f"; the nearest are {' and '.join(nearby)}"
+    latest = metadata.data.latest_version if metadata.data is not None else None
+    if latest:
+        observation += f"; the latest is {latest}"
+    return Finding(
+        code="registry.version_not_found",
+        title=f"{name} has no release {version} on PyPI"[:200],
+        severity=Severity.HIGH,
+        confidence=Confidence.HIGH,
+        evidence=(
+            Evidence(
+                source=document.url,
+                retrieved_at=document.retrieved_at,
+                observation=observation[:1000],
+            ),
+        ),
+    )
+
+
+def _nearest(released: list[str], version: str) -> list[str]:
+    """The releases just below and just above ``version``, in PEP 440 order."""
+    try:
+        wanted = Version(version)
+    except InvalidVersion:
+        return []
+    ordered: list[tuple[Version, str]] = []
+    for text in released:
+        try:
+            ordered.append((Version(text), text))
+        except InvalidVersion:
+            continue
+    below = max((pair for pair in ordered if pair[0] < wanted), default=None)
+    above = min((pair for pair in ordered if pair[0] > wanted), default=None)
+    return [pair[1] for pair in (below, above) if pair is not None]
 
 
 def _skipped(check: str, reason: str) -> CheckResult[Any]:

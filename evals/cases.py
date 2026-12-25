@@ -637,6 +637,22 @@ CASES = [
             Outcome.NEEDS_REVIEW, incomplete=frozenset({"diff_versions", "static_scan"})
         ),
     ),
+    Case(
+        name="release doesn't exist",
+        group="failure",
+        about="requests 2.99.0, a version it never released (DS-71): no advisories looked up",
+        request=AssessRequest(name="requests", version="2.99.0"),
+        # OSV must not even be asked: a release that isn't there has no advisories.
+        routes=recorded("requests-2.34.2", **{QUERY_URL: raises(httpx.ReadTimeout)}),
+        expected=Expected(
+            Outcome.NEEDS_REVIEW,
+            findings=frozenset({"get_package_metadata: registry.version_not_found"}),
+            rules=frozenset({"no_such_release"}),
+            incomplete=frozenset(
+                {"osv_lookup", "check_provenance", "diff_versions", "static_scan"}
+            ),
+        ),
+    ),
 ]
 
 

@@ -115,7 +115,7 @@ async def test_clean_update_has_no_blocking_findings(tmp_path: Path) -> None:
     assert report.version == "1.1" and report.compared_with == "1.0"  # defaults
     assert set(statuses(report).values()) == {CheckStatus.COMPLETED}
     assert report.outcome.outcome is Outcome.NO_BLOCKING_FINDINGS
-    assert report.rules_version == "2"
+    assert report.rules_version == "3"
 
 
 async def test_litellm_style_startup_hook_is_avoid_before_any_advisory(tmp_path: Path) -> None:
@@ -145,6 +145,45 @@ async def test_chosen_versions_are_used(tmp_path: Path) -> None:
     )
     assert report.version == "1.2.0" and report.compared_with == "1.0"
     assert report.outcome.outcome is Outcome.NO_BLOCKING_FINDINGS
+
+
+# --- A release that doesn't exist (DS-71) --------------------------------------------------
+
+
+def no_osv_call(request: httpx.Request) -> httpx.Response:
+    raise AssertionError("OSV was asked about a release that doesn't exist")
+
+
+async def test_a_release_that_does_not_exist_needs_review_with_one_finding(tmp_path: Path) -> None:
+    case = scenario(release("1.0", CODE), release("2.0", CODE))
+    case.overrides[QUERY_URL] = no_osv_call  # no advisories for a release that isn't there
+    report = await assess(
+        case,
+        fake_guarddog(tmp_path, guarddog_report([])),
+        AssessRequest(name="demo", version="1.5"),
+    )
+    assert report.outcome.outcome is Outcome.NEEDS_REVIEW
+    assert [r.rule for r in report.reasons] == ["no_such_release"]
+    assert "register" not in report.outcome.rationale
+    missing = [f for f in report.findings if f.code == "registry.version_not_found"]
+    assert len(missing) == 1 and missing[0].title == "demo has no release 1.5 on PyPI"
+    observation = report.checks.metadata.findings[-1].evidence[0].observation
+    assert "the nearest are 1.0 and 2.0" in observation and "the latest is 2.0" in observation
+    for check in ("osv_lookup", "check_provenance", "diff_versions", "static_scan"):
+        assert statuses(report)[check] is CheckStatus.SKIPPED
+    assert report.checks.osv.reason == "demo has no release 1.5 on PyPI"
+    # One cause, one reason: the skipped checks are notes, not four more reasons.
+    assert len(report.notes) == 4
+
+
+async def test_a_release_spelled_differently_still_exists(tmp_path: Path) -> None:
+    report = await assess(
+        scenario(release("1.0", CODE), release("2.0", CODE)),
+        fake_guarddog(tmp_path, guarddog_report([])),
+        AssessRequest(name="demo", version="2.0.0"),  # PyPI lists it as 2.0
+    )
+    assert report.outcome.outcome is Outcome.NO_BLOCKING_FINDINGS
+    assert not any(f.code == "registry.version_not_found" for f in report.findings)
 
 
 # --- Incomplete assessments -----------------------------------------------------------------

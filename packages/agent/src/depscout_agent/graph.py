@@ -25,8 +25,10 @@ State is plain data and messages, so LangGraph's checkpointer can save it after 
 
 import functools
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
@@ -43,6 +45,7 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field, ValidationError
 
 from depscout_agent.control import FreeRun, RunControl, RunStopped
+from depscout_agent.digest import tool_digest
 from depscout_agent.prompts import SYSTEM, rejection_text, report_prompt, request_text
 from depscout_agent.report import (
     Claim,
@@ -93,6 +96,63 @@ class AgentState(TypedDict, total=False):
 
 def _canonical(name: str, arguments: dict[str, Any]) -> str:
     return json.dumps([name, arguments], sort_keys=True)
+
+
+def is_web_address(text: str) -> bool:
+    """An absolute http(s) address with a host: the only kind of evidence link (DS-71)."""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return False
+    return parts.scheme in ("https", "http") and bool(parts.netloc) and " " not in text
+
+
+# Advisory IDs a claim may name: GitHub's, the Python advisory database's, CVE and OSV's malicious
+# package reports.
+ADVISORY_ID = re.compile(
+    r"\b(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}|PYSEC-\d{4}-\d+|CVE-\d{4}-\d{4,}|MAL-\d{4}-\d+)\b"
+)
+
+
+def _step_source(evidence: str) -> str | None:
+    """Where a single check's whole result came from (e.g. OSV's list for the package), for a
+    tool that returns one check's result. None for anything else, such as an assessment, which
+    combines several checks and has no one page to point to."""
+    try:
+        result = json.loads(evidence)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or "check" not in result:
+        return None
+    sources = result.get("evidence") or []
+    source = sources[0].get("source") if sources and isinstance(sources[0], dict) else None
+    return source if isinstance(source, str) and is_web_address(source) else None
+
+
+def attach_links(claims: list[Claim], steps: dict[int, dict[str, Any]]) -> list[Claim]:
+    """Links for claims the model left without one (DS-71), only ever taken from the cited
+    step's own result: an advisory the claim names gets its OSV page; otherwise a claim about a
+    single check's result gets the page that result came from."""
+    linked: list[Claim] = []
+    for claim in claims:
+        evidence = str(steps.get(claim.step, {}).get("evidence", ""))
+        if not claim.source_url:
+            for advisory in ADVISORY_ID.findall(claim.statement):
+                url = f"https://osv.dev/vulnerability/{advisory}"
+                if url in evidence:
+                    claim = claim.model_copy(update={"source_url": url})
+                    break
+            else:
+                if source := _step_source(evidence):
+                    claim = claim.model_copy(update={"source_url": source})
+        linked.append(claim)
+    return linked
+
+
+def shown(number: int, tool: str, data: Any) -> str:
+    """A tool result as the model sees it: a digest for the tools whose results outgrow the
+    budget (DS-71), otherwise the result itself, capped."""
+    return tool_digest(number, tool, data, MAX_RESULT_CHARS) or sanitize(number, tool, data)
 
 
 def sanitize(number: int, tool: str, data: Any) -> str:
@@ -254,7 +314,8 @@ def build_graph(
                 )
             ),
             AIMessage(content="", tool_calls=[call]),
-            ToolMessage(sanitize(1, "assess_package", result.data), tool_call_id="step-1"),
+            # A digest that fits the model's budget, with each finding's link (DS-71).
+            ToolMessage(shown(1, "assess_package", result.data), tool_call_id="step-1"),
         ]
         return {
             "steps": [step],
@@ -356,9 +417,7 @@ def build_graph(
             })  # fmt: skip
             if result.ok:
                 done[_canonical(name, arguments)] = number
-                messages.append(
-                    ToolMessage(sanitize(number, name, result.data), tool_call_id=call_id)
-                )
+                messages.append(ToolMessage(shown(number, name, result.data), tool_call_id=call_id))
             else:
                 text = f"Step {number} ({name}) failed: {result.error}"
                 messages.append(ToolMessage(text, tool_call_id=call_id))
@@ -430,13 +489,19 @@ def build_graph(
                     problems.append(f"a claim cites step {claim.step}, which doesn't exist")
                 elif not step["ok"]:
                     problems.append(f"a claim cites step {claim.step}, which failed")
+                elif claim.source_url and not is_web_address(claim.source_url):
+                    problems.append(
+                        f"a claim's source_url ({claim.source_url[:120]}) isn't a web address: "
+                        f"copy an https:// link from step {claim.step}'s result, or leave it out"
+                    )
                 elif claim.source_url and claim.source_url not in step["evidence"]:
                     problems.append(
                         f"the link {claim.source_url[:200]} isn't in step {claim.step}'s result"
                     )
         if report is not None and not problems:
+            claims = attach_links(report.claims, steps)
             return {"report_rounds": rounds} | finish(
-                state, report.outcome, report.summary, claims=report.claims
+                state, report.outcome, report.summary, claims=claims
             )
         rejections = [*state.get("rejections", []), *problems]
         if rounds >= 2:

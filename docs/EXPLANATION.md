@@ -48,6 +48,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    10. [The agent workers (DS-62)](#610-the-agent-workers-ds-62)
    11. [A resumed run never repeats a tool call (DS-63)](#611-a-resumed-run-never-repeats-a-tool-call-ds-63)
    12. [The web app (DS-64)](#612-the-web-app-ds-64)
+   13. [Report quality: missing releases and evidence links (DS-71)](#613-report-quality-missing-releases-and-evidence-links-ds-71)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -1121,7 +1122,8 @@ crashes (a bug), only that check is marked `failed`; the rest still report.
 
 | Rule | Outcome | When |
 | --- | --- | --- |
-| `not_on_pypi` | avoid | The package or version doesn't exist. Depending on a name that doesn't exist invites someone to register it ("slopsquatting") |
+| `not_on_pypi` | avoid | The package doesn't exist. Depending on a name that doesn't exist invites someone to register it ("slopsquatting") |
+| `no_such_release` | needs_review | The package exists but not this release (rules version 3, DS-71). Only the project's maintainers can publish a version of it, so no one can register this one; there's simply nothing to assess. The finding names the nearest real releases |
 | `malicious_advisory` | avoid | OSV has a malicious-package report for this version |
 | `startup_hook` | avoid | The release adds or changes a file Python runs at every start-up (`.pth`, `sitecustomize.py`), and it looks deliberate, e.g. its import line hides or fetches code. This is exactly the litellm 1.82.8 attack, and it's caught before any advisory exists |
 | `malicious_code_added` | avoid | Code that a specific GuardDog rule flags (high or critical severity) is new in this release (rules version 2, from the labelled set) |
@@ -4421,7 +4423,8 @@ model provider the same interface, so a different provider can be swapped in lat
 The packages covered three outcomes: two ordinary upgrades (idna, markupsafe:
 `no_blocking_findings`), two old releases with known, fixed vulnerabilities (urllib3 1.26.5,
 jinja2 2.11.2: `adopt_with_caution`) and a release that doesn't exist (idna 99.0: `avoid`, since
-someone could register it).
+someone could register it). That was rules version 2; from version 3 (DS-71), a release that
+doesn't exist is `needs_review`: only the project's maintainers can publish a version of it.
 
 **The results** (graphics card: RTX 3050 laptop, 6 GB):
 
@@ -5378,6 +5381,75 @@ a minute), and the image is built and checked: unprivileged, no Node.
   assessed as if it did, and claims cited a finding's title instead of a link, because the model
   sees only the first 6,000 characters of the assessment, where the links aren't. A model
   recommending a version it never checked is noted on DS-66.
+
+### 6.13 Report quality: missing releases and evidence links (DS-71)
+
+*Fixed in DS-71* (`packages/core` assessment and rules; `packages/agent` digests, output guard and
+instructions). Real runs in the web app showed three problems, all fixed here.
+
+**1. A release that doesn't exist was assessed as if it did.** `pillow 3.10` (Pillow has no 3.10)
+came out `avoid`, with ~70 advisories "affecting pillow 3.10": OSV matched 3.10 against every
+advisory's version range. The rationale warned that "someone could register" the name, which is
+true of a missing *package*, not of a missing version of a real one. And the file-based checks said
+`completed` though they had nothing to read.
+
+Now `assess_package` first looks the version up in PyPI's full release list (the project document
+the metadata check has just fetched, so no extra request; `3.2` and `3.2.0` are the same release).
+If it isn't there:
+
+- the advisory lookup and the file-based checks are `skipped`, with the reason "pillow has no
+  release 3.10 on PyPI": no OSV call, so no advisories for a release that doesn't exist;
+- one finding says so, with the nearest real releases and the latest ("the nearest are 3.4.2 and
+  4.0.0; the latest is 13.0.0");
+- the outcome is `needs_review`, by a new rule, `no_such_release`; the skipped checks become notes
+  rather than four more reasons, since they share one cause.
+
+These are **rules version 3**. The tools called on their own (`diff_versions`, `static_scan`,
+`check_provenance`) answer as before, since changing them would change a public tool contract.
+
+**2. Claims cited a finding's title instead of a link.** The model sees at most 6,000 characters of
+a tool result (DS-54), and results can be far larger: `assess_package` ~92,000 for pillow 10.3,
+`osv_lookup` ~157,000, `list_versions` ~377,000 (nearly all file names and digests). Cut off at the
+front, the links never reached the model, so it cited what it could see; the output guard only
+checked that the "link" text appeared somewhere in the result, and a title did.
+
+- **Digests.** For those three tools the model now gets a digest that fits the budget, with
+  links. For `assess_package`: the outcome, reasons and check statuses, then the findings,
+  strictest first, each with its own evidence link and DepScout's own note on it (at most 15
+  advisories, so other checks' findings aren't crowded out). For `osv_lookup`: every advisory on
+  one line, with its severity, the releases that fix it, its link and its summary, quoted as its
+  author wrote it. For `list_versions`: the releases newest first, without their file lists. What
+  doesn't fit is counted, with the tool that gives the rest. The full result is still kept, to
+  check links against.
+- **The guard** accepts a claim's link only if it's an absolute `http(s)` address found in the cited
+  step's result; anything else sends the report back, like any rejection.
+- **Links DepScout attaches itself.** After a report passes, a claim left without a link gets one
+  from the cited step's own result, never invented: the advisory it names (GHSA, PYSEC, CVE, MAL)
+  gets its OSV page; otherwise a claim about a single check's result gets the page that result came
+  from (such as OSV's list for the package). A claim about the assessment that names no advisory
+  stays as the model wrote it: the assessment combines several checks, so there's no one page to
+  point to, and a link that doesn't support its claim would be worse than none.
+
+**3. A code-scan match was called a vulnerability.** GuardDog's "steganography decode followed by
+code execution" match in Pillow's GIF reader, very likely harmless in an image library, appeared as
+a "high-severity vulnerability". The model's instructions now say that only advisories are known
+vulnerabilities, and a static-scan finding is a suspicious pattern.
+
+**Before and after, live** (the local model):
+
+| Run | Before | After |
+| --- | --- | --- |
+| pillow 3.10, "is it safe? which should I use?" | `avoid`, ~70 advisories for a release that doesn't exist; "use 10.4.0 or later", never checked | `needs_review`: "3.10 doesn't exist; the nearest are 3.4.2 and 4.0.0, the latest 13.0.0"; checks 13.0.0 and 4.0.0, recommends 13.0.0, with advisory links |
+| pillow 10.3, "is it safe?" | `avoid` (right), claims citing finding titles, no links | `avoid`, claims linking to the advisories' osv.dev pages |
+
+**Tested:** a missing release (one finding, `needs_review`, no OSV call, the checks skipped as
+notes), `2.0.0` matching `2.0`, a missing package still `avoid`; the labelled set gained "release
+doesn't exist" (24 of 26 pass, the same 2 known misses). The digests fit the budget with each
+advisory's link; the guard refuses a title and a `javascript:` link; links are attached only from
+the cited step. Switching off the new guard rule or the link attachment makes their tests fail.
+
+**Still open:** making the model give links, and check the versions it recommends, more reliably
+is DS-66's subject.
 
 ## 7. Testing and labelled packages
 
