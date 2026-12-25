@@ -56,7 +56,8 @@ from depscout_core.registry.diff import DiffReport, OldSources, comparable_path
 from depscout_core.registry.metadata import PackageMetadata
 from depscout_core.registry.provenance import DEVIATION_CODES, ProvenanceReport
 
-RULES_VERSION = "2"
+# 3 (DS-71): a release that doesn't exist is `needs_review` ("no such release"), not `avoid`.
+RULES_VERSION = "3"
 ESSENTIAL_CHECKS = ("osv_lookup", "diff_versions", "static_scan")
 STRICTNESS = (
     Outcome.NO_BLOCKING_FINDINGS,
@@ -66,7 +67,6 @@ STRICTNESS = (
 )
 _SEVERITY_RANK = list(Severity)
 _CONFIDENCE_RANK = list(Confidence)
-NOT_FOUND_CODES = frozenset({"registry.not_found", "registry.version_not_found"})
 # Diff findings about code that runs on install, at start-up or as a command.
 _RUNS_CODE_PREFIXES = ("startup.", "install.", "entry_points.")
 
@@ -160,7 +160,7 @@ def decide(checks: AssessmentChecks, sources: OldSources | None = None) -> Decis
             continue
         name, outcome, explanation = rule
         effects.append(outcome)
-        if name == "not_on_pypi":  # every check reports the same missing package once
+        if name in ("not_on_pypi", "no_such_release"):  # one reason, however many checks say it
             if item.title in not_found_seen:
                 _attach(reasons, name, item.title, ref)
                 continue
@@ -196,11 +196,13 @@ def decide(checks: AssessmentChecks, sources: OldSources | None = None) -> Decis
         )
 
     notes: list[str] = []
+    # Checks skipped because the release doesn't exist: one cause, already a reason.
+    missing_release = {item.title for item in weighed if item.code == "registry.version_not_found"}
     for result in checks.all():
         if result.status is CheckStatus.COMPLETED:
             continue
         line = f"{result.check} {result.status.value}: {result.reason}"[:MAX_TEXT_LENGTH]
-        if result.check in ESSENTIAL_CHECKS:
+        if result.check in ESSENTIAL_CHECKS and result.reason not in missing_release:
             reasons.append(
                 Reason(
                     rule="check_incomplete",
@@ -234,11 +236,19 @@ def _finding_rule(item: WeighedFinding) -> tuple[str, Outcome, str] | None:
     """The first rule a finding matches, strictest first."""
     severity = _SEVERITY_RANK.index(item.severity)
     confidence = _CONFIDENCE_RANK.index(item.weighed_confidence)
-    if item.code in NOT_FOUND_CODES:
+    if item.code == "registry.not_found":
         return (
             "not_on_pypi",
             Outcome.AVOID,
             f"{item.title}; depending on a name that doesn't exist invites someone to register it",
+        )
+    if item.code == "registry.version_not_found":
+        # The project exists, and only its maintainers can publish a version of it: no one can
+        # register this one. The release asked about isn't there to assess (DS-71).
+        return (
+            "no_such_release",
+            Outcome.NEEDS_REVIEW,
+            f"{item.title}, so there is nothing to assess; check which version you meant",
         )
     if item.code == "vuln.malicious_package":
         return ("malicious_advisory", Outcome.AVOID, f"OSV: {item.title}")

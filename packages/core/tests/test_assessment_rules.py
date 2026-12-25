@@ -224,7 +224,8 @@ def test_new_startup_hook_is_avoid_when_it_looks_deliberate(
     assert decide(checks(diff=hook)).outcome is expected
 
 
-def test_missing_package_is_avoid_and_reported_once() -> None:
+def test_missing_release_needs_review_and_is_reported_once() -> None:
+    # The project exists, so no one can register the missing version: not `avoid` (DS-71).
     missing = finding(
         "registry.version_not_found", Severity.HIGH, Confidence.HIGH, "demo has no release 9.9"
     )
@@ -235,13 +236,22 @@ def test_missing_package_is_avoid_and_reported_once() -> None:
             static_scan=result("static_scan", missing),
         )
     )
-    assert decision.outcome is Outcome.AVOID
-    assert len(decision.reasons) == 1
+    assert decision.outcome is Outcome.NEEDS_REVIEW
+    assert [r.rule for r in decision.reasons] == ["no_such_release"]
     assert decision.reasons[0].findings == (
         "check_provenance: registry.version_not_found",
         "diff_versions: registry.version_not_found",
         "static_scan: registry.version_not_found",
     )
+    assert "register" not in decision.rationale
+
+
+def test_missing_package_is_avoid_because_its_name_could_be_registered() -> None:
+    missing = finding("registry.not_found", Severity.HIGH, Confidence.HIGH, "No package named x")
+    decision = decide(checks(metadata=result("metadata", missing)))
+    assert decision.outcome is Outcome.AVOID
+    assert decision.reasons[0].rule == "not_on_pypi"
+    assert "invites someone to register it" in decision.rationale
 
 
 # --- Caution and no effect ------------------------------------------------------------------
