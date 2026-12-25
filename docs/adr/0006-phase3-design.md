@@ -63,6 +63,15 @@ accepting a job and its ID being stored stay open (a kill exactly then leaves on
 finishes and expires). Closing that would need an idempotency key in the Phase 2 tool API, a change
 to a public tool contract, so it's left for now.
 
+*Amended 2026-12-25 (DS-64):* the web app is static files, built by Vite and served by their own
+small container (`web`: Caddy with the built files, unprivileged, no Node, no secrets, no state)
+behind the proxy, which sends the App API's paths to the App API and every other `/app` path to
+`web`. Node is used only to build, in a pinned image (the Docker build, CI, and `apps/web/npm.sh`
+for development). npm installs from `package-lock.json` with integrity hashes and the same date
+limit as uv (`before` in `.npmrc`). The pages carry a strict Content-Security-Policy: only
+DepScout's own scripts and styles, no inline script, no other sites, no framing. shadcn/ui and
+Tailwind wait for Phase 5.
+
 ### The agent's token: token exchange, tied to the user's web session (DS-53)
 
 - A separate confidential **agent client** exchanges the user's web-app access token (Keycloak's

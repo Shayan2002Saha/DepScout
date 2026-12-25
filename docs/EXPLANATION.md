@@ -47,6 +47,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    9. [The assessment agent (DS-61)](#69-the-assessment-agent-ds-61)
    10. [The agent workers (DS-62)](#610-the-agent-workers-ds-62)
    11. [A resumed run never repeats a tool call (DS-63)](#611-a-resumed-run-never-repeats-a-tool-call-ds-63)
+   12. [The web app (DS-64)](#612-the-web-app-ds-64)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -5301,6 +5302,82 @@ the reuse switched off, six of the eight tests fail, so they really test it.
 - **A killed run waits about 17 minutes to resume.** arq hands a run to another worker only when the
   dead worker's claim on it expires: the run's longest allowed time plus 10 seconds (15 minutes +
   2 minutes' grace + 10 s). The resume is correct, just slow; noted on DS-65.
+
+### 6.12 The web app (DS-64)
+
+*Built in DS-64* (`apps/web`, React with Vite and TypeScript; the `web` service in
+`docker-compose.app.yml`). DepScout's web app, at `https://localhost/app/`, kept deliberately
+simple: Phase 5 refines it.
+
+**The pages:**
+
+| Page | What it does |
+| --- | --- |
+| sign-in screen | shown when there's no sign-in: a link to `/app/login`, which goes on to Keycloak (always asks for the password) |
+| `/app/` | ask: a PyPI package, an optional version, an optional question |
+| `/app/runs` | my runs (and, for a team's admin, the team's) |
+| `/app/runs/<id>` | the run: its state and how long it has gone on, its steps, then the report; asked about again every 3 seconds until it ends |
+| `/app/signed-out` | "You're still signed in to DepScout in this browser…", with the account page's link |
+
+**Where each request goes.** The browser only ever talks to the proxy. The proxy sends the App
+API's paths (`/app/api/…`, `/app/login`, `/app/callback`, `/app/logout`, `/app/health`) to the
+App API, and every other `/app` path to `web`. Keycloak's login page is reached through the
+App API's redirect, at `/auth`.
+
+**The app runs in the browser; `web` only hands out files.** The build turns the code into three
+files (an HTML page, one script, one stylesheet), and `web` serves them: Caddy, the proxy's own
+image, with the files baked in, as an unprivileged user, with no Node, no secrets and no state. Once
+loaded, the app makes every call itself, to the App API. `web` and the App API never talk to each
+other. A path that isn't a file gets the page, so a link to a run works; a missing built file is
+a 404, so a browser holding an old page never gets HTML for its script. The page is checked on
+every visit, so a new release shows at once; the built files carry their content's hash in their
+names, so they're kept.
+
+**No token in the browser.** Sign-in is the App API's backend-for-frontend (§6.6): the browser
+gets only an `HttpOnly` cookie its scripts can't read. Changes (asking, cancelling, signing out)
+send the CSRF token the App API hands out with the session.
+
+**Untrusted text.**
+
+- The model's summary and claims are shown in a labelled quote ("written by the model from the
+  evidence; check the links"), as text only: React escapes it, and HTML is never inserted.
+- Only an absolute `http(s)` address becomes a link, opened in a new tab without passing on this
+  page. Anything else the model put in a link's place, such as a finding's title or a
+  `javascript:` link, is left out, and the claim's step reference still leads to the evidence.
+- The pages carry a strict Content-Security-Policy: only DepScout's own scripts and styles, no
+  inline script, no other sites, no framing.
+
+**Node only to build.** This machine's WSL has no Node, and none is needed: `apps/web/npm.sh`
+runs npm in the same pinned Node image that the Docker build and CI use, and the image's build
+stage is thrown away. npm installs exactly what `package-lock.json` says (144 packages, each with
+an integrity hash), and `.npmrc` gives it the same date limit as uv (`before=2026-10-01`). Every
+direct dependency's publish date was checked against the registry. shadcn/ui and Tailwind wait
+for Phase 5; the styles are plain CSS. Phase 5's richer UI (Tailwind, components, even 3D or
+scroll effects) still builds into static files the same way.
+
+**Tested:** 8 tests against a fake App API: the sign-in screen, asking (with the CSRF token),
+polling until the run ends and then stopping, the report's text shown as text and only web links
+as links, sign-out, a refused request's reason, and the slow-model note. Breaking polling or the
+escaping on purpose makes the tests fail. The end-to-end check adds one for the pages: served with
+the strict headers, a link into the app works, a missing file is a 404, and the App API's paths
+still reach the App API (23 of 23 pass). CI gained a `web` job (type-check, tests, build, in about
+a minute), and the image is built and checked: unprivileged, no Node.
+
+**Found along the way:**
+
+- **Caddy wouldn't start under the stack's hardening.** Its binary carries a capability for
+  binding ports below 1024, and a container with every capability dropped may not run such a
+  binary. `web` listens on 8080, so the image removes the capability.
+- **A missing script got the page,** and the built files were told not to be cached. The server
+  now treats built files and pages separately.
+- **The first run after a quiet spell looked stuck:** Ollama had unloaded the model (after 5
+  minutes, its default), and loading it again took over a minute. The run page now shows how long
+  the run has gone on, with a note when the model is slow, and Ollama keeps the model loaded for
+  30 minutes (`DEPSCOUT_OLLAMA_KEEP_ALIVE`; it holds about 3.4 GB of GPU memory meanwhile).
+- **Real runs showed report-quality problems,** all in DS-71: a release that doesn't exist was
+  assessed as if it did, and claims cited a finding's title instead of a link, because the model
+  sees only the first 6,000 characters of the assessment, where the links aren't. A model
+  recommending a version it never checked is noted on DS-66.
 
 ## 7. Testing and labelled packages
 

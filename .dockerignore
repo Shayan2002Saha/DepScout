@@ -11,5 +11,12 @@
 !apps/*/src/**
 !tools/scanners/pyproject.toml
 !tools/scanners/uv.lock
+!apps/web/package.json
+!apps/web/package-lock.json
+!apps/web/.npmrc
+!apps/web/index.html
+!apps/web/tsconfig.json
+!apps/web/vite.config.ts
+!apps/web/Caddyfile
 **/__pycache__
 **/*.py[cod]

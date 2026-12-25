@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The app file includes the MCP stack's file, so this reaches every service, whichever file the
 # stack was started with (DS-58).
 COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.app.yml")]
-APP_SERVICES = {"api", "postgres", "ollama", "agent"}
+APP_SERVICES = {"api", "postgres", "ollama", "agent", "web"}
 OUTCOMES = {"avoid", "adopt_with_caution", "no_blocking_findings", "needs_review"}
 ENV_FILE = ROOT / "deploy" / "compose" / ".env"
 BASE = "https://localhost"
@@ -513,6 +513,41 @@ async def check_web_app(env: dict[str, str]) -> list[Result]:
     return results
 
 
+async def check_web_pages() -> Result:
+    """The web app's pages come from the web container, with strict headers (DS-64)."""
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
+        page = await browser.get(f"{BASE}/app/")
+        deep = await browser.get(f"{BASE}/app/runs/{uuid.uuid4()}")  # a link into the app
+        script = re.search(r'src="(/app/assets/[^"]+\.js)"', page.text)
+        built = await browser.get(f"{BASE}{script.group(1)}") if script else None
+        missing = await browser.get(f"{BASE}/app/assets/no-such-file.js")
+        api = await browser.get(f"{BASE}/app/api/session")
+    policy = page.headers.get("content-security-policy", "")
+    strict = (
+        "script-src 'self'" in policy
+        and "frame-ancestors 'none'" in policy
+        and "unsafe-inline" not in policy
+        and "<script>" not in page.text  # no inline script for the policy to have to allow
+    )
+    return Result(
+        "The web app's pages are served with strict headers, deep links work",
+        page.status_code == 200
+        and "text/html" in page.headers.get("content-type", "")
+        and strict
+        and deep.status_code == 200
+        and deep.text == page.text
+        and built is not None
+        and built.status_code == 200
+        and "immutable" in built.headers.get("cache-control", "")
+        and missing.status_code == 404
+        and api.status_code == 401,  # the App API's routes still reach the App API
+        f"page: HTTP {page.status_code}, policy {'strict' if strict else 'MISSING OR LOOSE'}; "
+        f"deep link: HTTP {deep.status_code}; script: HTTP "
+        f"{built.status_code if built else 'not found'}; a missing file: HTTP "
+        f"{missing.status_code}; /app/api/session: HTTP {api.status_code}",
+    )
+
+
 async def check_agent_run(env: dict[str, str], seconds: float = 600) -> list[Result]:
     """A run goes from the web app to a report on an agent worker, as the user (DS-62)."""
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
@@ -631,6 +666,7 @@ async def run(ca: Path) -> list[Result]:
     ]
     app_running = set(compose("ps", "--status", "running", "--services").split()) >= APP_SERVICES
     if app_running:
+        steps.append(check_web_pages)
         steps.append(lambda: check_web_app(env))
         steps.append(lambda: check_agent_run(env))
     for step in steps:

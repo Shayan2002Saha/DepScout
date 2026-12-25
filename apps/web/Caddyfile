@@ -1,0 +1,51 @@
+# The web app's own server (DS-64): only the built files, behind DepScout's proxy, which sends it
+# every /app path that isn't the App API's. No TLS here (the proxy has it), no admin API, nothing
+# written to disk. Any path that isn't a file gets index.html, so a link to /app/runs/<id> works.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	# Docker's health check, on its own path.
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# The app is built for /app (vite.config.ts); its files sit at /srv.
+	uri strip_prefix /app
+	root * /srv
+	header {
+		# Only DepScout's own files and API: no inline script, no other sites, no framing.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy same-origin
+	}
+
+	# The built files have their content's hash in their names, so they can be kept for good. A
+	# missing one is a 404, never the page (a browser holding an old page must not get HTML for
+	# its script).
+	@built_file {
+		path /assets/*
+		file
+	}
+	handle @built_file {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle /assets/* {
+		header Cache-Control no-store
+		respond 404
+	}
+
+	# Every other path is a page of the app: index.html, checked on every visit, so a new
+	# release shows at once.
+	handle {
+		header Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+}

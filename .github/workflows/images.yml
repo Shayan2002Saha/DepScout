@@ -62,6 +62,9 @@ jobs:
       - name: Build the agent worker image
         run: docker build --target agent -t depscout-agent:ci .
 
+      - name: Build the web app image
+        run: docker build --target web -t depscout-web:ci .
+
       - name: Smoke-test the images (no network)
         run: |
           docker run --rm --network none depscout-server:ci depscout-mcp --version
@@ -101,6 +104,12 @@ jobs:
             assert all(u.find_spec(m) is None for m in ('fastmcp', 'fastapi', 'guarddog'))"
           docker run --rm --network none depscout-agent:ci depscout-agent-worker 2>&1 \
             | grep -q "DEPSCOUT_DATABASE_URL is not set"
+          # The web app (DS-64): the built pages served by Caddy, unprivileged, with no Node inside,
+          # and a valid server configuration.
+          docker run --rm --network none depscout-web:ci id -u | grep -qx 10001
+          docker run --rm --network none depscout-web:ci test -f /srv/index.html
+          docker run --rm --network none depscout-web:ci sh -c '! command -v node'
+          docker run --rm --network none depscout-web:ci caddy validate --config /etc/caddy/Caddyfile
 
       - name: Check the Caddyfile
         run: |

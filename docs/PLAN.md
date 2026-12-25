@@ -185,7 +185,7 @@ A query enters through the App API, which records the job in Postgres and enqueu
 
 | Component | Stateless | Scales independently | Talks to |
 | --- | --- | --- | --- |
-| Web app | Yes | Yes (static, CDN) | App API, Keycloak |
+| Web app | Yes | Yes (static files: its own small container behind the proxy, or a CDN) | App API (Keycloak only through the App API's sign-in redirects) |
 | App API | Yes | Yes | Postgres, Redis, Keycloak |
 | MCP servers | Yes | Yes (replicas) | Redis, Postgres, Keycloak, decision model, upstream registries |
 | Agent workers | Yes | Yes, per provider class | Redis, Postgres, MCP servers, LLM, decision model |
@@ -525,7 +525,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |
 | Local LLM runtime | Ollama (dev), vLLM (scale) | Easy local start, high-throughput serving later | Provider config |
 | Tracing and evals | Langfuse (self-hosted), OpenTelemetry, Prometheus, Grafana | Traces, datasets, scores, metrics | `observability` |
-| Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Kept simple in Phase 3, refined in Phase 5 (UI) | `web` app |
+| Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Kept simple in Phase 3 (plain CSS; shadcn/ui and Tailwind come with Phase 5's refinement, DS-64), refined in Phase 5 (UI) | `web` app |
 | Tooling | uv, Ruff, mypy, pytest, k6, pre-commit | Fast, strict, reproducible | CI |
 | Deployment | Docker Compose (dev), Helm + KEDA (scale) | Same images everywhere; autoscale on queue depth | `deploy/` |
 

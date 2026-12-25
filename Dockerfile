@@ -1,10 +1,11 @@
-# DepScout images, built from one file with five targets (EXPLANATION §5.5, §5.11, §5.14, §6.6):
+# DepScout images, built from one file with six targets (EXPLANATION §5.5, §5.11, §5.14, §6.6):
 #
 #   docker build --target server -t depscout-server:dev .     # the MCP server, no scanners
 #   docker build --target worker -t depscout-worker:dev .     # the worker: the slow checks
 #   docker build --target scanner -t depscout-scanner:dev .   # GuardDog, run with no network
 #   docker build --target api -t depscout-api:dev .           # the web app's backend (Phase 3)
 #   docker build --target agent -t depscout-agent:dev .       # the agent workers (Phase 3)
+#   docker build --target web -t depscout-web:dev .           # the web app's pages (Phase 3)
 #
 # The server faces the network and never runs a slow check itself: it queues jobs on Redis. The
 # worker runs them, with no MCP server, web server or FastMCP, and hands each GuardDog scan to the
@@ -82,6 +83,16 @@ COPY packages/agent packages/agent
 COPY apps/agent-worker apps/agent-worker
 RUN uv sync --locked --no-dev --no-editable --package depscout-agent-worker
 
+# --- Build: the web app's pages (DS-64): Node only here, never in an image that runs ----------
+FROM node:22.23.1-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3 AS build-web
+WORKDIR /web
+# Exactly what package-lock.json says, with its integrity hashes; no install scripts run.
+COPY apps/web/package.json apps/web/package-lock.json apps/web/.npmrc ./
+RUN npm ci --ignore-scripts
+COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./
+COPY apps/web/src src
+RUN npm run build
+
 # --- Build: the scanners, in their own locked environment ------------------------------------
 FROM ${PYTHON_IMAGE} AS scanners
 COPY --from=uv /uv /usr/local/bin/uv
@@ -123,6 +134,20 @@ FROM runtime AS agent
 COPY --from=build-agent /app/.venv /app/.venv
 USER depscout
 CMD ["depscout-agent-worker"]
+
+# --- Web app ---------------------------------------------------------------------------------
+# The built pages, served by Caddy (the proxy's own image) as an unprivileged user (DS-64). No
+# Node, no secrets, no state: the browser runs the app, which talks to the App API.
+FROM caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b AS web
+# Caddy's binary carries a capability for binding ports below 1024, which a container with every
+# capability dropped (the stack's hardening) isn't allowed to run. This server listens on 8080
+# and needs none, so the capability is removed.
+RUN setcap -r /usr/bin/caddy
+COPY apps/web/Caddyfile /etc/caddy/Caddyfile
+COPY --from=build-web /web/dist /srv
+ENV XDG_CONFIG_HOME=/tmp XDG_DATA_HOME=/tmp
+USER 10001:10001
+EXPOSE 8080
 
 # --- Worker ----------------------------------------------------------------------------------
 # No GuardDog: in the Compose stack, scans go to the scanner below (DEPSCOUT_SCAN_DIR).
