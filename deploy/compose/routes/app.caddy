@@ -1,11 +1,22 @@
-# The web app's routes (DS-58): its backend, the App API, under /app. Imported into the public
-# site by the Caddyfile, next to routes/mcp.caddy.
-@app path /app /app/*
-handle @app {
+# The web app's routes (DS-58, DS-64), under /app. Imported into the public site by the
+# Caddyfile, next to routes/mcp.caddy. The App API answers sign-in, sign-out, health and its JSON
+# API; every other /app path is the web app's pages, from the web container.
+@app_api path /app/api /app/api/* /app/login /app/callback /app/logout /app/health
+handle @app_api {
 	reverse_proxy api:8000 {
 		transport http {
 			dial_timeout 5s
 			response_header_timeout 30s
+		}
+	}
+}
+
+@app_pages path /app /app/*
+handle @app_pages {
+	reverse_proxy web:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 10s
 		}
 	}
 }

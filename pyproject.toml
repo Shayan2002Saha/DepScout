@@ -19,8 +19,9 @@ exclude-newer = "2026-10-01T00:00:00Z"
 
 [tool.uv.workspace]
 members = ["packages/*", "apps/*"]
-# tools/scanners is a separate, independently locked environment (see its pyproject.toml).
-exclude = ["tools/*"]
+# tools/scanners is a separate, independently locked environment (see its pyproject.toml);
+# apps/web is the web app's JavaScript, locked by npm (apps/web/package-lock.json).
+exclude = ["tools/*", "apps/web"]
 
 [tool.uv.sources]
 depscout-agent = { workspace = true }
@@ -70,7 +71,11 @@ plugins = ["pydantic.mypy"]
 mypy_path = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
     "packages/store/tests", "packages/llm-providers/tests", "packages/agent/tests", "apps/api/tests",
     "apps/agent-worker/tests", "evals"]
-files = ["packages/*/src", "packages/*/tests", "apps/*/src", "apps/*/tests", "scripts", "evals"]
+# The Python apps by name: apps/web holds the web app's TypeScript, which mypy would refuse.
+files = ["packages/*/src", "packages/*/tests",
+    "apps/agent-worker/src", "apps/agent-worker/tests", "apps/api/src", "apps/api/tests",
+    "apps/scanner/src", "apps/scanner/tests", "apps/workers/src", "apps/workers/tests",
+    "scripts", "evals"]
 # evals/conftest.py only wires pytest hooks; checking it would clash with the core tests' conftest.
 exclude = ["^evals/conftest\\.py$"]
 

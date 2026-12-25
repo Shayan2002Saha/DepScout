@@ -93,6 +93,15 @@ DEPSCOUT_MCP_TOKEN=... DEPSCOUT_LLM_BASE_URL=http://127.0.0.1:11434 \
 
 In the stack, the agent workers run assessments for the web app instead (EXPLANATION §6.10).
 
+**Working on the web app** (`apps/web`, React with Vite; EXPLANATION §6.12): no Node to install.
+`apps/web/npm.sh` runs npm in the same pinned Node image as the Docker build and CI:
+
+```bash
+apps/web/npm.sh ci            # install exactly what package-lock.json says
+apps/web/npm.sh test          # the tests
+apps/web/npm.sh run build     # type-check and build into apps/web/dist
+```
+
 Start the MCP server over stdio (an MCP client normally starts it for you):
 
 ```bash
@@ -226,7 +235,7 @@ with Compose.
 | File | Runs |
 | --- | --- |
 | `deploy/compose/docker-compose.yml` | **The MCP stack:** a Caddy proxy (the one public entry point, with HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a worker that runs the slow checks, and a scanner that runs GuardDog with no network at all |
-| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the App API (the web app's backend, under `/app`), Postgres (assessment runs), Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) and the agent workers (`agent`: they run the web app's assessments with the model, calling DepScout's tools as the user); a one-off `migrate` service brings the database up to date before the App API starts |
+| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the web app (its pages, `web`, and its backend, the App API, both under `/app`), Postgres (assessment runs), Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) and the agent workers (`agent`: they run the web app's assessments with the model, calling DepScout's tools as the user); a one-off `migrate` service brings the database up to date before the App API starts |
 
 ```bash
 uv run depscout-setup                                                  # once: creates deploy/compose/.env
@@ -268,7 +277,7 @@ default 2 GB; see [EXPLANATION §5.15](docs/EXPLANATION.md#515-caching-release-f
 | --- | --- |
 | `https://localhost/mcp` | The MCP server |
 | `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
-| `https://localhost/app/login` | Sign in to the web app (always asks for the password). Its pages come in DS-64; for now it lands on `/app/` |
+| `https://localhost/app/` | The web app (with `docker-compose.app.yml`): sign in (always asks for the password), ask about a package, follow the run, read the report |
 | `https://localhost/auth/realms/depscout/account` | Your DepScout account: connected apps (Claude Desktop shows as "MCP CLI Proxy"), with **Remove access** for each; sign-out; password |
 
 Three test accounts are created on the first start, with their passwords in `.env`: `dev-user`

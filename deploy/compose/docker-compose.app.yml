@@ -1,12 +1,12 @@
-# DepScout's MCP stack plus the web app and the agent (Phase 3; EXPLANATION §6.4, §6.6).
+# DepScout's MCP stack plus the web app and the agent (Phase 3; EXPLANATION §6.4, §6.6, §6.10).
 #
 #   docker compose -f deploy/compose/docker-compose.app.yml up -d --build
 #   docker compose -f deploy/compose/docker-compose.app.yml -f deploy/compose/docker-compose.gpu.yml up -d
 #
-# It includes docker-compose.yml (the MCP stack, unchanged) and adds the App API (the web app's
-# backend, under /app), Postgres (the source of truth for assessment runs) and Ollama (the local
-# model). Postgres and Ollama are each alone on an internal network that only the services
-# needing them join. Ollama runs on the CPU; with an NVIDIA GPU, add docker-compose.gpu.yml.
+# It includes docker-compose.yml (the MCP stack, unchanged) and adds the web app (its pages, `web`,
+# and its backend, the App API, both under /app), the agent workers, Postgres (the source of truth
+# for assessment runs) and Ollama (the local model). Postgres and Ollama are each alone on an
+# internal network that only the services needing them join. Ollama runs on the CPU; with an NVIDIA GPU, add docker-compose.gpu.yml.
 # Both files are the same Compose project, so switching between them keeps the data; going back
 # to the MCP stack alone needs `--remove-orphans` to stop this file's services.
 
@@ -78,6 +78,32 @@ services:
     # edge: reached by the proxy, and Keycloak's token endpoint. data: Redis (sessions, limits,
     # the run queue). db: Postgres (runs).
     networks: [edge, data, db]
+
+  # The web app's pages (DS-64): the built files only, served by Caddy as an unprivileged user.
+  # The browser runs the app, which talks to the App API through the proxy; this container calls
+  # nothing, holds no secrets and keeps no state.
+  web:
+    build:
+      context: ../..
+      target: web
+    image: depscout-web:dev
+    restart: unless-stopped
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 64m
+          pids: 64
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    # edge: reached by the proxy only (no published port).
+    networks: [edge]
 
   # The agent workers (DS-62; EXPLANATION §6.10): take assessment runs from the pipeline queue,
   # run each with the local model, and call DepScout's tools over MCP as the run's user, renewing
@@ -217,6 +243,9 @@ services:
       OLLAMA_FLASH_ATTENTION: "1"
       OLLAMA_KV_CACHE_TYPE: q8_0
       OLLAMA_NUM_PARALLEL: ${DEPSCOUT_OLLAMA_PARALLEL:-1}
+      # How long the model stays on the GPU after the last request (Ollama's default is 5
+      # minutes). Loading it back takes up to a minute or two (found in DS-64), so it's kept longer.
+      OLLAMA_KEEP_ALIVE: ${DEPSCOUT_OLLAMA_KEEP_ALIVE:-30m}
     volumes:
       # Read-only: the serving container can't change the models, only ollama-pull can.
       - ollama-models:/root/.ollama:ro

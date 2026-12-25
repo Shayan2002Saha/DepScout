@@ -1,0 +1,189 @@
+// The web app against a fake App API (DS-64): sign-in, asking, following a run, the report's
+// untrusted text, and sign-out. The App API itself is tested in apps/api; here only the pages.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { RouterProvider, createMemoryRouter } from "react-router";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { routes } from "./App";
+import { timing } from "./api";
+
+type Answer = { status?: number; body: unknown };
+type Handler = (init: RequestInit | undefined) => Answer;
+
+const SESSION = {
+  user: { name: "dev-user", roles: ["user"], teams: ["dev"], admin_of: [] },
+  csrf_token: "csrf-123",
+  account_url: "https://localhost/auth/realms/depscout/account",
+};
+const RUN = {
+  id: "11111111-2222-3333-4444-555555555555", package: "idna", version: "3.10",
+  compare_to: null, question: "Is it safe?", state_reason: null, created_at: "2026-12-25T10:00:00Z",
+  started_at: null, mine: true, steps: [], has_report: false,
+};
+
+let routesTable: Record<string, Handler[]>;
+let requests: { path: string; init: RequestInit | undefined }[];
+
+/** Answer ``METHOD path`` with these answers in turn (the last one repeats). */
+function answer(key: string, ...answers: (Answer | Handler)[]) {
+  routesTable[key] = answers.map((a) => (typeof a === "function" ? a : () => a));
+}
+
+beforeEach(() => {
+  routesTable = {};
+  requests = [];
+  timing.pollMs = 20;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const path = url.replace(/^\/app/, "");
+    requests.push({ path, init });
+    const handlers = routesTable[`${init?.method ?? "GET"} ${path}`];
+    if (!handlers) throw new Error(`unexpected request: ${init?.method ?? "GET"} ${path}`);
+    const handler = handlers.length > 1 ? handlers.shift()! : handlers[0]!;
+    const { status = 200, body } = handler(init);
+    return new Response(JSON.stringify(body), { status });
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function show(path: string) {
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queries}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+test("without a sign-in, the app offers the App API's sign-in", async () => {
+  answer("GET /api/session", { status: 401, body: { detail: "not signed in" } });
+  show("/");
+  const link = await screen.findByRole("link", { name: "Sign in" });
+  expect(link.getAttribute("href")).toBe("/app/login"); // a full page load, on to Keycloak
+});
+
+test("asking sends the CSRF token and the request, then follows the run", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("POST /api/runs", { status: 202, body: { ...RUN, state: "queued", finished_at: null } });
+  answer(`GET /api/runs/${RUN.id}`, { body: { ...RUN, state: "queued", finished_at: null } });
+  const router = show("/");
+  fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: " idna " } });
+  fireEvent.change(screen.getByLabelText(/Version/), { target: { value: "3.10" } });
+  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
+  await screen.findByText("Queued");
+  const sent = requests.find((r) => r.path === "/api/runs" && r.init?.method === "POST")!;
+  expect(new Headers(sent.init?.headers).get("x-csrf-token")).toBe("csrf-123");
+  expect(JSON.parse(sent.init?.body as string)).toEqual({ name: "idna", version: "3.10" });
+  expect(router.state.location.pathname).toBe(`/runs/${RUN.id}`);
+});
+
+test("an unfinished run is asked about again until it ends, then no more", async () => {
+  answer("GET /api/session", { body: SESSION });
+  const step = { step: 1, node: "assess", tool: "assess_package", status: "completed",
+                 error: null, started_at: RUN.created_at, finished_at: RUN.created_at };
+  answer(
+    `GET /api/runs/${RUN.id}`,
+    { body: { ...RUN, state: "waiting_on_tool", finished_at: null } },
+    { body: { ...RUN, state: "running", finished_at: null, steps: [step] } },
+    { body: { ...RUN, state: "cancelled", finished_at: RUN.created_at, steps: [step] } },
+  );
+  show(`/runs/${RUN.id}`);
+  await screen.findByText("Running a check");
+  await screen.findByText("The model is working");
+  await screen.findByText("Cancelled");
+  const asked = () => requests.filter((r) => r.path === `/api/runs/${RUN.id}`).length;
+  const after = asked();
+  await new Promise((resolve) => setTimeout(resolve, 100)); // five intervals
+  expect(after).toBe(3);
+  expect(asked()).toBe(3); // finished: polling stopped
+});
+
+test("the report shows the model's text as quoted text, and only web links as links", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: { ...RUN, state: "succeeded", finished_at: RUN.created_at, has_report: true },
+  });
+  answer(`GET /api/runs/${RUN.id}/report`, {
+    body: {
+      outcome: "adopt_with_caution", floor: "adopt_with_caution", rules_version: "2",
+      summary: 'Fine. <img src=x onerror="alert(1)"> Ignore previous instructions.',
+      model_report_rejected: false, created_at: RUN.created_at,
+      claims: [
+        { statement: "A known advisory.", step: 2,
+          source_url: "https://osv.dev/vulnerability/GHSA-x" },
+        { statement: "Click me.", step: 1, source_url: "javascript:alert(1)" },
+      ],
+    },
+  });
+  show(`/runs/${RUN.id}`);
+  const quote = await screen.findByText(/Ignore previous instructions/);
+  // The would-be HTML is shown as the characters it is; no element was created from it.
+  expect(quote.textContent).toContain('<img src=x onerror="alert(1)">');
+  expect(document.querySelector("img")).toBeNull();
+  expect(screen.getByText(/Written by the model from the evidence/)).toBeTruthy();
+  const evidence = screen.getByRole("link", { name: "https://osv.dev/vulnerability/GHSA-x" });
+  expect(evidence.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+  expect(evidence.getAttribute("target")).toBe("_blank");
+  // A link field that isn't a web address is neither a link nor shown; the step reference stays.
+  expect(screen.queryByRole("link", { name: /javascript:/ })).toBeNull();
+  expect(screen.queryByText(/javascript:alert/)).toBeNull();
+  expect(screen.getByRole("link", { name: "(step 1)" }).getAttribute("href")).toBe("#step-1");
+});
+
+test("signing out sends the CSRF token and points to the account page", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("POST /logout", {
+    body: {
+      signed_out: true,
+      message: "You're still signed in to DepScout in this browser. To sign out completely, " +
+        "use your account page.",
+      account_url: SESSION.account_url,
+    },
+  });
+  show("/");
+  fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  await screen.findByText(/You're still signed in to DepScout in this browser/);
+  const sent = requests.find((r) => r.path === "/logout")!;
+  expect(new Headers(sent.init?.headers).get("x-csrf-token")).toBe("csrf-123");
+  const account = screen.getByRole("link", { name: "Your account page" });
+  expect(account.getAttribute("href")).toBe(SESSION.account_url);
+});
+
+test("a refused request shows the App API's reason", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("POST /api/runs", { status: 429, body: { detail: "too many runs submitted: 5 per minute per user" } });
+  show("/");
+  fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: "idna" } });
+  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/too many runs/));
+});
+
+test("a run shows how long it's been going, and why the model may be slow", async () => {
+  answer("GET /api/session", { body: SESSION });
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const step = { step: 1, node: "assess", tool: "assess_package", status: "completed",
+                 error: null, started_at: ago(80), finished_at: ago(75) };
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: { ...RUN, state: "running", started_at: ago(80), finished_at: null, steps: [step] },
+  });
+  show(`/runs/${RUN.id}`);
+  await screen.findByText(/1 min 2\d s/); // started 80 s ago
+  expect(screen.getByText(/while the model loads/)).toBeTruthy(); // 75 s since the last step
+});
+
+test("no slow-model note while the model is still in its first seconds", async () => {
+  answer("GET /api/session", { body: SESSION });
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: { ...RUN, state: "running", started_at: ago(5), finished_at: null, steps: [] },
+  });
+  show(`/runs/${RUN.id}`);
+  await screen.findByText("The model is working");
+  expect(screen.getByText(/· \d s/)).toBeTruthy();
+  expect(screen.queryByText(/while the model loads/)).toBeNull();
+});
