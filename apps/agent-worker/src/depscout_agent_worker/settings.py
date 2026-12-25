@@ -55,7 +55,8 @@ class WorkerSettings:
     mcp_url: str = "http://mcp-server:8000/mcp"  # the server copies, directly (DS-62)
     agent_client_id: str = "depscout-agent"
     concurrency: int = 1  # runs at once; match DEPSCOUT_OLLAMA_PARALLEL (DS-58)
-    run_seconds: int = 900  # time budget per run
+    run_seconds: int = 900  # time budget per try (DS-65); a run has at most RUN_TRIES tries
+    arq_grace: int = 120  # past the budget before arq ends a try; also lengthens arq's claim
     token_budget: int = 200_000  # model tokens per run, input and output
     redis_ca: str | None = None  # the authority that signed Redis's certificate, if not public
 
@@ -72,6 +73,7 @@ class WorkerSettings:
             agent_client_id=env.get("DEPSCOUT_AGENT_CLIENT_ID", "").strip() or "depscout-agent",
             concurrency=_number(env, "DEPSCOUT_AGENT_CONCURRENCY", parallel),
             run_seconds=_number(env, "DEPSCOUT_AGENT_RUN_SECONDS", 900),
+            arq_grace=_number(env, "DEPSCOUT_AGENT_ARQ_GRACE", 120),
             token_budget=_number(env, "DEPSCOUT_AGENT_TOKEN_BUDGET", 200_000),
             redis_ca=env.get("DEPSCOUT_REDIS_CA", "").strip() or None,
         )

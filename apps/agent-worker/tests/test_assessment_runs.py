@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from agent_testing import FakeRunner, assessment
+from sqlalchemy import text
 from worker_testing import Database, FakeKeycloak, database, harness, script, submit
 
 from depscout_agent_worker.records import args_hash, result_json, untrusted_paths
@@ -190,3 +191,31 @@ def test_untrusted_text_is_flagged_and_results_fit_the_column() -> None:
     assert untrusted_paths(data) == ["$.readme.untrusted_content", "$.files[0].untrusted_content"]
     assert "\\u0000" not in result_json({"text": "a\x00b"})
     assert "omitted" in result_json({"text": "x" * 2_000_000})
+
+
+@pytest.mark.postgres
+async def test_a_run_resumed_after_arqs_claim_lapsed_still_finishes(db: Database) -> None:
+    # A killed worker's run is handed on only when arq's claim lapses, after the time budget plus
+    # the grace (DS-65). The budget is per try, so the resumed try still has its own.
+    run_id = db.new_run()
+    armed = [True]
+
+    def osv(arguments: dict[str, Any]) -> dict[str, Any]:
+        if armed[0]:
+            armed[0] = False
+            raise Crash
+        return {"status": "completed", "advisories": []}
+
+    fake = FakeRunner(results={"assess_package": assessment(), "osv_lookup": osv})
+    async with harness(db, script(), fake) as h:
+        with pytest.raises(Crash):
+            await assessment_run({"context": h.context, "job_try": 1}, str(run_id))
+        # The run started 17 minutes ago, before the claim lapsed: more than the whole budget.
+        with db.owner.begin() as c:
+            c.execute(
+                text("UPDATE jobs SET started_at = now() - interval '17 minutes' WHERE id = :id"),
+                {"id": run_id},
+            )
+        outcome = await assessment_run({"context": h.context, "job_try": 2}, str(run_id))
+    assert outcome == "succeeded"
+    assert db.one("SELECT state_reason FROM jobs WHERE id = :id", id=run_id)[0] is None

@@ -341,8 +341,11 @@ the test accounts and checks the running stack end to end: which tools each logi
 call, logins refused without a DepScout token, an assessment through the worker and the scanner,
 who can see a job, rate limits, both server copies answering, the scanner's isolation, the account
 page and the consent page; with the app stack, also the web app's sign-in and runs, and a run
-going from the web app to a report on an agent worker. It prints PASS or FAIL per check and never a secret; it needs the
-internet, so it isn't part of CI.
+going from the web app to a report on an agent worker. It prints PASS or FAIL per check and never a
+secret; it needs the internet, so it isn't part of CI. Add `--gate` for Phase 3's gate (DS-65): it
+scales the agent to two workers, kills the one running an assessment mid-run (`docker kill`), and
+checks that the other resumes it with no tool call repeated. It takes a few minutes, and puts the
+agent back to one worker afterwards.
 
 **Signing out and disconnecting apps.** Signing out (on the account page, or Keycloak's logout page)
 ends your browser session only: MCP clients such as Claude Desktop and the Inspector hold their own

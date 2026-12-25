@@ -96,6 +96,7 @@ def create_server(
     Rate limits (``limits``, from the environment if not given) apply only with a login: without
     one there is a single local user, and the settings aren't even read.
     """
+    from depscout_mcp.call_log import ToolCallLog
     from depscout_mcp.client_log import ClientCapabilitiesLog
     from depscout_mcp.prompts import register_prompts
     from depscout_mcp.tools import register_tools
@@ -129,6 +130,8 @@ def create_server(
         server.add_middleware(scope_gate())  # without a login there's no token to check
         # After the scope check, so calls to tools a token can't use don't spend its budget.
         server.add_middleware(RateLimits(limits))
+    # Last, so it logs only the calls that reach a tool (not those refused above).
+    server.add_middleware(ToolCallLog())
     register_tools(server)
     register_prompts(server)
 

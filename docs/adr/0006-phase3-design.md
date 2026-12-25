@@ -51,8 +51,9 @@ same way on either route. They log in to Postgres as a restricted `depscout_agen
 state, times, tokens and credential; steps, results and reports; no deletes). The checkpointer's
 tables live only in the `langgraph` schema, the one schema that role may create tables in, and a
 run's checkpoints are **deleted when it finishes**: they exist only for resuming. Each run has a
-time budget (15 minutes) and a token budget (200,000 model tokens), both configurable. A run is
-tried at most 3 times (a try starts again only when a worker died or shut down), then fails.
+time budget (15 minutes, per try since DS-65) and a token budget (200,000 model tokens), both
+configurable. A run is tried at most 3 times (a try starts again only when a worker died or shut
+down), then fails.
 
 *Amended 2026-12-20 (DS-63):* a resumed step looks up its key before calling anything. A slow
 tool's job ID is stored as soon as the server hands it out (`job_steps.tool_job_id`), so a resumed
@@ -71,6 +72,15 @@ for development). npm installs from `package-lock.json` with integrity hashes an
 limit as uv (`before` in `.npmrc`). The pages carry a strict Content-Security-Policy: only
 DepScout's own scripts and styles, no inline script, no other sites, no framing. shadcn/ui and
 Tailwind wait for Phase 5.
+
+*Amended 2026-12-25 (DS-65):* the time budget is **per try**. A killed worker's run is taken by
+another worker only when arq's claim on it lapses (the budget, plus arq's grace, plus 10 s, about
+17 minutes by default), so a budget counted from the run's first start was always used up by
+then, and every resumed run ended as "time budget used up". At most 3 tries bound a run. The
+17-minute wait is kept: crashes should be rare, and handing a run over sooner needs a heartbeat
+and takeover around arq's claim (Phase 6). The MCP server logs each tool call (the tool, a hash
+of its arguments matching the step's key, a fingerprint of the caller; never the values), so the
+gate can count calls on the server's side.
 
 ### The agent's token: token exchange, tied to the user's web session (DS-53)
 

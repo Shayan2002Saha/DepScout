@@ -131,7 +131,10 @@ services:
       DEPSCOUT_LLM_CONTEXT: ${DEPSCOUT_LLM_CONTEXT:-16384}
       DEPSCOUT_OLLAMA_PARALLEL: ${DEPSCOUT_OLLAMA_PARALLEL:-1}
       DEPSCOUT_AGENT_CONCURRENCY: ${DEPSCOUT_AGENT_CONCURRENCY:-}
+      # Per try (DS-65). A killed worker's run is taken by another when arq's claim on it lapses:
+      # after the budget plus the grace plus 10 s (about 17 minutes with these defaults).
       DEPSCOUT_AGENT_RUN_SECONDS: ${DEPSCOUT_AGENT_RUN_SECONDS:-900}
+      DEPSCOUT_AGENT_ARQ_GRACE: ${DEPSCOUT_AGENT_ARQ_GRACE:-120}
       DEPSCOUT_AGENT_TOKEN_BUDGET: ${DEPSCOUT_AGENT_TOKEN_BUDGET:-200000}
       DEPSCOUT_LOG_LEVEL: ${DEPSCOUT_LOG_LEVEL:-INFO}
     tmpfs: [/tmp]
