@@ -5,7 +5,6 @@ Each update is made only while the run is unfinished: once the App API has cance
 stopped it at sign-out, nothing here can bring it back, and the worker learns it was stopped.
 """
 
-import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from depscout_agent.report import FinalReport
 from depscout_agent.tools import ToolResult
+from depscout_core.models import arguments_hash
 from depscout_store.migrate import engine_url
 from depscout_store.tables import FINISHED_STATES, MAX_RESULT_BYTES, Job
 
@@ -23,9 +23,8 @@ MAX_ERROR = 500
 
 
 def args_hash(arguments: dict[str, Any]) -> str:
-    """The step's idempotency key part: SHA-256 of the arguments as canonical JSON."""
-    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    """The step's idempotency key part, the same hash the MCP server logs for each call."""
+    return arguments_hash(arguments)
 
 
 def untrusted_paths(value: Any, path: str = "$") -> list[str]:

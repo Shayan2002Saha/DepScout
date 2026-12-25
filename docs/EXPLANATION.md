@@ -49,6 +49,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    11. [A resumed run never repeats a tool call (DS-63)](#611-a-resumed-run-never-repeats-a-tool-call-ds-63)
    12. [The web app (DS-64)](#612-the-web-app-ds-64)
    13. [Report quality: missing releases and evidence links (DS-71)](#613-report-quality-missing-releases-and-evidence-links-ds-71)
+   14. [The Phase 3 gate (DS-65)](#614-the-phase-3-gate-ds-65)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -5215,8 +5216,8 @@ agent worker takes it and runs it to a report (ADR-0006, amended).
    cancel: if the run was cancelled meanwhile, it stops at once and writes nothing more. Each tool
    step is recorded with its arguments' hash, its status and its result (capped at 1 MiB, with
    where any `untrusted_content` sits).
-6. **Budgets.** Each run has 15 minutes (counted from its first start, so a resumed run doesn't get
-   a fresh 15) and 200,000 model tokens, input and output. When either runs out, the run ends on the
+6. **Budgets.** Each run has 15 minutes per try (since DS-65; at most 3 tries, §6.14) and 200,000
+   model tokens, input and output. When either runs out, the run ends on the
    rules' own outcome and reasons, never below the floor, with the evidence so far; the token budget
    keeps 20,000 back so the model can still write the report. Tokens come from the model's own
    figures (Ollama reports them), or an estimate of 4 characters a token if a model gives none.
@@ -5450,6 +5451,61 @@ the cited step. Switching off the new guard rule or the link attachment makes th
 
 **Still open:** making the model give links, and check the versions it recommends, more reliably
 is DS-66's subject.
+
+### 6.14 The Phase 3 gate (DS-65)
+
+*Built in DS-65.* Phase 3's exit criterion: **a killed worker resumes its run with no duplicate
+tool calls**. DS-63 made it true (§6.11); DS-65 demonstrates it with real processes and real kills,
+on a test stack and on the dev stack.
+
+**A bug found on the way: resumed runs ran out of time at once.** A killed worker's run isn't
+taken over at once: arq gives a worker a claim on each job it takes, and another worker may take
+the job only when the claim lapses. The claim lasts as long as arq's own limit on a try (the time
+budget plus a grace of 120 s) plus 10 s: about 17 minutes. The time budget was counted from the
+run's *first* start, so by the time anyone could resume a run, its 15 minutes were always used up,
+and the resumed run ended at once as "time budget used up". DS-63's tests resumed immediately, with
+no claim to wait out, so they couldn't see it. Now **the budget is per try**: each try has its own
+15 minutes, and at most 3 tries bound a run. A test resumes a run that started 17 minutes earlier
+and checks it finishes; with the old budget it fails.
+
+**The server's own count.** The MCP server now logs one line per tool call that reaches a tool:
+the tool, a SHA-256 of its arguments (the same hash an agent worker stores in the step's key) and a
+fingerprint of the caller; never the arguments themselves, which can name what someone is
+evaluating, and never a token. So the gate counts calls where they arrive, not from DepScout's own
+records.
+
+**The automated gate** (`apps/agent-worker/tests/test_gate.py`, in CI). One run, three real worker
+processes, two real kills (SIGKILL, so nothing cleans up):
+
+1. worker A is killed while the run's slow tool job (`assess_package`) runs: its ID is stored, its
+   result isn't;
+2. worker B takes the run when arq's claim lapses, polls the same job, calls the two quick tools
+   the model asks for, and is killed while the model thinks afterwards;
+3. worker C resumes from the checkpoint and finishes.
+
+The queue (Redis with the stack's ACL rules), the store and the checkpointer (Postgres) and the MCP
+client are the real ones; the MCP server is a fake over HTTP that counts every call; the model
+answers from the conversation it's given, as a real model does (a new process starts with a new
+model half-way through a run). The run's budget is shortened to 8 seconds and arq's grace
+(`DEPSCOUT_AGENT_ARQ_GRACE`, a setting since DS-65) to 1, so each claim lapses in about 20 seconds;
+the whole test takes about 45. It checks one call per tool, the run `succeeded`, tries 1, 2 and 3
+in the three workers' logs, the same job polled, the right report and links, and no checkpoints
+left. With DS-63's reuse switched off, it fails.
+
+**The live gate** (`check_remote_stack.py --gate`). On the dev stack, the agent is scaled to two
+workers with a 2-minute budget and 30 s grace (a claim of 160 s); a run is submitted from the web
+app as dev-user; once its assessment job is in flight, the worker running it is killed
+(`docker kill`, with its restart turned off so the other worker must take over); afterwards the
+agent goes back to one worker with the usual settings. Result (2026-12-25):
+
+| Check | Result |
+| --- | --- |
+| The other worker resumes the run | killed during the assessment job; the other worker resumed it (try 2), polling the same job; `succeeded` 181 s after the kill, outcome `adopt_with_caution` |
+| No tool call repeated, counted in both MCP servers' logs | `assess_package` (step 1): 1 call; `osv_lookup` (step 2): 1 call |
+
+**The 17-minute wait is kept** in production: crashes should be rare, and the resume now works.
+Handing a run over sooner would need a heartbeat and takeover around arq's claim, which belongs
+with scaling and hardening (Phase 6).
 
 ## 7. Testing and labelled packages
 

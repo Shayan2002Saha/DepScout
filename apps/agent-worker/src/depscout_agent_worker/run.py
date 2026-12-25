@@ -17,7 +17,6 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -195,9 +194,10 @@ async def assessment_run(ctx: dict[str, Any], run_id: str) -> str:
     logger.info("run %s started, try %s", run_id, attempt)
     if not await records.start(job_uuid, snapshot(context)):
         return "skipped"  # cancelled in the meantime
-    started = await records.load(job_uuid)
-    began = started.started_at if started and started.started_at else datetime.now(UTC)
-    deadline = began.timestamp() + context.settings.run_seconds
+    # The time budget is per try (DS-65). A killed worker's run is handed to another only when
+    # arq's claim on it lapses, after the budget plus the grace, so a budget counted from the
+    # run's first start would always be used up by then. RUN_TRIES bounds the whole run.
+    deadline = context.clock() + context.settings.run_seconds
 
     try:
         token = RunToken(

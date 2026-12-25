@@ -36,6 +36,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 # The app file includes the MCP stack's file, so this reaches every service, whichever file the
 # stack was started with (DS-58).
+DOCKER = ["docker"]
 COMPOSE = ["docker", "compose", "-f", str(ROOT / "deploy" / "compose" / "docker-compose.app.yml")]
 APP_SERVICES = {"api", "postgres", "ollama", "agent", "web"}
 OUTCOMES = {"avoid", "adopt_with_caution", "no_blocking_findings", "needs_review"}
@@ -134,9 +135,20 @@ async def wait_for_job(bearer: str, job_id: str, seconds: float = 300) -> dict[s
     raise RuntimeError(f"job not finished within {seconds:g} seconds")
 
 
-def compose(*args: str) -> str:
+def compose(*args: str, env: dict[str, str] | None = None) -> str:
     done = subprocess.run(  # noqa: S603
-        [*COMPOSE, *args], capture_output=True, text=True, timeout=120, check=False
+        [*COMPOSE, *args], capture_output=True, text=True, timeout=180, check=False, env=env
+    )
+    return done.stdout + done.stderr
+
+
+def docker(*args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        [*DOCKER, *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     return done.stdout + done.stderr
 
@@ -598,6 +610,99 @@ async def check_agent_run(env: dict[str, str], seconds: float = 600) -> list[Res
     ]
 
 
+# The live Phase 3 gate (DS-65): a short time budget for the run, so arq's claim on it lapses after
+# 120 + 30 + 10 s instead of about 17 minutes.
+GATE_AGENT_ENV = {"DEPSCOUT_AGENT_RUN_SECONDS": "120", "DEPSCOUT_AGENT_ARQ_GRACE": "30"}
+
+
+async def check_phase3_gate(env: dict[str, str]) -> list[Result]:
+    """A run's worker is killed while a tool job runs; the other worker resumes it, and each step
+    reached the MCP servers exactly once (DS-65). Scales the agent to two workers for the gate,
+    and back to one afterwards."""
+    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    compose("up", "-d", "--no-deps", "--scale", "agent=2", "agent",
+            env={**os.environ, **GATE_AGENT_ENV})  # fmt: skip
+    workers = compose("ps", "-q", "agent").split()
+    try:
+        deadline = time.monotonic() + 120
+        while not all("Test connection" in docker("logs", w) for w in workers):
+            if time.monotonic() > deadline:
+                raise RuntimeError("the two agent workers didn't start")
+            await asyncio.sleep(2)
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as browser:
+            *_, me = await sign_in(browser, env)
+            headers = {"x-csrf-token": me.json()["csrf_token"]}
+            run = {"name": "idna", "version": "3.10"}
+            submitted = (
+                await browser.post(f"{BASE}/app/api/runs", json=run, headers=headers)
+            ).json()
+            run_id = uuid.UUID(submitted["id"])  # parsed: only ever a UUID in the queries below
+            # Kill the worker while the assessment's tool job runs: its ID stored, no result yet.
+            in_flight = (
+                "SELECT count(*) FROM job_steps s LEFT JOIN tool_results r ON r.step_id = s.id "  # noqa: S608 (UUID)
+                f"WHERE s.job_id = '{run_id}' AND s.step = 1 AND s.tool_job_id IS NOT NULL "
+                "AND r.step_id IS NULL"
+            )
+            deadline = time.monotonic() + 120
+            while sql(in_flight) != "1":
+                if time.monotonic() > deadline:
+                    raise RuntimeError("the run's tool job was never seen in flight")
+                await asyncio.sleep(0.1)
+            killed = next(w for w in workers if f"run {run_id} started, try 1" in docker("logs", w))
+            docker("update", "--restart=no", killed)  # so the other worker must take it over
+            docker("kill", killed)
+            started = time.monotonic()
+            detail: dict[str, Any] = {}
+            while time.monotonic() - started < 480:
+                detail = (await browser.get(f"{BASE}/app/api/runs/{run_id}")).json()
+                if detail.get("finished_at"):
+                    break
+                await asyncio.sleep(5)
+            took = time.monotonic() - started
+            report = (await browser.get(f"{BASE}/app/api/runs/{run_id}/report")).json()
+            await browser.post(f"{BASE}/app/logout", headers=headers)
+        other = next(w for w in workers if w != killed)
+        other_log = docker("logs", other)
+        killed_log = docker("logs", killed)
+        steps = [
+            line.split("|")
+            for line in sql(
+                "SELECT step, tool, args_hash, status FROM job_steps "  # noqa: S608 (UUID)
+                f"WHERE job_id = '{run_id}' ORDER BY step"
+            ).splitlines()
+            if line
+        ]
+        calls = compose("logs", "--no-log-prefix", "--since", since, "mcp-server")
+    finally:
+        compose("up", "-d", "--no-deps", "--scale", "agent=1", "agent")  # back to the usual
+    counted = {
+        f"{tool} (step {step})": calls.count(f"tool call {tool} args={args_hash} ")
+        for step, tool, args_hash, _ in steps
+    }
+    resumed = f"run {run_id} started, try 2" in other_log
+    return [
+        Result(
+            "Phase 3 gate: a killed worker's run is resumed by the other worker",
+            f"run {run_id} started, try 1" in killed_log
+            and resumed
+            and "polling its earlier tool job" in other_log
+            and detail.get("state") in ("succeeded", "needs_review")
+            and report.get("outcome") is not None,
+            f"worker {killed[:12]} killed during the assessment job; worker {other[:12]} "
+            f"{'resumed it (try 2), polling the same job' if resumed else 'DID NOT resume it'}; "
+            f"{detail.get('state')} {took:.0f} s after the kill, outcome {report.get('outcome')}",
+        ),
+        Result(
+            "Phase 3 gate: no tool call was repeated (counted at the MCP servers)",
+            bool(counted)
+            and all(n == 1 for n in counted.values())
+            and all(status == "completed" for *_, status in steps),
+            ", ".join(f"{name}: {n} call{'s' if n != 1 else ''}" for name, n in counted.items())
+            or "no steps",
+        ),
+    ]
+
+
 def sql(query: str) -> str:
     """One query on the stack's Postgres, as the database's owner, from inside its container."""
     out = compose("exec", "-T", "postgres", "psql", "-U", "depscout", "-d", "depscout",
@@ -650,7 +755,7 @@ def check_phase3_services() -> list[Result]:
 # --- Running --------------------------------------------------------------------------------
 
 
-async def run(ca: Path) -> list[Result]:
+async def run(ca: Path, gate: bool = False) -> list[Result]:
     os.environ["SSL_CERT_FILE"] = str(ca)  # the stack's own certificate authority
     env = read_env()
     since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -669,6 +774,8 @@ async def run(ca: Path) -> list[Result]:
         steps.append(check_web_pages)
         steps.append(lambda: check_web_app(env))
         steps.append(lambda: check_agent_run(env))
+        if gate:
+            steps.append(lambda: check_phase3_gate(env))
     for step in steps:
         try:
             outcome = await step()
@@ -696,10 +803,15 @@ def main() -> None:
     parser.add_argument("--ca", type=Path, default=ROOT / "caddy-root.crt",
                         help="Caddy's root certificate (default: ./caddy-root.crt)")  # fmt: skip
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
+    parser.add_argument(
+        "--gate",
+        action="store_true",
+        help="also run the Phase 3 gate (DS-65): kills an agent worker mid-run; takes minutes",
+    )
     args = parser.parse_args()
     if not args.ca.is_file():
         raise SystemExit(f"{args.ca} not found: copy Caddy's root certificate out (see --help)")
-    results = asyncio.run(run(args.ca))
+    results = asyncio.run(run(args.ca, gate=args.gate))
     if args.json:
         print(json.dumps([r.__dict__ for r in results], indent=1))
     else:

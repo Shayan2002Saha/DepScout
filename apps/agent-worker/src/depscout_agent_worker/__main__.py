@@ -35,7 +35,6 @@ from depscout_store.tables import SCHEMA_LANGGRAPH
 
 logger = logging.getLogger("depscout_agent_worker")
 
-ARQ_GRACE = 120  # seconds past the time budget before arq itself ends a run
 KEEP_RESULT = 3600  # arq's own record of how a run ended; the report is in Postgres
 
 ContextFactory = Callable[[WorkerSettings], AbstractAsyncContextManager[WorkerContext]]
@@ -118,7 +117,9 @@ def build_worker(
     async def shutdown(ctx: dict[str, Any]) -> None:
         await stack.aclose()
 
-    timeout = settings.run_seconds + ARQ_GRACE
+    # arq's own limit on a try, and its claim on the run (that plus 10 s, which is how long a
+    # killed worker's run waits before another worker takes it).
+    timeout = settings.run_seconds + settings.arq_grace
     return Worker(
         functions=[
             func(assessment_run, name=PIPELINE_TASK, timeout=timeout, max_tries=RUN_TRIES + 1)

@@ -4,10 +4,13 @@ These models decide how evidence, uncertainty and untrusted text are represented
 tool is written. The central rule: missing or failed data must never look like a clean result.
 """
 
+import hashlib
+import json
 import re
 import unicodedata
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from packaging.utils import canonicalize_version
 from packaging.version import InvalidVersion, Version
@@ -66,6 +69,13 @@ def normalize_version(version: str) -> str:
         return str(Version(version))
     except InvalidVersion as exc:
         raise ValueError(f"not a valid PEP 440 version: {version!r}") from exc
+
+
+def arguments_hash(arguments: Mapping[str, Any]) -> str:
+    """SHA-256 of a tool call's arguments as canonical JSON: part of a run step's idempotency key
+    (DS-63), and what the MCP server logs for each call (DS-65), so the two can be matched."""
+    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def version_key(version: str) -> str | None:
