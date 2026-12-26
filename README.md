@@ -16,8 +16,10 @@ one outcome, with every finding linked to the tool result behind it:
 Everything is exposed over [MCP](https://modelcontextprotocol.io), so Claude Desktop, Cursor,
 Claude Code or any MCP client can check a package before installing it.
 
-> **Status:** Phase 1 (a short feasibility check) is complete; see the [Phase 1 feasibility
-> report](docs/phase1-feasibility.md). Nothing is released yet, and interfaces may change.
+> **Status:** Phases 1 to 3 are complete: the tools ([Phase 1
+> report](docs/phase1-feasibility.md)), the remote MCP server ([Phase 2 report](docs/phase2-report.md))
+> and the agent and web app ([Phase 3 report](docs/phase3-report.md)). Nothing is released yet, and
+> interfaces may change.
 
 ## Why
 
@@ -84,12 +86,20 @@ JSON (settings `DEPSCOUT_LLM_*`; EXPLANATION §6.8).
 
 **Trying the agent by hand:** `depscout-agent` runs one assessment against a running stack and
 prints the report as JSON. It needs a token for a user with DepScout's scopes, in the environment
-(never on the command line), and a model it can reach:
+(never on the command line), and a model it can reach. The stack's Ollama has no published port, so
+run it in the agent container, which reaches both the model and the MCP server. From the repository
+root, with the app stack running:
 
 ```bash
-DEPSCOUT_MCP_TOKEN=... DEPSCOUT_LLM_BASE_URL=http://127.0.0.1:11434 \
-  uv run depscout-agent urllib3 --version 1.26.5 --question "Which version should I use?"
+# A 5-minute token for the test account dev-user (passwords are read from deploy/compose/.env).
+export DEPSCOUT_MCP_TOKEN=$(SSL_CERT_FILE=caddy-root.crt uv run python -c "import asyncio, sys; sys.path.insert(0, 'scripts'); import check_remote_stack as c; print(asyncio.run(c.token(c.read_env(), 'dev-user')))")
+docker compose -f deploy/compose/docker-compose.app.yml exec -T \
+  -e DEPSCOUT_MCP_TOKEN -e DEPSCOUT_MCP_URL=http://mcp-server:8000/mcp \
+  agent depscout-agent urllib3 --version 1.26.5 --question "Which version should I use?"
 ```
+
+`caddy-root.crt` is the stack's own certificate authority (see "Checking a stack" below). Use
+`'dev-admin'` for a user who may also call `static_scan` and `diff_versions`.
 
 In the stack, the agent workers run assessments for the web app instead (EXPLANATION §6.10).
 
@@ -273,6 +283,20 @@ volume is removed.
 The worker also keeps downloaded release files on disk for reuse (`DEPSCOUT_RELEASE_CACHE_SIZE`,
 default 2 GB; see [EXPLANATION §5.15](docs/EXPLANATION.md#515-caching-release-files-ds-44)).
 
+**The model and the agent** (the model's and Ollama's settings are explained in
+`deploy/compose/.env.example`; the agent's take their defaults from `docker-compose.app.yml` and can
+be set in `.env` too):
+`DEPSCOUT_LLM_MODEL` (default `qwen3.5:4b`) and `DEPSCOUT_LLM_CONTEXT` (16384 tokens);
+`DEPSCOUT_OLLAMA_PARALLEL`, how many requests Ollama answers at once (default 1);
+`DEPSCOUT_OLLAMA_KEEP_ALIVE`, how long the model stays loaded after the last run (default 30
+minutes; reloading takes a minute or two); `DEPSCOUT_AGENT_CONCURRENCY`, runs at once per agent
+worker (default: the same as `DEPSCOUT_OLLAMA_PARALLEL`); and each run's budgets,
+`DEPSCOUT_AGENT_RUN_SECONDS` (900, per try; a run has at most 3 tries) and
+`DEPSCOUT_AGENT_TOKEN_BUDGET` (200,000 model tokens). A killed worker's run is taken over when
+arq's claim on it lapses: after the time budget plus `DEPSCOUT_AGENT_ARQ_GRACE` (120 s) plus
+10 s, about 17 minutes by default
+([EXPLANATION §6.14](docs/EXPLANATION.md#614-the-phase-3-gate-ds-65)).
+
 | Address | What |
 | --- | --- |
 | `https://localhost/mcp` | The MCP server |
@@ -406,6 +430,8 @@ again with the file (or files) you use, and restart:
 - [How it works](docs/EXPLANATION.md): explanation of the code as it is built
 - [Phase 1 feasibility report](docs/phase1-feasibility.md): what was measured, and the decision
 - [Phase 2 report](docs/phase2-report.md): remote MCP, the gate, and what Phase 3 carries forward
+- [Phase 3 report](docs/phase3-report.md): the agent and the web app, the gate, the local model's
+  results, and what Phase 4 carries forward
 - [Architecture decisions](docs/adr/): one short record per decision
 
 ## Data sources
