@@ -640,10 +640,11 @@ CASES = [
     Case(
         name="release doesn't exist",
         group="failure",
-        about="requests 2.99.0, a version it never released (DS-71): no advisories looked up",
+        about="requests 2.99.0, a version it never released (DS-71, DS-66)",
         request=AssessRequest(name="requests", version="2.99.0"),
-        # OSV must not even be asked: a release that isn't there has no advisories.
-        routes=recorded("requests-2.34.2", **{QUERY_URL: raises(httpx.ReadTimeout)}),
+        # OSV is still asked (a removed release can have a malware report), but its answer is
+        # inconclusive: advisories matched by version range alone don't apply.
+        routes=recorded("requests-2.34.2"),
         expected=Expected(
             Outcome.NEEDS_REVIEW,
             findings=frozenset({"get_package_metadata: registry.version_not_found"}),

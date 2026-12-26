@@ -46,7 +46,14 @@ from pydantic import BaseModel, Field, ValidationError
 
 from depscout_agent.control import FreeRun, RunControl, RunStopped
 from depscout_agent.digest import tool_digest
-from depscout_agent.prompts import SYSTEM, rejection_text, report_prompt, request_text
+from depscout_agent.prompts import (
+    SYSTEM,
+    recheck_text,
+    rejection_text,
+    report_prompt,
+    request_text,
+)
+from depscout_agent.recommend import unchecked
 from depscout_agent.report import (
     Claim,
     DraftReport,
@@ -91,6 +98,11 @@ class AgentState(TypedDict, total=False):
     report_rounds: int
     tokens_in: int  # the model's input tokens so far, from its usage figures (or estimated)
     tokens_out: int
+    repairs: int  # tool calls the model got wrong and was asked to fix (DS-66)
+    refused: int  # ... and still got wrong after the one repair
+    assessed_version: str  # the release step 1 assessed (the latest, if none was asked for)
+    recheck: bool  # the guard sent the run back to planning, to check what it recommends
+    rechecked: bool  # ... which happens at most once (DS-66)
     final: dict[str, Any] | None
 
 
@@ -220,6 +232,8 @@ def build_graph(
             model=f"{provider.name}:{provider.model}",
             tokens_in=state.get("tokens_in", 0),
             tokens_out=state.get("tokens_out", 0),
+            tool_call_repairs=state.get("repairs", 0),
+            tool_calls_refused=state.get("refused", 0),
         )
         return {"final": report.model_dump(mode="json")}
 
@@ -324,6 +338,7 @@ def build_graph(
             "floor": str(outcome.get("outcome", Outcome.NEEDS_REVIEW)),
             "rules_version": str(result.data.get("rules_version", "")),
             "rules_reason": str(outcome.get("rationale", "")),
+            "assessed_version": str(result.data.get("version") or arguments.get("version") or ""),
             "plan_turns": 0,
             "rejections": [],
             "report_rounds": 0,
@@ -365,11 +380,18 @@ def build_graph(
         except InvalidToolCalls as error:
             # Still invalid after one repair: stop planning; the report uses what's known.
             note = f"Tool calls refused after one repair: {error}"
-            return {"messages": [*messages, HumanMessage(note)], "plan_turns": profile.max_steps}
+            return {
+                "messages": [*messages, HumanMessage(note)],
+                "plan_turns": profile.max_steps,
+                "repairs": state.get("repairs", 0) + 1,
+                "refused": state.get("refused", 0) + 1,
+            }
         except Exception as error:  # unreachable, timed out, broken: never a crashed run
             return model_unavailable(state, error)
-        return {"messages": [*messages, *repair, answer]} | counted(
-            state, messages, [*repair, answer]
+        return (
+            {"messages": [*messages, *repair, answer]}
+            | counted(state, messages, [*repair, answer])
+            | {"repairs": state.get("repairs", 0) + (1 if repair else 0)}
         )
 
     def after_plan(state: AgentState) -> str:
@@ -438,6 +460,7 @@ def build_graph(
             attempt = [HumanMessage(report_prompt(state["floor"], numbers))]
         conversation = [*state["messages"], *attempt]
         tokens = {"tokens_in": state.get("tokens_in", 0), "tokens_out": state.get("tokens_out", 0)}
+        fixes = {"repairs": state.get("repairs", 0), "refused": state.get("refused", 0)}
         draft: dict[str, Any] | None = None
         for _ in range(2):  # an answer without submit_report gets one reminder
             try:
@@ -446,10 +469,16 @@ def build_graph(
                 )
             except InvalidToolCalls as error:
                 rejected = [*state.get("rejections", []), f"invalid report: {error}"]
-                return {"draft": None, "report_messages": attempt, "rejections": rejected} | tokens
+                fixes = {"repairs": fixes["repairs"] + 1, "refused": fixes["refused"] + 1}
+                return (
+                    {"draft": None, "report_messages": attempt, "rejections": rejected}
+                    | tokens
+                    | fixes
+                )
             except Exception as error:  # unreachable, timed out, broken: never a crashed run
                 return model_unavailable({**state, **tokens}, error)  # type: ignore[typeddict-item]
             tokens = counted({**state, **tokens}, conversation, [*repair, answer])  # type: ignore[typeddict-item]
+            fixes["repairs"] += 1 if repair else 0
             conversation += [*repair, answer]
             calls = [c for c in answer.tool_calls if c["name"] == "submit_report"]
             if calls:
@@ -461,8 +490,10 @@ def build_graph(
             attempt += [*repair, answer, reminder]
         if draft is None:
             rejected = [*state.get("rejections", []), "no report was submitted"]
-            return {"draft": None, "report_messages": attempt, "rejections": rejected} | tokens
-        return {"draft": draft, "report_messages": attempt} | tokens
+            return (
+                {"draft": None, "report_messages": attempt, "rejections": rejected} | tokens | fixes
+            )
+        return {"draft": draft, "report_messages": attempt} | tokens | fixes
 
     async def output_guard(state: AgentState) -> dict[str, Any]:
         if why := await ctl.before("output_guard", state):
@@ -499,6 +530,26 @@ def build_graph(
                         f"the link {claim.source_url[:200]} isn't in step {claim.step}'s result"
                     )
         if report is not None and not problems:
+            texts = [report.summary, *(c.statement for c in report.claims)]
+            missing = unchecked(texts, state["steps"], state.get("assessed_version"))
+            if missing and not state.get("rechecked"):
+                # Back to planning once, to check what it recommends (DS-66). The draft is set
+                # aside and the detour doesn't use up one of the report's two attempts.
+                note = recheck_text(missing)
+                return {
+                    "recheck": True,
+                    "rechecked": True,
+                    "rejections": [*state.get("rejections", []), note],
+                    "report_messages": [],
+                    "messages": [*state["messages"], HumanMessage(note)],
+                    "plan_turns": min(state.get("plan_turns", 0), max(0, profile.max_steps - 2)),
+                }
+            if missing:
+                problems.append(
+                    f"the report recommends {', '.join(missing)}, which no step of this run "
+                    "checked with osv_lookup: recommend only a release you checked, or none"
+                )
+        if report is not None and not problems:
             claims = attach_links(report.claims, steps)
             return {"report_rounds": rounds} | finish(
                 state, report.outcome, report.summary, claims=claims
@@ -522,7 +573,12 @@ def build_graph(
             attempt.append(ToolMessage(rejection_text(problems), tool_call_id=draft["call_id"]))
         else:
             attempt.append(HumanMessage(rejection_text(rejections[-1:])))
-        return {"rejections": rejections, "report_rounds": rounds, "report_messages": attempt}
+        return {
+            "rejections": rejections,
+            "report_rounds": rounds,
+            "report_messages": attempt,
+            "recheck": False,
+        }
 
     graph = StateGraph(AgentState)
     graph.add_node("input_guard", input_guard)
@@ -537,7 +593,10 @@ def build_graph(
     graph.add_conditional_edges("plan", after_plan, ["execute", "synthesize", END])
     graph.add_conditional_edges("execute", lambda s: END if s.get("final") else "plan")
     graph.add_conditional_edges("synthesize", lambda s: END if s.get("final") else "output_guard")
-    graph.add_conditional_edges("output_guard", lambda s: END if s.get("final") else "synthesize")
+    graph.add_conditional_edges(
+        "output_guard",
+        lambda s: END if s.get("final") else "plan" if s.get("recheck") else "synthesize",
+    )
     return graph.compile(checkpointer=checkpointer)
 
 

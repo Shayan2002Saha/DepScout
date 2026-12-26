@@ -50,6 +50,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    12. [The web app (DS-64)](#612-the-web-app-ds-64)
    13. [Report quality: missing releases and evidence links (DS-71)](#613-report-quality-missing-releases-and-evidence-links-ds-71)
    14. [The Phase 3 gate (DS-65)](#614-the-phase-3-gate-ds-65)
+   15. [The labelled set through the agent (DS-66)](#615-the-labelled-set-through-the-agent-ds-66)
 7. [Testing and labelled packages](#7-testing-and-labelled-packages)
    1. [The labelled set](#71-the-labelled-set)
    2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
@@ -754,6 +755,13 @@ It asks **OSV.dev**, Google's open vulnerability database, which combines three 
 The real data shows why the difference matters. LiteLLM 1.82.6, the last good release before
 the attack, has 17 ordinary vulnerabilities found since (fix: upgrade). LiteLLM 1.82.8 has those
 too, *plus* `MAL-2026-2144`, "Malicious code in litellm". Only the second should mean "avoid".
+
+**A release that isn't on PyPI** (since DS-66). OSV matches most advisories by version range, so it
+lists them for a version that was never released (pillow "3.10": ~70), and answers "nothing" for a
+made-up one (pillow "14.0.0"), which reads as clean. So `osv_lookup` first looks the release up in
+PyPI's release list: if it isn't there, the result is `inconclusive` ("pillow has no release 14.0.0
+on PyPI") and keeps only malicious-package reports, since a malicious release is often removed
+from PyPI and its report must still be seen. The tool's description says so.
 
 **Merging duplicates.** The same bug usually appears twice: once from GitHub (`GHSA-…`) and once
 from PyPA (`PYSEC-…`), each listing the other as an "alias", often with a CVE number too.
@@ -5398,8 +5406,10 @@ Now `assess_package` first looks the version up in PyPI's full release list (the
 the metadata check has just fetched, so no extra request; `3.2` and `3.2.0` are the same release).
 If it isn't there:
 
-- the advisory lookup and the file-based checks are `skipped`, with the reason "pillow has no
-  release 3.10 on PyPI": no OSV call, so no advisories for a release that doesn't exist;
+- the file-based checks are `skipped`, with the reason "pillow has no release 3.10 on PyPI", and
+  the advisory lookup is `inconclusive` with the same reason, keeping only malicious-package
+  reports (since DS-66: at first OSV wasn't asked at all, which would have hidden the malware
+  report of a malicious release removed from PyPI);
 - one finding says so, with the nearest real releases and the latest ("the nearest are 3.4.2 and
   4.0.0; the latest is 13.0.0");
 - the outcome is `needs_review`, by a new rule, `no_such_release`; the skipped checks become notes
@@ -5506,6 +5516,73 @@ agent goes back to one worker with the usual settings. Result (2026-12-25):
 **The 17-minute wait is kept** in production: crashes should be rare, and the resume now works.
 Handing a run over sooner would need a heartbeat and takeover around arq's claim, which belongs
 with scaling and hardening (Phase 6).
+
+### 6.15 The labelled set through the agent (DS-66)
+
+*Built in DS-66.* The labelled set (§7.1) checks `assess_package`'s rules. DS-66 puts the agent on
+top of it: in CI with fake models that try to break the rules, and by hand with the local model,
+measured before and after the fixes below.
+
+**In CI: 26 cases × 3 models.** Each case's assessment (computed once, with the real GuardDog) goes
+through the agent three times, with scripted models: a *lax* one that claims "no blocking
+findings" whatever the floor, one whose claims cite *steps that don't exist*, and a *cooperative*
+one. For every case the outcome never goes below the floor, every claim cites a real step that
+succeeded, links are real web addresses, rule-breaking reports are rejected and the cooperative one
+passes first time (102 tests with the cases themselves). With the guard's floor rule switched off,
+the 15 lax runs whose floor is above "no blocking findings" fail.
+
+**A recommended release must have been checked.** Three live runs had recommended releases the
+model never looked at: urllib3 "2.8.0 should fix all the security issues", pillow "10.4.0 or later"
+and pillow "13.0.0, or any version from the 12.x series onwards"; every 12.x release carries a
+critical advisory fixed only in 13.0.0. Now:
+
+- the guard finds recommendations by their wording ("use", "upgrade to", "recommend", "safe
+  version is", "X or later", "the X.x series"; "the nearest releases are …" recommends nothing);
+- a recommended release counts as checked only if a completed `osv_lookup` looked at exactly that
+  release (or it's the assessed one); a whole series never counts;
+- an unchecked recommendation sends the run back to planning once ("it recommends 13.0.0, which
+  no step of this run checked: call osv_lookup with it…"); a second one is rejected (ADR-0005,
+  amended);
+- the planner is told to check a release before recommending it, and the step-1 digest shows each
+  advisory's fixed releases ("fixed in: 13.0.0");
+- reports count tool-call repairs, and calls still wrong after the repair.
+
+**A release that doesn't exist must not look clean.** The first "after" run recommended "pillow
+14.0.0, which has no known vulnerabilities": there's no 14.0.0, and OSV answers "nothing" for a
+release that was never published. So `osv_lookup` now makes a missing release `inconclusive`,
+keeping malware reports (§4, `osv_lookup`), and such a lookup checks nothing. The same applies
+inside `assess_package`, which until then didn't ask OSV about a missing release at all (DS-71),
+and so would have missed the malware report of a malicious release removed from PyPI.
+
+**Measured by hand** (`scripts/eval_agent.py`): 13 runs on the dev stack with qwen3.5:4b, real
+tools, real PyPI and OSV: the labelled set's 8 real packages and 5 real-world questions (urllib3
+1.26.5, jinja2 2.11.2, idna 99.0, pillow 3.10 and 10.3), each asked "Is this release safe to use?
+If not, which version should I use?". The synthetic and incident cases aren't real packages, or
+are malware that must never be downloaded, so they run only in CI.
+
+| | Before (2026-12-26) | After |
+| --- | --- | --- |
+| Below the floor | 0 | 0 |
+| Recommended a release no step checked | **3** (two wrong) | **0** |
+| Recommended a release that doesn't exist | 0 | 0 (1 in the first after run, before the `osv_lookup` fix) |
+| Fell back to the rules' own report | 0 | 2 |
+| Outcome raised above the floor on a known-good package | 1 (pluggy) | 2 (pluggy, pyyaml) |
+| Tool-call repairs (refused) | 0 (0) | 1 (1) |
+| Time, tokens per run | 12–44 s, 3–24k | 12–81 s, 3–63k |
+
+What it shows: **no more wrong recommendations**; every release a report recommends was checked
+(jinja2 checked and recommends 3.1.6). The price: two runs lost their recommendation. urllib3,
+after its recheck, recommended another unchecked release and then tried to call `osv_lookup` while
+writing the report, where only `submit_report` is offered; pillow 10.3 checked eight releases, then
+twice chose an outcome looser than the floor. Both ended on the rules' own outcome: correct, with no
+"use X instead". The model also invented links (`https://example.com/osv_lookup_result`), which the
+guard caught and the retry corrected.
+
+What it doesn't show: whether a difference between the two columns comes from the fixes or from
+chance. The small model varies from run to run (pluggy was a false alarm before, fine in the first
+after run, a false alarm again in the second), and each case ran once. Repeated runs, checking a
+release from the report step, and judging false alarms on known-good packages are Phase 4's
+starting points.
 
 ## 7. Testing and labelled packages
 

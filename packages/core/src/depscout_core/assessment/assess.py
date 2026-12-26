@@ -56,6 +56,7 @@ from depscout_core.registry.metadata import (
     VersionsRequest,
     get_package_metadata,
     list_versions,
+    missing_release_reason,
 )
 from depscout_core.registry.provenance import ProvenanceRequest, check_provenance
 from depscout_core.registry.pypi import PyPIClient
@@ -183,15 +184,24 @@ async def assess_package(checkers: Checkers, request: AssessRequest) -> Assessme
         else None
     )
 
-    if missing is not None:
-        # No such release (DS-71): nothing to look up advisories for and no files to read, so
-        # those checks are skipped with the reason, and one finding says so.
-        typosquat_result, versions_result = await asyncio.gather(typosquat, versions)
+    if missing is not None and version is not None:
+        # No such release (DS-71): no files to read, so the file checks are skipped with the
+        # reason, and one finding says so. OSV is still asked, for a malicious-package report
+        # only (a malicious release is often removed from PyPI); its range-matched advisories are
+        # left out, and the check is inconclusive with the same reason (DS-66).
+        typosquat_result, versions_result, osv_result = await asyncio.gather(
+            typosquat,
+            versions,
+            _guarded(
+                "osv_lookup",
+                osv_lookup(checkers.osv, OsvRequest(name=name, version=version), checkers.pypi),
+            ),
+        )
         checks = AssessmentChecks(
             metadata=metadata.model_copy(update={"findings": (*metadata.findings, missing)}),
             versions=compact_versions(versions_result),
             typosquat=typosquat_result,
-            osv=_skipped("osv_lookup", missing.title),
+            osv=compact_advisories(osv_result),
             provenance=_skipped("check_provenance", missing.title),
             diff=_skipped("diff_versions", missing.title),
             static_scan=_skipped("static_scan", missing.title),
@@ -333,7 +343,7 @@ async def _missing_release(
         observation += f"; the latest is {latest}"
     return Finding(
         code="registry.version_not_found",
-        title=f"{name} has no release {version} on PyPI"[:200],
+        title=missing_release_reason(name, version),
         severity=Severity.HIGH,
         confidence=Confidence.HIGH,
         evidence=(

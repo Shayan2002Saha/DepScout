@@ -23,6 +23,7 @@ from depscout_core.models import (
     Severity,
     StrictModel,
     UntrustedContent,
+    version_key,
 )
 from depscout_core.registry.pypi import PyPIClient, PyPIDocument
 
@@ -238,6 +239,26 @@ def not_found_result[T: BaseModel](check: str, name: str, error: NotFoundError) 
         ),
     )
     return CheckResult(check=check, status=CheckStatus.COMPLETED, findings=(finding,))
+
+
+def missing_release_reason(name: str, version: str) -> str:
+    return f"{name} has no release {version} on PyPI"[:200]
+
+
+async def release_missing(pypi: PyPIClient, name: str, version: str) -> str | None:
+    """Why ``name`` has no release ``version`` with files on PyPI, or None if it has one, or if
+    the project itself is missing or couldn't be read (the checks then say so themselves).
+
+    From the full project document (cached by the client), not the version list, which keeps only
+    recent releases. ``3.2`` and ``3.2.0`` are the same release (DS-71, DS-66).
+    """
+    try:
+        document = await pypi.get_project(name)
+        project = RawProject.model_validate(document.data)
+    except (FetchError, ValidationError):
+        return None
+    released = {version_key(v) for v, files in project.releases.items() if files}
+    return None if version_key(version) in released else missing_release_reason(name, version)
 
 
 def version_not_found_result[T: BaseModel](

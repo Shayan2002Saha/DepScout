@@ -37,6 +37,8 @@ from depscout_core.models import (
     UntrustedContent,
     normalize_name,
 )
+from depscout_core.registry.metadata import release_missing
+from depscout_core.registry.pypi import PyPIClient
 
 CHECK = "osv_lookup"
 OSV_HOST = "api.osv.dev"
@@ -214,17 +216,29 @@ def _parse(content: bytes) -> _RawQueryResponse:
 # --- The check ------------------------------------------------------------------------------
 
 
-async def osv_lookup(client: OsvClient, request: OsvRequest) -> CheckResult[OsvReport]:
-    """Known vulnerabilities and malicious-package reports for one PyPI version."""
+async def osv_lookup(
+    client: OsvClient, request: OsvRequest, pypi: PyPIClient | None = None
+) -> CheckResult[OsvReport]:
+    """Known vulnerabilities and malicious-package reports for one PyPI version.
+
+    With ``pypi``, a release that isn't on PyPI (DS-66) makes the check inconclusive, with that
+    reason, and keeps only malicious-package reports: OSV matches other advisories by version range
+    alone, so it would list them for a release that doesn't exist, and "no advisories" for a made-up
+    one would read as clean. A malicious release is often removed from PyPI, and its report must
+    still be seen.
+    """
     name, version = request.name, request.version
     try:
         result = await client.query(name, version)
     except FetchError as error:
         return failed_check(CHECK, error)
+    missing = await release_missing(pypi, name, version) if pypi is not None else None
 
     now = datetime.now(UTC)
     live = [v for v in result.vulns if _valid_id(v.id) and not (v.withdrawn and v.withdrawn <= now)]
     advisories = tuple(_merge(group, name) for group in _alias_groups(live))
+    if missing is not None:
+        advisories = tuple(a for a in advisories if a.kind == "malicious_package")
     report = OsvReport(
         name=name,
         version=version,
@@ -242,11 +256,23 @@ async def osv_lookup(client: OsvClient, request: OsvRequest) -> CheckResult[OsvR
     query_evidence = Evidence(
         source=search_url(name), retrieved_at=result.retrieved_at, observation=observation
     )
+    if missing is not None:
+        observation += (
+            f"; {missing}, so only malicious-package reports are kept (other advisories would "
+            "match it by version range alone)"
+        )
+        query_evidence = query_evidence.model_copy(update={"observation": observation[:1000]})
     findings = tuple(_finding(a, name, version, result.retrieved_at) for a in advisories)
+    if missing is not None:
+        status, reason = CheckStatus.INCONCLUSIVE, missing
+    elif result.complete:
+        status, reason = CheckStatus.COMPLETED, None
+    else:
+        status, reason = CheckStatus.INCONCLUSIVE, f"OSV had more than {MAX_PAGES} pages of results"
     return CheckResult(
         check=CHECK,
-        status=CheckStatus.COMPLETED if result.complete else CheckStatus.INCONCLUSIVE,
-        reason=None if result.complete else f"OSV had more than {MAX_PAGES} pages of results",
+        status=status,
+        reason=reason,
         data=report,
         findings=findings,
         evidence=(query_evidence,),
