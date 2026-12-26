@@ -280,3 +280,17 @@ async def test_the_report_prompt_asks_to_say_what_couldnt_be_answered() -> None:
     report_request = str(model.received[-1][-1].content)
     assert "can't be answered from this run's steps" in report_request
     assert "say so plainly in the summary" in report_request
+
+
+async def test_tool_call_repairs_are_counted_in_the_report() -> None:
+    # DS-66 measures how often the small model gets a tool call wrong.
+    model = ScriptedChatModel(answers=[
+        calls(("osv_lookup", {"version": "1.0"})),  # missing the required name: repaired
+        calls(("osv_lookup", {"name": "urllib3"})),
+        say("."),
+        submit("adopt_with_caution", ("Known CVEs.", 1)),
+    ])  # fmt: skip
+    final = await run_agent(
+        ScriptedProvider(model), FakeRunner(results={"assess_package": assessment()}), URLLIB3
+    )
+    assert (final.tool_call_repairs, final.tool_calls_refused) == (1, 0)

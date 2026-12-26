@@ -150,13 +150,29 @@ async def test_chosen_versions_are_used(tmp_path: Path) -> None:
 # --- A release that doesn't exist (DS-71) --------------------------------------------------
 
 
-def no_osv_call(request: httpx.Request) -> httpx.Response:
-    raise AssertionError("OSV was asked about a release that doesn't exist")
+def osv_with(*vulns: dict[str, Any]) -> Any:
+    """OSV answering for any version, as it does by version range."""
+    return lambda request: httpx.Response(200, json={"vulns": list(vulns)})
+
+
+CRITICAL = {
+    "id": "GHSA-2c3q-4hgg-mrw3",
+    "summary": "Heap overflow",
+    "database_specific": {"severity": "CRITICAL"},
+    "affected": [{"package": {"name": "demo", "ecosystem": "PyPI"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"},
+                                                               {"fixed": "9.0"}]}]}],
+}  # fmt: skip
+MALWARE = {
+    "id": "MAL-2026-7",
+    "summary": "Malicious code in demo",
+    "affected": [{"package": {"name": "demo", "ecosystem": "PyPI"}}],
+}
 
 
 async def test_a_release_that_does_not_exist_needs_review_with_one_finding(tmp_path: Path) -> None:
     case = scenario(release("1.0", CODE), release("2.0", CODE))
-    case.overrides[QUERY_URL] = no_osv_call  # no advisories for a release that isn't there
+    case.overrides[QUERY_URL] = osv_with(CRITICAL)  # matches 1.5 by range only
     report = await assess(
         case,
         fake_guarddog(tmp_path, guarddog_report([])),
@@ -165,15 +181,33 @@ async def test_a_release_that_does_not_exist_needs_review_with_one_finding(tmp_p
     assert report.outcome.outcome is Outcome.NEEDS_REVIEW
     assert [r.rule for r in report.reasons] == ["no_such_release"]
     assert "register" not in report.outcome.rationale
+    assert not any(f.code.startswith("vuln.") for f in report.findings)  # none by range
     missing = [f for f in report.findings if f.code == "registry.version_not_found"]
     assert len(missing) == 1 and missing[0].title == "demo has no release 1.5 on PyPI"
     observation = report.checks.metadata.findings[-1].evidence[0].observation
     assert "the nearest are 1.0 and 2.0" in observation and "the latest is 2.0" in observation
-    for check in ("osv_lookup", "check_provenance", "diff_versions", "static_scan"):
+    assert statuses(report)["osv_lookup"] is CheckStatus.INCONCLUSIVE  # never "nothing found"
+    for check in ("check_provenance", "diff_versions", "static_scan"):
         assert statuses(report)[check] is CheckStatus.SKIPPED
     assert report.checks.osv.reason == "demo has no release 1.5 on PyPI"
-    # One cause, one reason: the skipped checks are notes, not four more reasons.
+    # One cause, one reason: the incomplete checks are notes, not four more reasons.
     assert len(report.notes) == 4
+
+
+async def test_a_removed_malicious_release_is_still_avoid(tmp_path: Path) -> None:
+    # A malicious release is often taken off PyPI; its malware report must still be seen (DS-66).
+    case = scenario(release("1.0", CODE), release("2.0", CODE))
+    case.overrides[QUERY_URL] = osv_with(MALWARE, CRITICAL)
+    report = await assess(
+        case,
+        fake_guarddog(tmp_path, guarddog_report([])),
+        AssessRequest(name="demo", version="1.5"),
+    )
+    assert report.outcome.outcome is Outcome.AVOID
+    assert report.reasons[0].rule == "malicious_advisory"
+    assert [f.code for f in report.findings if f.code.startswith("vuln.")] == [
+        "vuln.malicious_package"
+    ]
 
 
 async def test_a_release_spelled_differently_still_exists(tmp_path: Path) -> None:

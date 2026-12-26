@@ -37,6 +37,15 @@ explained what each outcome means.
 5. **The same floor for everyone.** External MCP clients calling `assess_package` get the rules'
    outcome directly, so the guarantee holds whichever client or model is used.
 
+*Amended 2026-12-26 (DS-71, DS-66):* the guard also rejects a claim whose link isn't an absolute
+`http(s)` address found in the cited step's result (DS-71), and a report that **recommends a
+release no step of the run checked** with a completed `osv_lookup` (DS-66; the assessed release
+counts as checked, a whole series like "12.x" never does). An unchecked recommendation first
+sends the run back to planning once, so the model can check it; that detour doesn't use up one of
+the report's two attempts. A second unchecked recommendation is rejected like any other problem.
+Three live runs had recommended releases the model never looked at, one of them wrong (pillow
+"12.x onwards", where every 12.x release carries a critical advisory fixed only in 13.0.0).
+
 ## Consequences
 
 - No prompt, package text or model mistake can make DepScout report a package as safer than its

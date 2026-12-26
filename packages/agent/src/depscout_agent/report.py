@@ -109,3 +109,5 @@ class FinalReport(BaseModel):
     model: str  # which model wrote it (provider and name)
     tokens_in: int = 0  # the model's input tokens over the run (reported, or estimated)
     tokens_out: int = 0
+    tool_call_repairs: int = 0  # tool calls the model got wrong and was asked to fix (DS-66)
+    tool_calls_refused: int = 0  # ... and still got wrong after the one repair

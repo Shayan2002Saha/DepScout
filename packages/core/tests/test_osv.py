@@ -251,3 +251,48 @@ async def test_repeat_lookups_are_cached() -> None:
         again = await osv_lookup(client, OsvRequest(name="DEMO", version="1.0"))
     assert again.status is CheckStatus.COMPLETED
     assert len(server.requests) == 1
+
+
+# --- A release that isn't on PyPI (DS-66) ---------------------------------------------------
+
+
+def pypi_project(*versions: str) -> httpx.Response:
+    file = {"filename": "demo.whl", "packagetype": "bdist_wheel", "size": 1,
+            "digests": {"sha256": "a" * 64}, "upload_time_iso_8601": "2026-01-01T00:00:00Z",
+            "url": "https://files.example/demo.whl"}  # fmt: skip
+    project = {"info": {"name": "demo", "version": versions[-1]},
+               "releases": {v: [file] for v in versions}}  # fmt: skip
+    return httpx.Response(200, content=json.dumps(project).encode())
+
+
+async def lookup_with_pypi(osv_answer: httpx.Response, version: str) -> CheckResult[OsvReport]:
+    from depscout_core.registry.pypi import PyPIClient
+
+    server = ScriptedServer(osv_answer, pypi_project("13.0.0"))
+    async with server.fetcher(FakeSleep()) as fetcher:
+        return await osv_lookup(
+            OsvClient(fetcher), OsvRequest(name="demo", version=version), PyPIClient(fetcher)
+        )
+
+
+async def test_a_release_that_isnt_on_pypi_is_inconclusive_never_clean() -> None:
+    # pillow, live: the model recommended "14.0.0, which has no known vulnerabilities". There is
+    # no 14.0.0, and OSV answers "nothing" for a release that doesn't exist.
+    result = await lookup_with_pypi(osv(), "14.0.0")
+    assert result.status is CheckStatus.INCONCLUSIVE
+    assert result.reason == "demo has no release 14.0.0 on PyPI"
+    assert "only malicious-package reports are kept" in result.evidence[0].observation
+
+
+async def test_for_a_missing_release_only_malicious_reports_are_kept() -> None:
+    malware = vuln("MAL-2026-7", fixed=None, summary="Malicious code in demo")
+    result = await lookup_with_pypi(osv(vuln("GHSA-aaaa-bbbb-cccc", severity="CRITICAL"), malware),
+                                    "14.0.0")  # fmt: skip
+    assert result.data is not None and result.data.malicious
+    assert [a.id for a in result.data.advisories] == ["MAL-2026-7"]  # the range match is dropped
+
+
+async def test_a_release_that_is_on_pypi_is_looked_up_as_before() -> None:
+    result = await lookup_with_pypi(osv(vuln("GHSA-aaaa-bbbb-cccc")), "13.0")  # == 13.0.0
+    assert result.status is CheckStatus.COMPLETED and result.data is not None
+    assert len(result.data.advisories) == 1

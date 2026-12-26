@@ -347,6 +347,12 @@ scales the agent to two workers, kills the one running an assessment mid-run (`d
 checks that the other resumes it with no tool call repeated. It takes a few minutes, and puts the
 agent back to one worker afterwards.
 
+**Measuring the agent.** `uv run python scripts/eval_agent.py --label <name> --ca caddy-root.crt`
+runs the agent with the stack's local model on the labelled set's real packages and a few
+real-world questions (13 runs, about 15 minutes), as dev-user, and prints each run's outcome
+against the rules' floor, steps, time, tokens, rejected reports, tool-call repairs and any
+recommended release no step checked (EXPLANATION §6.15).
+
 **Signing out and disconnecting apps.** Signing out (on the account page, or Keycloak's logout page)
 ends your browser session only: MCP clients such as Claude Desktop and the Inspector hold their own
 *offline* logins, which keep working for up to 8 hours without use (24 hours at most). To disconnect

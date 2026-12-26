@@ -131,7 +131,9 @@ def register_tools(server: FastMCP[Any]) -> None:
         description=(
             "Known vulnerabilities and malicious-package reports for one release, from OSV.dev. "
             "malicious is true if any report says the release contains malware. An empty list "
-            "means none are known yet: new attacks often have no report for hours or days."
+            "means none are known yet: new attacks often have no report for hours or days. For a "
+            "release that isn't on PyPI, the result is inconclusive and keeps only "
+            "malicious-package reports (other advisories would match it by version range alone)."
             + STATUS_NOTE
             + UNTRUSTED_NOTE
         ),
@@ -139,7 +141,8 @@ def register_tools(server: FastMCP[Any]) -> None:
         tags=VULN,
     )
     async def osv_lookup_tool(name: Name, version: Version, ctx: Context) -> CheckResult[OsvReport]:
-        return await osv_lookup(_services(ctx).checkers.osv, OsvRequest(name=name, version=version))
+        checkers = _services(ctx).checkers
+        return await osv_lookup(checkers.osv, OsvRequest(name=name, version=version), checkers.pypi)
 
     @server.tool(
         name="typosquat_check",
