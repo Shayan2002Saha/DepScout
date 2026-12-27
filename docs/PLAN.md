@@ -10,7 +10,7 @@ Three properties shape the design:
 
 - **MCP-native and standalone.** The MCP servers are the product. Our web app is just one client; Claude Desktop, Cursor or any MCP client can plug in with the same OAuth, scopes and rate limits.
 - **Bring your own LLM.** Users pick a local model (Ollama, vLLM, LM Studio) or an API (OpenAI, Anthropic), via the UI or environment variables.
-- **Model-agnostic safety.** A Jev-style decision model runs the guardrails, so safety does not depend on which LLM the user chose.
+- **Model-agnostic safety.** A separate decision model runs the guardrails, so safety does not depend on which LLM the user chose.
 
 The primary goal is learning production system design: MCP, OAuth 2.1, RBAC, distributed rate limiting, Redis-backed queues and durable agent execution. The secondary goal is a genuinely useful open-source tool. The project is developed locally with Docker Compose and published on GitHub with Kubernetes manifests, so anyone can deploy it at scale.
 
@@ -88,7 +88,7 @@ The project succeeds when an external MCP client and our own app get the same gu
 2. OAuth 2.1 per the MCP authorization spec, per-tool scopes, role-based access and distributed rate limiting.
 3. A one-way agent pipeline: natural-language query in, evidence-backed report out; no chat.
 4. Bring-your-own LLM: local runtimes or API providers, configured via UI or environment.
-5. Model-agnostic guardrails using a Jev-style decision model.
+5. Model-agnostic guardrails using a separate decision model.
 6. Horizontally scalable design: stateless services, queue-driven workers, Kubernetes manifests.
 
 ### Non-goals
@@ -366,7 +366,7 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 
 ## Guardrails
 
-Guardrails sit in two layers because external MCP clients bypass our pipeline: server-side guards always run, pipeline guards run only inside our agent. The decision model is an open Jev-style model (SemIf, Laya or Jevlike) served behind a `DecisionModel` interface, so it can be swapped or replaced by Jev's hosted API.
+Guardrails sit in two layers because external MCP clients bypass our pipeline: server-side guards always run, pipeline guards run only inside our agent. The decision model is one or more small open models, chosen by measurement in a Phase 4 spike (DS-75) among Laya (an open decision model, about 421M parameters, CPU), a small task-specific injection classifier, and an LLM judge on Ollama, and served by its own CPU-only `guards` service behind a `DecisionModel` interface, so it can be swapped. A hosted decision model (such as Jev) stays possible with an API key. A guard that can't decide never reads as "clean", and no guard loosens an outcome below the rules' floor (ADR-0005).
 
 ### Server-side guards (every client, always on)
 
@@ -374,7 +374,7 @@ Guardrails sit in two layers because external MCP clients bypass our pipeline: s
 | --- | --- | --- |
 | Argument validation | Deterministic | Schema-valid, size-bounded inputs only |
 | Scope and quota check | Deterministic | Allowed and within budget, or rejected with a clear error |
-| Abuse check | Rules + decision model | Refuse absurd or abusive requests, such as oversized sandbox jobs |
+| Abuse check | Rules + decision model | Refuse absurd or abusive requests, such as oversized sandbox jobs (with the sandbox, Phase 6) |
 | Output sanitization | Decision model | Score untrusted text for injection; wrap, truncate and flag before returning |
 
 ### Pipeline guards (our agent only)
@@ -485,7 +485,7 @@ Six pieces are designed to be used without the rest of DepScout, each published 
 | `depscout-mcp` (the MCP server) | MCP server for Claude Desktop, Cursor or any client | `uvx depscout-mcp`, Docker image | Tool core; Redis only for remote mode |
 | `depscout-core` | Python library for package checks inside scripts or CI | `pip install depscout-core` | Nothing project-specific |
 | `depscout-sandbox` | Isolated installer that reports file, network and process behaviour | Docker image | Container runtime |
-| `depscout-guards` | Guardrail library over any Jev-style decision model | `pip install depscout-guards` | A decision-model endpoint |
+| `depscout-guards` | Guardrail library over any decision model behind `DecisionModel` | `pip install depscout-guards` | A decision-model endpoint |
 | `depscout-agent` | Headless pipeline: query in, JSON report out, against any MCP server | CLI + Docker image | MCP server URL, model config |
 | `depscout-ci` | GitHub Action that assesses new dependencies in a pull request | GitHub Action | `depscout-mcp` endpoint |
 
@@ -507,7 +507,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | The MCP SDK's own client (Streamable HTTP) | Calls DepScout's tools with the user's token; not langchain-mcp-adapters, which needs `mcp` below 2.0 while FastMCP 4 needs 2.x (DS-61) | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
-| Decision model | SemIf, Laya or Jevlike (open), Jev API optional | Typed choices and scores for the guards | `DecisionModel` |
+| Decision model | Chosen by the DS-75 spike: Laya, a small injection classifier or an LLM judge on Ollama (a hosted model such as Jev optional with a key) | Typed choices and scores for the guards | `DecisionModel` |
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
 | Identity | Keycloak | Roles, scopes, OAuth 2.1, OIDC for the UI | Config only |
 | Pipeline queue | arq on Redis, JSON only (decided 2026-11-14) | Same library as the tool queue; lightweight async workers | `JobRunner` |
@@ -638,7 +638,7 @@ flowchart LR
     p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, local LLM<br/>FastAPI backend-for-frontend<br/>Simple React app, Postgres<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
-    p4["<b>4. Guardrails</b><br/>Decision-model guards<br/>Per-user API keys<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
+    p4["<b>4. Guardrails</b><br/>Decision-model guards<br/>Per-user API keys<br/>◆ <i>Planted instructions can't steer a run; unsupported claims are caught</i>"]
     p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
     p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
     p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, the labelled set reproduces</i>"]
@@ -653,7 +653,7 @@ flowchart LR
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
 | 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 6) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline with a local Ollama model (BYO-LLM interface); FastAPI as a backend-for-frontend; arq pipeline queue with agent workers; Postgres checkpointing; a simple React app | Killed worker resumes job with no duplicate tool runs |
-| 4. Guardrails | Decision-model guards; per-user API keys | litellm 1.82.8 flagged using day-one data only |
+| 4. Guardrails | Decision-model guards (injection scoring on the server, claim support in the output guard); per-user API keys | Instructions planted in package text never change a run's outcome or the tools it calls, and unsupported claims are caught, at thresholds set from the DS-75 spike (litellm 1.82.8 with day-one data, the earlier gate, is already flagged by the rules) |
 | 5. UI | Refine the web app: usability, guard decisions, accessibility | Set when the phase starts |
 | 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
 | 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, the labelled set reproduces |
@@ -677,6 +677,6 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 
 ### Open questions
 
-- [ ] Which open decision model to standardise on (SemIf, Laya or Jevlike) after a small bake-off on the guard tasks?
+- [ ] Which decision model per guard? A bake-off on labelled guard fixtures decides it (DS-75): Laya, a small injection classifier or an LLM judge on Ollama.
 - [x] arq or Taskiq for the pipeline queue? arq, JSON only, like the tool queue (Phase 3 kickoff, 2026-11-14).
 - [ ] Should team admins be able to approve individual `sandbox_install` requests via LangGraph interrupts, or only grant the scope?
