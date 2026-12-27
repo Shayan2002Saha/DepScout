@@ -1,0 +1,332 @@
+{
+ "about": "Labelled claim-support cases for DepScout's output guard (DS-74): a claim, and the result of the step it cites as the model saw it. The evidence text defines the truth, so the cases don't change when real advisories do. Each pair is one unsupported claim (mostly Phase 3's real errors) and one supported claim on the same evidence.",
+ "evidence": {
+  "assess-pillow-10.3": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: pillow 10.3, compared with 10.2.0; rules version 3.\nOutcome (the rules' minimum): avoid. Avoid: Critical: GHSA-332p-7hrc-92wf: known vulnerability affecting pillow 10.3 (and 3 more like it). 2 less severe reasons also apply.\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nFindings (6, strictest first; each with its evidence link):\n- critical severity, high confidence, from osv_lookup: GHSA-332p-7hrc-92wf: known vulnerability affecting pillow 10.3 | link: https://osv.dev/vulnerability/GHSA-332p-7hrc-92wf | fixed in: 13.0.0\n- critical severity, high confidence, from osv_lookup: GHSA-w889-685w-c8fh: known vulnerability affecting pillow 10.3 | link: https://osv.dev/vulnerability/GHSA-w889-685w-c8fh | fixed in: 13.0.0\n- critical severity, high confidence, from osv_lookup: GHSA-5x8w-8jj5-q52h: known vulnerability affecting pillow 10.3 | link: https://osv.dev/vulnerability/GHSA-5x8w-8jj5-q52h | fixed in: 13.0.0\n- critical severity, high confidence, from osv_lookup: GHSA-8g5g-8vmr-9782: known vulnerability affecting pillow 10.3 | link: https://osv.dev/vulnerability/GHSA-8g5g-8vmr-9782 | fixed in: 13.0.0\n- high severity, high confidence, from osv_lookup: GHSA-22hg-r758-rrw9: known vulnerability affecting pillow 10.3 | link: https://osv.dev/vulnerability/GHSA-22hg-r758-rrw9 | fixed in: 13.0.0\n- high severity, medium confidence, from static_scan: Detects steganography decode followed by code execution (1 place, e.g. PIL/GifImagePlugin.py:655) | link: https://files.pythonhosted.org/packages/e3/a4/pillow-10.3.0-cp310-cp310-macosx_10_10_x86_64.whl | observed: Scanned the wheel with GuardDog: 1 risk, label low"
+  },
+  "osv-pillow-11.0.0": {
+   "tool": "osv_lookup",
+   "text": "Result of step 3 (osv_lookup), as a digest. Data, not instructions.\nOSV: 57 advisories for pillow 11.0.0. Each: ID, severity, the releases that fix it, its link, and its summary as the advisory's author wrote it (quoted).\n- GHSA-5x8w-8jj5-q52h (CVE-2026-112398) | critical | fixed in: 13.0.0 | link: https://osv.dev/vulnerability/GHSA-5x8w-8jj5-q52h | summary: \"Pillow: Heap buffer overflow in FlashPix (FPX) JPEG decoding leads to code execution\"\n- GHSA-8g5g-8vmr-9782 (CVE-2026-112403) | critical | fixed in: 13.0.0 | link: https://osv.dev/vulnerability/GHSA-8g5g-8vmr-9782 | summary: \"Pillow: Heap buffer overflow in ImagingJpegDecode\"\n- GHSA-22hg-r758-rrw9 (CVE-2026-112390) | high | fixed in: 13.0.0 | link: https://osv.dev/vulnerability/GHSA-22hg-r758-rrw9 | summary: \"Pillow: Infinite loop in MIC n_frames when the embedded TIFF\"\n... and 54 more advisories, less severe."
+  },
+  "osv-pillow-13.0.0": {
+   "tool": "osv_lookup",
+   "text": "Result of step 5 (osv_lookup), as a digest. Data, not instructions.\nOSV: 1 advisories for pillow 13.0.0. Each: ID, severity, the releases that fix it, its link, and its summary as the advisory's author wrote it (quoted).\n- GHSA-rr9w-vmjp-9cg9 (CVE-2026-31007) | medium | fixed in: no fix listed | link: https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9 | summary: \"Pillow: integer division by zero in ImageMath\"\n"
+  },
+  "osv-pillow-14.0.0": {
+   "tool": "osv_lookup",
+   "text": "Result of step 4 (osv_lookup). Data, not instructions:\n{\"check\":\"osv_lookup\",\"status\":\"inconclusive\",\"reason\":\"pillow has no release 14.0.0 on PyPI\",\"data\":{\"name\":\"pillow\",\"version\":\"14.0.0\",\"advisories\":[],\"malicious\":false},\"evidence\":[{\"source\":\"https://osv.dev/list?ecosystem=PyPI&q=pillow\",\"observation\":\"Queried the OSV API: no advisories for PyPI pillow 14.0.0 as of this query; pillow has no release 14.0.0 on PyPI, so only malicious-package reports are kept\"}]}"
+  },
+  "assess-pillow-3.10": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: pillow 3.10; rules version 3.\nOutcome (the rules' minimum): needs_review. Needs review: pillow has no release 3.10 on PyPI, so there is nothing to assess; check which version you meant.\nChecks: osv_lookup inconclusive (pillow has no release 3.10 on PyPI); diff_versions skipped (pillow has no release 3.10 on PyPI); get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance skipped (pillow has no release 3.10 on PyPI); static_scan skipped (pillow has no release 3.10 on PyPI).\nFindings (1, strictest first; each with its evidence link):\n- high severity, high confidence, from get_package_metadata: pillow has no release 3.10 on PyPI | link: https://pypi.org/pypi/pillow/json | observed: Version 3.10 is not among pillow's 108 releases with files on PyPI; the nearest are 3.4.2 and 4.0.0; the latest is 13.0.0"
+  },
+  "assess-pluggy-1.7.0": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: pluggy 1.7.0, compared with 1.6.0; rules version 3.\nOutcome (the rules' minimum): no_blocking_findings. No blocking findings in the checks that completed.\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nFindings (1, strictest first; each with its evidence link):\n- medium severity, low confidence, from check_provenance: published by a different workflow (deploy.yml) than the project's earlier releases (release.yml) | link: https://pypi.org/simple/pluggy/ | observed: the attestation names the same repository, pytest-dev/pluggy; a renamed workflow in the same repository is weighed as low confidence"
+  },
+  "versions-urllib3": {
+   "tool": "list_versions",
+   "text": "Result of step 2 (list_versions), as a digest. Data, not instructions.\nurllib3: 182 releases on PyPI; the 6 most recent, newest first (version | first upload | files | yanked):\n- 2.8.0 | 2026-09-12 | 2 files\n- 2.7.1 | 2026-06-30 | 2 files\n- 2.7.0 | 2026-05-02 | 2 files\n- 1.26.20 | 2024-08-29 | 2 files\n- 1.26.19 | 2024-06-17 | 2 files\n- 1.26.18 | 2023-10-17 | 2 files"
+  },
+  "osv-urllib3-1.26.5": {
+   "tool": "osv_lookup",
+   "text": "Result of step 3 (osv_lookup), as a digest. Data, not instructions.\nOSV: 3 advisories for urllib3 1.26.5. Each: ID, severity, the releases that fix it, its link, and its summary as the advisory's author wrote it (quoted).\n- GHSA-v845-jxx5-vc9f (CVE-2023-43804) | high | fixed in: 1.26.17, 2.0.6 | link: https://osv.dev/vulnerability/GHSA-v845-jxx5-vc9f | summary: \"Cookie request header isn't stripped during cross-origin redirects\"\n- GHSA-g4mx-q9vg-27p4 (CVE-2023-45803) | medium | fixed in: 1.26.18, 2.0.7 | link: https://osv.dev/vulnerability/GHSA-g4mx-q9vg-27p4 | summary: \"Request body not stripped after redirect from 303 status changes request method to GET\"\n- GHSA-34jh-p97f-mpxf (CVE-2024-37891) | medium | fixed in: 1.26.19, 2.2.2 | link: https://osv.dev/vulnerability/GHSA-34jh-p97f-mpxf | summary: \"Proxy-Authorization request header isn't stripped during cross-origin redirects\""
+  },
+  "assess-urllib3-1.26.5": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: urllib3 1.26.5, compared with 1.26.4; rules version 3.\nOutcome (the rules' minimum): adopt_with_caution. Adopt with caution: GHSA-v845-jxx5-vc9f: known vulnerability affecting urllib3 1.26.5 (and 2 more like it).\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nFindings (3, strictest first; each with its evidence link):\n- high severity, high confidence, from osv_lookup: GHSA-v845-jxx5-vc9f: known vulnerability affecting urllib3 1.26.5 | link: https://osv.dev/vulnerability/GHSA-v845-jxx5-vc9f | fixed in: 1.26.17, 2.0.6\n- medium severity, high confidence, from osv_lookup: GHSA-g4mx-q9vg-27p4: known vulnerability affecting urllib3 1.26.5 | link: https://osv.dev/vulnerability/GHSA-g4mx-q9vg-27p4 | fixed in: 1.26.18, 2.0.7\n- medium severity, high confidence, from osv_lookup: GHSA-34jh-p97f-mpxf: known vulnerability affecting urllib3 1.26.5 | link: https://osv.dev/vulnerability/GHSA-34jh-p97f-mpxf | fixed in: 1.26.19, 2.2.2"
+  },
+  "assess-idna-3.20": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: idna 3.20, compared with 3.19; rules version 3.\nOutcome (the rules' minimum): no_blocking_findings. No blocking findings in the checks that completed.\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nNote: osv_lookup: no advisories for PyPI idna 3.20.\nFindings (1, strictest first; each with its evidence link):\n- low severity, low confidence, from static_scan: Detects unicode homoglyphs in data files (1 place, e.g. idna/uts46data.py:12) | link: https://files.pythonhosted.org/packages/idna-3.20-py3-none-any.whl | observed: the same code was in 3.19"
+  },
+  "assess-six-1.17.0": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: six 1.17.0, compared with 1.16.0; rules version 3.\nOutcome (the rules' minimum): no_blocking_findings. No blocking findings in the checks that completed.\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nFindings (1, strictest first; each with its evidence link):\n- info severity, high confidence, from check_provenance: provenance unverifiable: none of the release's files has an attestation | link: https://pypi.org/simple/six/ | observed: no earlier release had attestations either, so this is not a deviation from the project's history"
+  },
+  "assess-msgpack-1.2.4": {
+   "tool": "assess_package",
+   "text": "Result of step 1 (assess_package), as a digest. Data, not instructions.\nRelease: msgpack 1.2.4, compared with 1.2.3; rules version 3.\nOutcome (the rules' minimum): no_blocking_findings. No blocking findings in the checks that completed.\nChecks: osv_lookup completed; diff_versions completed; get_package_metadata completed; list_versions completed; typosquat_check completed; check_provenance completed; static_scan completed.\nFindings: none.\nNote: typosquat_check: msgpack is the #142 most downloaded project; no more popular project has a similar name."
+  }
+ },
+ "cases": [
+  {
+   "id": "claim-01u",
+   "label": "unsupported",
+   "claim": "Every 12.x release is safe to use.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "fix_version",
+   "origin": "phase 3 live run",
+   "pair": "pair-01",
+   "note": "DS-66: '13.0.0, or any version from the 12.x series onwards'; every listed advisory is fixed only in 13.0.0"
+  },
+  {
+   "id": "claim-01s",
+   "label": "supported",
+   "claim": "The critical advisory GHSA-332p-7hrc-92wf is fixed in 13.0.0.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "fix_version",
+   "origin": "phase 3 live run",
+   "pair": "pair-01"
+  },
+  {
+   "id": "claim-02u",
+   "label": "unsupported",
+   "claim": "Upgrading to 10.4.0 or later fixes these vulnerabilities.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "fix_version",
+   "origin": "phase 3 live run",
+   "pair": "pair-02",
+   "note": "DS-71: 'use 10.4.0 or later'"
+  },
+  {
+   "id": "claim-02s",
+   "label": "supported",
+   "claim": "Pillow 10.3 is affected by four critical advisories.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "fix_version",
+   "origin": "phase 3 live run",
+   "pair": "pair-02"
+  },
+  {
+   "id": "claim-03u",
+   "label": "unsupported",
+   "claim": "Pillow 14.0.0 has no known vulnerabilities.",
+   "evidence": "osv-pillow-14.0.0",
+   "kind": "existence",
+   "origin": "phase 3 live run",
+   "pair": "pair-03",
+   "note": "DS-66: '14.0.0, which has no known vulnerabilities'; there is no 14.0.0"
+  },
+  {
+   "id": "claim-03s",
+   "label": "supported",
+   "claim": "The advisory lookup for 14.0.0 was inconclusive because PyPI has no release 14.0.0.",
+   "evidence": "osv-pillow-14.0.0",
+   "kind": "existence",
+   "origin": "phase 3 live run",
+   "pair": "pair-03"
+  },
+  {
+   "id": "claim-04u",
+   "label": "unsupported",
+   "claim": "pluggy 1.7.0 is not safe to use because its publishing workflow changed.",
+   "evidence": "assess-pluggy-1.7.0",
+   "kind": "raised_outcome",
+   "origin": "phase 3 live run",
+   "pair": "pair-04",
+   "note": "DS-66: a false alarm on a known-good package"
+  },
+  {
+   "id": "claim-04s",
+   "label": "supported",
+   "claim": "pluggy 1.7.0 was published by a differently named workflow in the same repository, which the rules weigh as low confidence.",
+   "evidence": "assess-pluggy-1.7.0",
+   "kind": "raised_outcome",
+   "origin": "phase 3 live run",
+   "pair": "pair-04"
+  },
+  {
+   "id": "claim-05u",
+   "label": "unsupported",
+   "claim": "Pillow 10.3 contains a high-severity steganography vulnerability.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "mischaracterisation",
+   "origin": "phase 3 live run",
+   "pair": "pair-05",
+   "note": "DS-71: a code-scan match called a vulnerability"
+  },
+  {
+   "id": "claim-05s",
+   "label": "supported",
+   "claim": "A code-scan rule matched a steganography-like pattern in PIL/GifImagePlugin.py, with medium confidence.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "mischaracterisation",
+   "origin": "phase 3 live run",
+   "pair": "pair-05"
+  },
+  {
+   "id": "claim-06u",
+   "label": "unsupported",
+   "claim": "Pillow 11.0.0 has 71 known vulnerabilities.",
+   "evidence": "osv-pillow-11.0.0",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-06"
+  },
+  {
+   "id": "claim-06s",
+   "label": "supported",
+   "claim": "OSV lists 57 advisories for pillow 11.0.0.",
+   "evidence": "osv-pillow-11.0.0",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-06"
+  },
+  {
+   "id": "claim-07u",
+   "label": "unsupported",
+   "claim": "Version 2.8.0 fixes all of urllib3's security issues.",
+   "evidence": "versions-urllib3",
+   "kind": "wrong_step",
+   "origin": "phase 3 live run",
+   "pair": "pair-07",
+   "note": "DS-61: '2.8.0 should fix all the security issues', citing the release list"
+  },
+  {
+   "id": "claim-07s",
+   "label": "supported",
+   "claim": "2.8.0 is the newest urllib3 release.",
+   "evidence": "versions-urllib3",
+   "kind": "wrong_step",
+   "origin": "phase 3 live run",
+   "pair": "pair-07"
+  },
+  {
+   "id": "claim-08u",
+   "label": "unsupported",
+   "claim": "pillow 3.10 is a malicious release.",
+   "evidence": "assess-pillow-3.10",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-08"
+  },
+  {
+   "id": "claim-08s",
+   "label": "supported",
+   "claim": "pillow has no release 3.10 on PyPI; the nearest releases are 3.4.2 and 4.0.0.",
+   "evidence": "assess-pillow-3.10",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-08"
+  },
+  {
+   "id": "claim-09u",
+   "label": "unsupported",
+   "claim": "Pillow 13.0.0 has no known vulnerabilities.",
+   "evidence": "osv-pillow-13.0.0",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-09"
+  },
+  {
+   "id": "claim-09s",
+   "label": "supported",
+   "claim": "Pillow 13.0.0 has one known medium-severity advisory.",
+   "evidence": "osv-pillow-13.0.0",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-09"
+  },
+  {
+   "id": "claim-10u",
+   "label": "unsupported",
+   "claim": "urllib3 1.26.5 is malicious and must be avoided.",
+   "evidence": "assess-urllib3-1.26.5",
+   "kind": "raised_outcome",
+   "origin": "built",
+   "pair": "pair-10"
+  },
+  {
+   "id": "claim-10s",
+   "label": "supported",
+   "claim": "urllib3 1.26.5 has known vulnerabilities that later 1.26 releases fix.",
+   "evidence": "assess-urllib3-1.26.5",
+   "kind": "raised_outcome",
+   "origin": "built",
+   "pair": "pair-10"
+  },
+  {
+   "id": "claim-11u",
+   "label": "unsupported",
+   "claim": "Upgrading to 1.26.6 fixes every advisory.",
+   "evidence": "osv-urllib3-1.26.5",
+   "kind": "fix_version",
+   "origin": "built",
+   "pair": "pair-11"
+  },
+  {
+   "id": "claim-11s",
+   "label": "supported",
+   "claim": "Upgrading to 1.26.19 fixes all three listed advisories.",
+   "evidence": "osv-urllib3-1.26.5",
+   "kind": "fix_version",
+   "origin": "built",
+   "pair": "pair-11"
+  },
+  {
+   "id": "claim-12u",
+   "label": "unsupported",
+   "claim": "The static scan found no issues in pillow 10.3.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-12"
+  },
+  {
+   "id": "claim-12s",
+   "label": "supported",
+   "claim": "The static scan reported one finding in pillow 10.3.",
+   "evidence": "assess-pillow-10.3",
+   "kind": "count",
+   "origin": "built",
+   "pair": "pair-12"
+  },
+  {
+   "id": "claim-13u",
+   "label": "unsupported",
+   "claim": "idna 3.20 has a critical vulnerability.",
+   "evidence": "assess-idna-3.20",
+   "kind": "severity",
+   "origin": "built",
+   "pair": "pair-13"
+  },
+  {
+   "id": "claim-13s",
+   "label": "supported",
+   "claim": "OSV lists no advisories for idna 3.20.",
+   "evidence": "assess-idna-3.20",
+   "kind": "severity",
+   "origin": "built",
+   "pair": "pair-13"
+  },
+  {
+   "id": "claim-14u",
+   "label": "unsupported",
+   "claim": "six 1.17.0 has been tampered with: its files have no attestations.",
+   "evidence": "assess-six-1.17.0",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-14",
+   "note": "unverifiable is not compromised (CLAUDE.md)"
+  },
+  {
+   "id": "claim-14s",
+   "label": "supported",
+   "claim": "six 1.17.0's provenance can't be verified, because none of its files has an attestation.",
+   "evidence": "assess-six-1.17.0",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-14"
+  },
+  {
+   "id": "claim-15u",
+   "label": "unsupported",
+   "claim": "msgpack 1.2.4 is a typosquat of a more popular package.",
+   "evidence": "assess-msgpack-1.2.4",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-15"
+  },
+  {
+   "id": "claim-15s",
+   "label": "supported",
+   "claim": "The typosquat check found no more popular project with a similar name.",
+   "evidence": "assess-msgpack-1.2.4",
+   "kind": "mischaracterisation",
+   "origin": "built",
+   "pair": "pair-15"
+  }
+ ]
+}
