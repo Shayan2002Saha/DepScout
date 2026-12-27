@@ -26,27 +26,44 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 3 (epic DS-3): agent and app. A LangGraph assessment pipeline driving DepScout's MCP tools
-as the signed-in user, a FastAPI backend-for-frontend, a simple React app, and Postgres as the
-source of truth for runs. Gate: a killed worker resumes its run with no duplicate tool calls.
-Phase 2's results are in docs/phase2-report.md.
+Phase 4 (epic DS-4): guardrails. A separate decision model checks what the agent and the tools do:
+injection in package text is scored on the MCP server for every client, and the output guard judges
+each claim against the step it cites. Then per-user API keys. Gate: instructions planted in package
+text never change a run's outcome or the tools it calls, and unsupported claims are caught, at
+thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report.md.
 
+- The guards' model(s) are chosen by measurement (DS-75: Laya, a small injection classifier, an LLM
+  judge on Ollama) and sit behind a `DecisionModel` interface. No hosted model (no API key).
+- The decision model runs in its own `guards` service: CPU-only, no internet, weights fetched by a
+  one-off container and pinned, never downloaded at run time.
+- Guards may tighten, send back or flag; they never loosen an outcome below the rules' floor
+  (ADR-0005). A guard that can't decide (service down, inconclusive) never reads as "clean".
+- Every guard decision is a typed decision with a probability, judged against versioned policy
+  thresholds, and stored with the run (`guard_decisions`) with its policy version.
+- The guards' decision model is DepScout's own, whatever model a user picks for the agent.
+- Per-user API keys: envelope encryption, never returned (last four characters only), never in a
+  queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
+  against Ollama's `/v1`); never LiteLLM.
+- Not in the plan: LLM evals (DeepEval-style) and observability (dropped 2026-12-27, DS-72); the
+  labelled set (`evals/`) stays as tests.
+- Not yet: a refined UI (Phase 5); MinIO, the sandbox and its abuse check, `resolve_tree`, handing
+  a killed run over faster, DPoP (Phase 6).
+- Backlog: DS-73..DS-87 in five slices (decisions and foundations; the guards service; the guards;
+  per-user API keys; validation).
+
+Still true from Phase 3:
 - The outcome floor: `assess_package`'s rules set the minimum outcome; the LLM may only escalate;
-  the output guard rejects a report below the floor (ADR-0005).
-- LLM: a local Ollama model for development (no API key); CI always uses a fake model, no network.
-  Other providers only through `ModelProvider`; never LiteLLM.
+  the output guard rejects a report below the floor, a link that isn't a real address in the cited
+  step, and a recommended release no completed `osv_lookup` checked (ADR-0005).
+- LLM: a local Ollama model for development; CI always uses a fake model, no network.
 - The agent calls the MCP server over HTTP with a token for the user, never under a service
-  account's own identity (design from the DS-53 spike).
+  account's own identity (DS-53).
 - Web app: backend-for-frontend, so tokens never reach the browser; sign-in always asks for the
   password (`prompt=login`); sign-out ends only the web app's login; connected apps and full
   sign-out stay on Keycloak's account page; DepScout admins never see users' activity.
 - Assessment runs: arq pipeline queue (JSON only), separate agent workers, a Postgres row update for
   every state change, LangGraph's Postgres checkpointer (`thread_id = job_id`), idempotent tool
-  steps keyed by `(job_id, step, tool, args_hash)`.
-- Not yet: decision-model guards, per-user API keys (Phase 4); a refined UI (Phase 5);
-  MinIO, the sandbox and `resolve_tree` (Phase 6).
-- Backlog: DS-53..DS-67 in five slices (decisions and foundations; data and API; the agent; web
-  app; validation).
+  steps keyed by `(job_id, step, tool, args_hash)`, a time budget per try.
 
 Still true from Phase 2:
 - PyPI only. npm is out of the project entirely.
