@@ -133,7 +133,8 @@ gate can count calls on the server's side.
 ### Deferred
 
 - Phase 4: decision-model guards, Langfuse tracing, per-user API keys and other providers tested
-  live.
+  live. *Amended 2026-12-27 (DS-72):* Langfuse, observability and LLM evals were dropped from the
+  plan; Phase 4 is guardrails and per-user API keys.
 - Phase 5: a refined UI (Phase 3's React app stays simple).
 - Phase 6: MinIO (with the sandbox), DPoP verification in DepScout's own auth layer.
 

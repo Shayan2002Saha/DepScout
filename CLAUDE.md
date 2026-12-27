@@ -43,7 +43,7 @@ Phase 2's results are in docs/phase2-report.md.
 - Assessment runs: arq pipeline queue (JSON only), separate agent workers, a Postgres row update for
   every state change, LangGraph's Postgres checkpointer (`thread_id = job_id`), idempotent tool
   steps keyed by `(job_id, step, tool, args_hash)`.
-- Not yet: decision-model guards, Langfuse, per-user API keys (Phase 4); a refined UI (Phase 5);
+- Not yet: decision-model guards, per-user API keys (Phase 4); a refined UI (Phase 5);
   MinIO, the sandbox and `resolve_tree` (Phase 6).
 - Backlog: DS-53..DS-67 in five slices (decisions and foundations; data and API; the agent; web
   app; validation).
