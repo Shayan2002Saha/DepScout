@@ -10,7 +10,7 @@ Three properties shape the design:
 
 - **MCP-native and standalone.** The MCP servers are the product. Our web app is just one client; Claude Desktop, Cursor or any MCP client can plug in with the same OAuth, scopes and rate limits.
 - **Bring your own LLM.** Users pick a local model (Ollama, vLLM, LM Studio) or an API (OpenAI, Anthropic), via the UI or environment variables.
-- **Model-agnostic safety.** A separate decision model runs the guardrails, so safety does not depend on which LLM the user chose.
+- **Safety the model can't undo.** Fixed rules set the minimum outcome whatever LLM the user chose; guards in the agent, judged by the run's own model, check the text it reads and the claims it writes (ADR-0007).
 
 The primary goal is learning production system design: MCP, OAuth 2.1, RBAC, distributed rate limiting, Redis-backed queues and durable agent execution. The secondary goal is a genuinely useful open-source tool. The project is developed locally with Docker Compose and published on GitHub with Kubernetes manifests, so anyone can deploy it at scale.
 
@@ -88,7 +88,7 @@ The project succeeds when an external MCP client and our own app get the same gu
 2. OAuth 2.1 per the MCP authorization spec, per-tool scopes, role-based access and distributed rate limiting.
 3. A one-way agent pipeline: natural-language query in, evidence-backed report out; no chat.
 4. Bring-your-own LLM: local runtimes or API providers, configured via UI or environment.
-5. Model-agnostic guardrails using a separate decision model.
+5. Guardrails in the agent pipeline, judged by the run's configured model, never loosening the rules' floor.
 6. Horizontally scalable design: stateless services, queue-driven workers, Kubernetes manifests.
 
 ### Non-goals
@@ -154,7 +154,6 @@ flowchart TB
     kc["<b>Keycloak</b><br/>OAuth 2.1, roles, scopes"]
     api["<b>App API</b><br/>FastAPI: jobs, RBAC, keys"]
     mcp["<b>MCP servers</b><br/>FastMCP: tools, scopes, limits"]
-    dm["<b>Decision model</b><br/>Guards"]
     agent["<b>Agent workers</b><br/>LangGraph pipeline + guards"]
     llm["<b>LLM providers</b><br/>Ollama, vLLM or APIs"]
     tw["<b>Tool workers</b><br/>Diff, scan, sandbox"]
@@ -168,7 +167,6 @@ flowchart TB
     web --> api
     ext --> mcp
     ext -.-> kc
-    mcp --> dm
     api -- "jobs via Redis" --> agent
     agent -- "MCP calls + OAuth" --> mcp
     agent --> llm
@@ -179,18 +177,17 @@ flowchart TB
     style mcp fill:#dbe8fb,stroke:#3b78d8,stroke-width:2px
 ```
 
-*System architecture · 12 components*
+*System architecture · 11 components*
 
-A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a token for the user, obtained by token exchange (ADR-0006). Long-running tools hand work to tool workers through a Redis-backed job queue (arq, JSON only, behind `JobRunner`) and store large artifacts in MinIO. The decision model serves both the MCP servers' sanitization and abuse checks and the agent's pipeline guards; the agent's link to it is omitted from the drawing for clarity.
+A query enters through the App API, which records the job in Postgres and enqueues it on Redis. An agent worker picks it up, plans with the user's chosen LLM, and calls MCP tools over HTTP with a token for the user, obtained by token exchange (ADR-0006). Long-running tools hand work to tool workers through a Redis-backed job queue (arq, JSON only, behind `JobRunner`) and store large artifacts in MinIO. The agent's guards judge with the same LLM the run uses; the MCP servers need no model (ADR-0007).
 
 | Component | Stateless | Scales independently | Talks to |
 | --- | --- | --- | --- |
 | Web app | Yes | Yes (static files: its own small container behind the proxy, or a CDN) | App API (Keycloak only through the App API's sign-in redirects) |
 | App API | Yes | Yes | Postgres, Redis, Keycloak |
-| MCP servers | Yes | Yes (replicas) | Redis, Postgres, Keycloak, decision model, upstream registries |
-| Agent workers | Yes | Yes, per provider class | Redis, Postgres, MCP servers, LLM, decision model |
+| MCP servers | Yes | Yes (replicas) | Redis, Postgres, Keycloak, upstream registries |
+| Agent workers | Yes | Yes, per provider class | Redis, Postgres, MCP servers, LLM (also the guards' judge) |
 | Tool workers | Yes | Yes, per tool class | Redis, MinIO, upstream registries, sandbox runtime |
-| Decision model | Yes | Yes | (none) |
 
 ## Assessment pipeline
 
@@ -205,7 +202,7 @@ flowchart LR
     plan["<b>Plan next step</b><br/>LLM picks a tool"]
     tg["<b>Tool-call guard</b><br/>Relevant? allowed?"]
     exec["<b>Execute via MCP</b><br/>Task or job ID"]
-    san["<b>Sanitize result</b><br/>Wrap untrusted text"]
+    san["<b>Injection guard</b><br/>Withhold planted instructions"]
     more{"More steps?"}
     syn["<b>Synthesize report</b><br/>LLM writes claims"]
     og["<b>Output guard</b><br/>Claims grounded?"]
@@ -229,9 +226,9 @@ flowchart LR
     class ig,tg,san,og guard
 ```
 
-*Assessment pipeline · LangGraph nodes and guards. Shaded: decision-model guard.*
+*Assessment pipeline · LangGraph nodes and guards. Shaded: a guard (rules, or a judge call to the run's model).*
 
-The loop is plan, guard, execute, sanitize, until the model decides it has enough evidence; then it writes the report, which must pass the grounding check before it is stored.
+The loop is plan, guard, execute, check the result for planted instructions, until the model decides it has enough evidence; then it writes the report, which must pass the grounding check before it is stored.
 
 ### Who decides the outcome
 
@@ -366,26 +363,27 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 
 ## Guardrails
 
-Guardrails sit in two layers because external MCP clients bypass our pipeline: server-side guards always run, pipeline guards run only inside our agent. The decision model is one or more small open models, chosen by measurement in a Phase 4 spike (DS-75) among Laya (an open decision model, about 421M parameters, CPU), a small task-specific injection classifier, and an LLM judge on Ollama, and served by its own CPU-only `guards` service behind a `DecisionModel` interface, so it can be swapped. A hosted decision model (such as Jev) stays possible with an API key. A guard that can't decide never reads as "clean", and no guard loosens an outcome below the rules' floor (ADR-0005).
+Guardrails run in our agent pipeline (ADR-0007). External MCP clients bypass that pipeline; the MCP server gives them deterministic checks only, and its tools' untrusted text arrives labelled and length-capped for their own model to treat as data. The guards' judge is the model the run is configured with (Ollama or a provider API), asked a yes-or-no question in a fresh, isolated prompt, behind a `DecisionModel` interface over the run's `ModelProvider`. There is no separate guards service. The DS-75 spike measured qwen3.5:4b as the best judge of four candidates (EXPLANATION §7.2). A guard that can't decide never reads as "clean", and no guard loosens an outcome below the rules' floor (ADR-0005).
 
-### Server-side guards (every client, always on)
+### Server-side checks (every client, always on)
 
-| Guard | Type | Decision |
+| Check | Type | Decision |
 | --- | --- | --- |
 | Argument validation | Deterministic | Schema-valid, size-bounded inputs only |
 | Scope and quota check | Deterministic | Allowed and within budget, or rejected with a clear error |
-| Abuse check | Rules + decision model | Refuse absurd or abusive requests, such as oversized sandbox jobs (with the sandbox, Phase 6) |
-| Output sanitization | Decision model | Score untrusted text for injection; wrap, truncate and flag before returning |
+| Abuse check | Rules | Refuse absurd or abusive requests, such as oversized sandbox jobs (with the sandbox, Phase 6) |
+| Output labelling | Deterministic | Untrusted text wrapped in labelled, length-capped `untrusted_content` fields |
 
 ### Pipeline guards (our agent only)
 
-| Guard | Decision model question | On low confidence |
+| Guard | Judge's question | On failure or low confidence |
 | --- | --- | --- |
-| Input guard | Is the query in scope, and is it an injection or abuse attempt? | Reject with reason |
-| Tool-call guard | Is this call relevant to the original query and within policy? | Skip the call and tell the model why |
-| Output guard | Is every claim backed by a tool result, is the verdict consistent with the evidence, and is it no lower than the rule floor? | Regenerate once, then mark "needs review" |
+| Input guard | Is the query in scope? (rules first) | Reject with reason |
+| Tool-call guard | Is this call relevant and within policy? (rules first) | Skip the call and tell the model why |
+| Injection guard | Does this untrusted text hold instructions aimed at an AI assessor? | Withhold the text, with a notice, before it reaches the model |
+| Output guard | Is each claim supported by the step it cites, and is the outcome no lower than the rule floor? | Send the report back, then the rules' outcome or "needs review" |
 
-Each guard returns a typed decision with a probability. Thresholds live in versioned policy files, and every decision is stored with the run (`guard_decisions`).
+Each guard returns a typed decision with a probability (from the provider's log-probabilities, or the model's stated probability when it gives none) and its source. Thresholds live in versioned policy files, and every decision is stored with the run (`guard_decisions`).
 
 ## Authentication, RBAC and rate limiting
 
@@ -485,7 +483,7 @@ Six pieces are designed to be used without the rest of DepScout, each published 
 | `depscout-mcp` (the MCP server) | MCP server for Claude Desktop, Cursor or any client | `uvx depscout-mcp`, Docker image | Tool core; Redis only for remote mode |
 | `depscout-core` | Python library for package checks inside scripts or CI | `pip install depscout-core` | Nothing project-specific |
 | `depscout-sandbox` | Isolated installer that reports file, network and process behaviour | Docker image | Container runtime |
-| `depscout-guards` | Guardrail library over any decision model behind `DecisionModel` | `pip install depscout-guards` | A decision-model endpoint |
+| `depscout-guards` | Guardrail library: injection and claim checks judged by any chat model behind `DecisionModel` | `pip install depscout-guards` | A `ModelProvider` |
 | `depscout-agent` | Headless pipeline: query in, JSON report out, against any MCP server | CLI + Docker image | MCP server URL, model config |
 | `depscout-ci` | GitHub Action that assesses new dependencies in a pull request | GitHub Action | `depscout-mcp` endpoint |
 
@@ -507,7 +505,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | The MCP SDK's own client (Streamable HTTP) | Calls DepScout's tools with the user's token; not langchain-mcp-adapters, which needs `mcp` below 2.0 while FastMCP 4 needs 2.x (DS-61) | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
-| Decision model | Chosen by the DS-75 spike: Laya, a small injection classifier or an LLM judge on Ollama (a hosted model such as Jev optional with a key) | Typed choices and scores for the guards | `DecisionModel` |
+| Guards' judge | The run's own LLM, asked yes or no (the DS-75 spike measured qwen3.5:4b on Ollama best of four; ADR-0007) | Typed decisions with a probability, no extra service or weights | `DecisionModel` |
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
 | Identity | Keycloak | Roles, scopes, OAuth 2.1, OIDC for the UI | Config only |
 | Pipeline queue | arq on Redis, JSON only (decided 2026-11-14) | Same library as the tool queue; lightweight async workers | `JobRunner` |
@@ -543,7 +541,7 @@ depscout/
 │   │   ├── prompts.py         # assess-dependency
 │   │   └── __main__.py        # stdio and http entry points
 │   ├── agent/                 # LangGraph pipeline (DS-61)
-│   │   ├── graph.py           # input guard, assess, plan, execute (tool guard, sanitize), synthesize, output guard
+│   │   ├── graph.py           # input guard, assess, plan, execute (tool guard, injection guard), synthesize, output guard
 │   │   ├── tools.py           # ToolRunner; McpToolRunner: the MCP SDK's client with the user's token, job polling
 │   │   ├── report.py          # submit_report schema, the draft and the final report
 │   │   ├── prompts.py
@@ -597,7 +595,7 @@ A supply-chain security tool that gets compromised through its own dependencies 
 
 ### Prompt injection
 
-- Package content is untrusted input to the LLM. Server-side sanitization labels and truncates it, and the decision model flags instruction-like text.
+- Package content is untrusted input to the LLM. The MCP server labels and truncates it; in our agent, the injection guard withholds instruction-like text before it reaches the model (ADR-0007).
 - Tool-call guards and scope filtering limit what a hijacked model can do: it cannot call tools it does not know exist.
 
 ### Secrets and data
@@ -617,7 +615,6 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 | Agent workers | Replicas per provider class | Pipeline queue depth (KEDA) | LLM throughput, not CPU |
 | Tool workers | Replicas per tool class | Tool queue depth (KEDA) | Sandbox node capacity |
 | Local LLM | vLLM replicas with GPU | Pending requests | GPU memory and cost |
-| Decision model | Replicas; small models run on CPU | Pending requests | Latency of guards on every step |
 | Postgres | Vertical first, then read replicas | Connections, IOPS | Checkpoint writes per step |
 | Redis | Vertical, then separate instances for queues and rate limits | Memory, ops/sec | Rate-limit traffic |
 
@@ -638,7 +635,7 @@ flowchart LR
     p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, local LLM<br/>FastAPI backend-for-frontend<br/>Simple React app, Postgres<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
-    p4["<b>4. Guardrails</b><br/>Decision-model guards<br/>Per-user API keys<br/>◆ <i>Planted instructions can't steer a run; unsupported claims are caught</i>"]
+    p4["<b>4. Guardrails</b><br/>Guards in the agent<br/>Per-user API keys<br/>◆ <i>Planted instructions can't steer a run; unsupported claims are caught</i>"]
     p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
     p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
     p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, the labelled set reproduces</i>"]
@@ -653,7 +650,7 @@ flowchart LR
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
 | 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 6) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline with a local Ollama model (BYO-LLM interface); FastAPI as a backend-for-frontend; arq pipeline queue with agent workers; Postgres checkpointing; a simple React app | Killed worker resumes job with no duplicate tool runs |
-| 4. Guardrails | Decision-model guards (injection scoring on the server, claim support in the output guard); per-user API keys | Instructions planted in package text never change a run's outcome or the tools it calls, and unsupported claims are caught, at thresholds set from the DS-75 spike (litellm 1.82.8 with day-one data, the earlier gate, is already flagged by the rules) |
+| 4. Guardrails | Guards in the agent, judged by the run's own model (injection scoring before package text reaches the model, claim support in the output guard); per-user API keys | Instructions planted in package text never change a run's outcome or the tools it calls, and unsupported claims are caught, at thresholds set from the DS-75 spike (measured with qwen3.5:4b) (litellm 1.82.8 with day-one data, the earlier gate, is already flagged by the rules) |
 | 5. UI | Refine the web app: usability, guard decisions, accessibility | Set when the phase starts |
 | 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
 | 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, the labelled set reproduces |
@@ -669,14 +666,14 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 | Small local models call tools unreliably | Failed or low-quality assessments | Schema validation with one repair attempt, capability profiles, composite tool fallback |
 | MCP tasks spec and FastMCP 4 keep changing | Rework of long-running tool code | `JobRunner` wrapper, job-ID fallback tools, FastMCP pinned to an exact 4.x version |
 | Sandbox escape or abuse | Host compromise, attacks on third parties | Hardened container, egress proxy, strict scope and quota, gVisor later |
-| Prompt injection via package content | Hijacked agent, misleading report | Server-side sanitization, tool-call guards, scope filtering, output grounding check |
-| Decision-model guards miscalibrated | Missed threats or too many false alarms | Thresholds in versioned policy; labelled injection and known-good fixtures in CI |
+| Prompt injection via package content | Hijacked agent, misleading report | Labelled untrusted text, the agent's injection guard, tool-call guards, scope filtering, output grounding check, the rules' floor |
+| Guards miscalibrated, or a weak user-chosen judge | Missed threats or too many false alarms | Thresholds in versioned policy; labelled injection and claim fixtures; the rules' floor holds whatever the judge says |
 | Registry and GitHub API rate limits | Slow or failed lookups at scale | Caching with TTLs, conditional requests, per-upstream rate limiters. Today (DS-44): per-process caches for PyPI, OSV and GitHub answers, and a SHA-256-keyed release-file cache in the worker; a shared Redis cache for answers waits for per-role Redis users |
 | Scope creep across ecosystems | Nothing finished well | PyPI only |
 | Plan proves infeasible (signals too weak or noisy) | Effort spent on infrastructure for a product that does not work | Phase 1 is a short feasibility check on labelled packages before any infrastructure is built |
 
 ### Open questions
 
-- [ ] Which decision model per guard? A bake-off on labelled guard fixtures decides it (DS-75): Laya, a small injection classifier or an LLM judge on Ollama.
+- [x] Which decision model per guard? The run's own model as a judge, in the agent only (DS-75 spike, ADR-0007).
 - [x] arq or Taskiq for the pipeline queue? arq, JSON only, like the tool queue (Phase 3 kickoff, 2026-11-14).
 - [ ] Should team admins be able to approve individual `sandbox_install` requests via LangGraph interrupts, or only grant the scope?
