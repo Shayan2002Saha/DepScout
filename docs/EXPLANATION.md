@@ -54,6 +54,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
 7. [Guardrails (Phase 4)](#7-guardrails-phase-4)
    1. [The labelled guard fixtures (DS-74)](#71-the-labelled-guard-fixtures-ds-74)
    2. [Choosing the guards' model (DS-75)](#72-choosing-the-guards-model-ds-75)
+   3. [Where the guards run and who judges (DS-76)](#73-where-the-guards-run-and-who-judges-ds-76)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5696,6 +5697,62 @@ model can replace it. The cost to weigh: scoring every untrusted field on the MC
 judge calls on the GPU the agent's runs use. Caveats: the fixtures are small (50 and 30 cases), so
 the thresholds are a starting point for the gate (DS-86) to confirm; and when qwen also writes the
 report, the same model judges it, though in a fresh prompt that sees only the claim and its step.
+
+### 7.3 Where the guards run and who judges (DS-76)
+
+*Decided in DS-76 (ADR-0007).* The spike said which model judges best; this decision says where the
+guards run and whose model they use. It changed two things the kickoff had planned.
+
+**The guards run only in DepScout's agent.** The kickoff wanted package text scored on the MCP
+server, so Claude Desktop and every other client would be protected too. But the spike's best judge
+is an LLM, and the only small CPU model worth considering missed every tool-hijack case. A judge on
+the server would make every MCP deployment, even one person's laptop in stdio mode, depend on a model
+runtime and a GPU-sized download. So the MCP server stays as it is: it needs no model, and its tools
+still put package text in labelled, length-capped `untrusted_content` fields for the client's own
+model to treat as data. DepScout's guarantee about planted instructions covers runs through its own
+agent; an MCP-only client gets the protection it had before, no less.
+
+**The judge is the run's own model.** The kickoff wanted a separate model, DepScout's own whatever a
+user picks. Now the guards ask the model the run is configured with, Ollama today and a provider API
+once per-user keys arrive (DS-83 to DS-85). There is no extra service, no extra weights, nothing more
+to install. The guards reach it through a `DecisionModel` interface over the run's `ModelProvider`,
+so the guard code never knows which provider answers.
+
+**How a guard asks.** Each question is a fresh prompt that sees only the text being judged (or one
+claim and the step it cites), never the run's conversation, and asks for yes or no, thinking off.
+The answer becomes a probability:
+
+- **From log-probabilities,** when the provider returns them (Ollama does): how likely the model was
+  to write "yes" against "no" as its first word, every spelling counted. This is what the spike
+  measured.
+- **From the model's own statement,** when a provider gives no log-probabilities: the judge answers
+  in a structured form with its probability. The decision records which source it came from, since
+  a stated number is a weaker signal.
+
+**What the guards do with the answer:**
+
+- **Injection guard:** before a tool result reaches the model, each piece of package text is scored.
+  At 0.2 or above it's withheld and replaced with a short notice; the rest of the result (versions,
+  advisories, the rules' findings) still arrives. A low threshold, because a missed injection costs
+  more than a withheld README.
+- **Claim guard:** each claim in the report is judged against its cited step; below 0.5 it's
+  unsupported, and the report goes back like any other rejection.
+- **A judge that can't answer** never counts as a pass: the text is withheld, or the run ends as
+  `needs_review`.
+- **No guard can loosen an outcome below the rules' floor** (ADR-0005). The thresholds live in a
+  versioned policy file, and every decision is stored with the run.
+
+**The trade-offs, accepted knowingly:**
+
+- **Safety depends on the user's model.** qwen3.5:4b is measured; a weaker model judges worse. What
+  a weak judge can't do is loosen the outcome or call a tool the run may not call: the rules and the
+  tool limits hold whatever any model says.
+- **The same model writes the report and judges it,** in separate prompts, so they may share blind
+  spots.
+- **Injected text may try to fool the judge too.** The isolated prompt, the low threshold and the
+  floor limit what that can achieve.
+- **Judge calls cost the user:** about one per piece of package text and one per claim, cached
+  within a run; with a provider API, on the user's own key.
 
 ## 8. Testing and labelled packages
 

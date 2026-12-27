@@ -26,21 +26,23 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 4 (epic DS-4): guardrails. A separate decision model checks what the agent and the tools do:
-injection in package text is scored on the MCP server for every client, and the output guard judges
-each claim against the step it cites. Then per-user API keys. Gate: instructions planted in package
+Phase 4 (epic DS-4): guardrails, in the agent pipeline only (ADR-0007). The injection guard scores
+package text before it reaches the model, and the output guard judges each claim against the step it
+cites, both judged by the run's own model. Then per-user API keys. Gate: instructions planted in package
 text never change a run's outcome or the tools it calls, and unsupported claims are caught, at
 thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report.md.
 
-- The guards' model(s) are chosen by measurement (DS-75: Laya, a small injection classifier, an LLM
-  judge on Ollama) and sit behind a `DecisionModel` interface. No hosted model (no API key).
-- The decision model runs in its own `guards` service: CPU-only, no internet, weights fetched by a
-  one-off container and pinned, never downloaded at run time.
+- The guards' judge is the model the run is configured with (Ollama or a provider API), asked yes
+  or no in a fresh, isolated prompt, behind a `DecisionModel` interface over the run's
+  `ModelProvider`. The DS-75 spike measured qwen3.5:4b best of four (EXPLANATION §7.2).
+- The MCP server has no judge and no model dependency: MCP-only clients get labelled, length-capped
+  `untrusted_content`, as before. There is no separate guards service.
+- A judge's probability comes from the provider's log-probabilities, or the model's stated
+  probability when it gives none; the decision records which.
 - Guards may tighten, send back or flag; they never loosen an outcome below the rules' floor
-  (ADR-0005). A guard that can't decide (service down, inconclusive) never reads as "clean".
+  (ADR-0005). A guard that can't decide (model down, inconclusive) never reads as "clean".
 - Every guard decision is a typed decision with a probability, judged against versioned policy
   thresholds, and stored with the run (`guard_decisions`) with its policy version.
-- The guards' decision model is DepScout's own, whatever model a user picks for the agent.
 - Per-user API keys: envelope encryption, never returned (last four characters only), never in a
   queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
   against Ollama's `/v1`); never LiteLLM.
@@ -48,8 +50,8 @@ thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report
   labelled set (`evals/`) stays as tests.
 - Not yet: a refined UI (Phase 5); MinIO, the sandbox and its abuse check, `resolve_tree`, handing
   a killed run over faster, DPoP (Phase 6).
-- Backlog: DS-73..DS-87 in five slices (decisions and foundations; the guards service; the guards;
-  per-user API keys; validation).
+- Backlog: DS-73..DS-87 in five slices (decisions and foundations; wiring the judge; the guards;
+  per-user API keys; validation). DS-78 (a guards service) dropped by ADR-0007.
 
 Still true from Phase 3:
 - The outcome floor: `assess_package`'s rules set the minimum outcome; the LLM may only escalate;
