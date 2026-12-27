@@ -10,9 +10,9 @@ Three properties shape the design:
 
 - **MCP-native and standalone.** The MCP servers are the product. Our web app is just one client; Claude Desktop, Cursor or any MCP client can plug in with the same OAuth, scopes and rate limits.
 - **Bring your own LLM.** Users pick a local model (Ollama, vLLM, LM Studio) or an API (OpenAI, Anthropic), via the UI or environment variables.
-- **Model-agnostic safety.** A Jev-style decision model runs guardrails and evals, so safety does not depend on which LLM the user chose.
+- **Model-agnostic safety.** A Jev-style decision model runs the guardrails, so safety does not depend on which LLM the user chose.
 
-The primary goal is learning production system design: MCP, OAuth 2.1, RBAC, distributed rate limiting, Redis-backed queues, durable agent execution and evals. The secondary goal is a genuinely useful open-source tool. The project is developed locally with Docker Compose and published on GitHub with Kubernetes manifests, so anyone can deploy it at scale.
+The primary goal is learning production system design: MCP, OAuth 2.1, RBAC, distributed rate limiting, Redis-backed queues and durable agent execution. The secondary goal is a genuinely useful open-source tool. The project is developed locally with Docker Compose and published on GitHub with Kubernetes manifests, so anyone can deploy it at scale.
 
 ## Problem statement
 
@@ -68,7 +68,7 @@ These are the signals DepScout is designed to collect; each maps to a tool in th
 | Advisory lookup | `vuln.osv_lookup` | Nothing in the first hours (shows why this check alone is insufficient) |
 | Dependency path | `registry.resolve_tree` | Which direct dependency pulls LiteLLM in, for transitive cases |
 
-Expected verdict: **avoid**, citing the provenance gap and `.pth` diff as primary evidence. This case becomes a named entry in the eval dataset: "would the agent have flagged litellm 1.82.8 using only data available on 24 March?"
+Expected verdict: **avoid**, citing the provenance gap and `.pth` diff as primary evidence. This case is in the labelled set (`evals/`), replayed with only the data available on 24 March 2026, where the rules flag litellm 1.82.8 before any advisory existed.
 
 ### Lessons applied to DepScout itself
 
@@ -88,7 +88,7 @@ The project succeeds when an external MCP client and our own app get the same gu
 2. OAuth 2.1 per the MCP authorization spec, per-tool scopes, role-based access and distributed rate limiting.
 3. A one-way agent pipeline: natural-language query in, evidence-backed report out; no chat.
 4. Bring-your-own LLM: local runtimes or API providers, configured via UI or environment.
-5. Model-agnostic guardrails and a reproducible eval harness using a Jev-style decision model.
+5. Model-agnostic guardrails using a Jev-style decision model.
 6. Horizontally scalable design: stateless services, queue-driven workers, Kubernetes manifests.
 
 ### Non-goals
@@ -103,13 +103,13 @@ The project succeeds when an external MCP client and our own app get the same gu
 | Area | Criterion |
 | --- | --- |
 | Standalone MCP | Claude Desktop connects via OAuth, sees only tools its scopes allow, and completes an assessment |
-| Detection | Flags the known-malicious cases in the eval set, including litellm 1.82.8 with day-one data |
-| False negatives | Tracked per model; a missed malicious package blocks a release of the guard policy |
+| Detection | Flags the known-malicious cases in the labelled set, including litellm 1.82.8 with day-one data |
+| False negatives | A missed malicious case in the labelled set fails CI |
 | Resilience | Killing a worker mid-run resumes the job from its last checkpoint without duplicate tool execution |
 | Fairness | One user saturating the sandbox queue does not delay other users' lookups |
-| Reproducibility | `docker compose up` brings up the full stack; eval results reproduce from the repo |
+| Reproducibility | `docker compose up` brings up the full stack; the labelled set's results reproduce from the repo |
 
-Detection-rate targets will be set after the first baseline eval run, not guessed upfront.
+Detection is measured on the labelled set (`evals/`), which runs in CI.
 
 ## Users, roles and permission model
 
@@ -154,7 +154,7 @@ flowchart TB
     kc["<b>Keycloak</b><br/>OAuth 2.1, roles, scopes"]
     api["<b>App API</b><br/>FastAPI: jobs, RBAC, keys"]
     mcp["<b>MCP servers</b><br/>FastMCP: tools, scopes, limits"]
-    dm["<b>Decision model</b><br/>Guards and eval scores"]
+    dm["<b>Decision model</b><br/>Guards"]
     agent["<b>Agent workers</b><br/>LangGraph pipeline + guards"]
     llm["<b>LLM providers</b><br/>Ollama, vLLM or APIs"]
     tw["<b>Tool workers</b><br/>Diff, scan, sandbox"]
@@ -355,7 +355,7 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 - Envelope encryption: a master key encrypts a per-record data key, which encrypts the user's API key.
 - The UI shows only the last four characters; keys are never returned by the API.
 - Redis job payloads carry a provider-config reference, never the key. The worker decrypts it in memory for the job's duration.
-- Logs and traces redact authorization headers explicitly.
+- Logs redact authorization headers explicitly.
 
 ### Scheduling and cost
 
@@ -364,7 +364,7 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 - Tokens and estimated cost are recorded per job; step and token budgets protect users who bring paid API keys from runaway loops.
 - Users are told in the UI that tool outputs, including package code, are sent to their chosen provider.
 
-## Guardrails and evals
+## Guardrails
 
 Guardrails sit in two layers because external MCP clients bypass our pipeline: server-side guards always run, pipeline guards run only inside our agent. The decision model is an open Jev-style model (SemIf, Laya or Jevlike) served behind a `DecisionModel` interface, so it can be swapped or replaced by Jev's hosted API.
 
@@ -385,15 +385,7 @@ Guardrails sit in two layers because external MCP clients bypass our pipeline: s
 | Tool-call guard | Is this call relevant to the original query and within policy? | Skip the call and tell the model why |
 | Output guard | Is every claim backed by a tool result, is the verdict consistent with the evidence, and is it no lower than the rule floor? | Regenerate once, then mark "needs review" |
 
-Each guard returns a typed decision with a probability. Thresholds live in versioned policy files, and every decision is stored on the trace.
-
-### Evals
-
-- **Dataset:** known-malicious packages from public research datasets, historical incidents (litellm 1.82.8 among them) evaluated with only the data available at the time, and popular known-good packages.
-- **Metrics:** verdict accuracy, false-negative rate (the costly error), steps and wall time per job, token cost, guard firing rate and guard precision.
-- **Model leaderboard:** the same dataset runs against every supported model, from a local 4B model to frontier APIs, and results are published in the repo.
-- **Trajectory scoring:** the decision model scores each step ("was this tool call necessary?"); a sample is checked by hand each run to calibrate it.
-- **Gate:** a change to prompts, tools or guard policy that raises the false-negative rate fails CI.
+Each guard returns a typed decision with a probability. Thresholds live in versioned policy files, and every decision is stored with the run (`guard_decisions`).
 
 ## Authentication, RBAC and rate limiting
 
@@ -454,7 +446,7 @@ Every transition is a row update in Postgres with a timestamp, so the UI, the AP
 
 - **Idempotency.** Each tool execution has a key of `(job_id, step, tool, args_hash)`; a retried step returns the stored result instead of rerunning a 3-minute sandbox. On a resumed run (DS-63), a step looks up its key before calling anything: a stored result or failure is returned as it was; a slow tool's job, stored as soon as the server hands it out, is polled again rather than resubmitted (and submitted once more only if it's gone); a quick call cut off mid-way is repeated, since DepScout's tools are read-only.
 - **Retries.** Transient errors (network, 429, worker crash) retry with exponential backoff and jitter, up to a per-tool limit.
-- **Dead-letter queue.** Jobs that exhaust retries move to a DLQ with the full error and trace link; admins can inspect and replay them.
+- **Dead-letter queue.** Jobs that exhaust retries move to a DLQ with the full error; admins can inspect and replay them.
 - **Heartbeats and timeouts.** Workers heartbeat while running; a job whose heartbeat stops is reclaimed by another worker.
 - **Durable agent state.** LangGraph's Postgres checkpointer saves state after every node, with `thread_id = job_id`, so a reclaimed job resumes from its last completed step.
 - **Admission control.** When a queue is over its depth limit, new jobs are accepted as `queued` with a position, or rejected with retry-after for that tool class; the system degrades instead of falling over.
@@ -478,7 +470,7 @@ Postgres holds nine core tables; users and roles themselves live in Keycloak and
 | `jobs` | id, owner\_sub, owner\_teams, session\_ref, query, state, model\_config\_snapshot (JSON), cost, agent\_credential (sealed), created\_at, finished\_at | One row per assessment; `session_ref` is the sign-in it came from (DS-59) |
 | `job_steps` | job\_id, step, node, tool, args\_hash, status, tool\_job\_id, started\_at, duration\_ms | Idempotency key = (job\_id, step, tool, args\_hash); `tool_job_id` is a slow tool's job, polled again on resume (DS-63) |
 | `tool_results` | step\_id, result (JSONB), untrusted\_flags, size\_bytes | Large artifacts go to object storage, referenced by key |
-| `guard_decisions` | job\_id, step, guard, decision, probability, policy\_version | Feeds evals and audits |
+| `guard_decisions` | job\_id, step, guard, decision, probability, policy\_version | Audits, and tuning the guards' thresholds |
 | `reports` | job\_id, outcome, floor, summary, claims (JSONB, each with evidence step IDs) | Exposed as `report://{id}`; the outcome is never below the floor (ADR-0005) |
 | `policies` | team\_id, kind (allowlist/blocklist/guard), body, version | Versioned, never edited in place |
 
@@ -493,7 +485,7 @@ Six pieces are designed to be used without the rest of DepScout, each published 
 | `depscout-mcp` (the MCP server) | MCP server for Claude Desktop, Cursor or any client | `uvx depscout-mcp`, Docker image | Tool core; Redis only for remote mode |
 | `depscout-core` | Python library for package checks inside scripts or CI | `pip install depscout-core` | Nothing project-specific |
 | `depscout-sandbox` | Isolated installer that reports file, network and process behaviour | Docker image | Container runtime |
-| `depscout-guards` | Guardrail and eval library over any Jev-style decision model | `pip install depscout-guards` | A decision-model endpoint |
+| `depscout-guards` | Guardrail library over any Jev-style decision model | `pip install depscout-guards` | A decision-model endpoint |
 | `depscout-agent` | Headless pipeline: query in, JSON report out, against any MCP server | CLI + Docker image | MCP server URL, model config |
 | `depscout-ci` | GitHub Action that assesses new dependencies in a pull request | GitHub Action | `depscout-mcp` endpoint |
 
@@ -511,11 +503,11 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 
 | Responsibility | Choice | Why | Wrapped by |
 | --- | --- | --- | --- |
-| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, arq-backed jobs via `JobRunner`, OTEL spans | `mcp-server` package |
+| MCP servers | FastMCP 4.x, pinned (ADR-0002) | Auth providers, scopes, `require_roles`, arq-backed jobs via `JobRunner` | `mcp-server` package |
 | Agent orchestration | LangGraph | Explicit graph, Postgres checkpointing, interrupts, recursion limits | `agent` package |
 | MCP tools into the agent | The MCP SDK's own client (Streamable HTTP) | Calls DepScout's tools with the user's token; not langchain-mcp-adapters, which needs `mcp` below 2.0 while FastMCP 4 needs 2.x (DS-61) | `agent` package |
 | Model access | LangChain chat models (`init_chat_model`) | Covers OpenAI, Anthropic, Ollama, any OpenAI-compatible endpoint | `ModelProvider` |
-| Decision model | SemIf, Laya or Jevlike (open), Jev API optional | Typed choices and scores for guards and evals | `DecisionModel` |
+| Decision model | SemIf, Laya or Jevlike (open), Jev API optional | Typed choices and scores for the guards | `DecisionModel` |
 | App API | FastAPI, Pydantic, SQLAlchemy 2, Alembic | Async, typed, mature | `api` app |
 | Identity | Keycloak | Roles, scopes, OAuth 2.1, OIDC for the UI | Config only |
 | Pipeline queue | arq on Redis, JSON only (decided 2026-11-14) | Same library as the tool queue; lightweight async workers | `JobRunner` |
@@ -524,7 +516,6 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Scanners | GuardDog (separate locked environment), OSV.dev API | Malicious-package heuristics and advisories; Semgrep deferred (GuardDog 3.x no longer needs it) | `core` tools |
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |
 | Local LLM runtime | Ollama (dev), vLLM (scale) | Easy local start, high-throughput serving later | Provider config |
-| Tracing and evals | Langfuse (self-hosted), OpenTelemetry, Prometheus, Grafana | Traces, datasets, scores, metrics | `observability` |
 | Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Kept simple in Phase 3 (plain CSS; shadcn/ui and Tailwind come with Phase 5's refinement, DS-64), refined in Phase 5 (UI) | `web` app |
 | Tooling | uv, Ruff, mypy, pytest, k6, pre-commit | Fast, strict, reproducible | CI |
 | Deployment | Docker Compose (dev), Helm + KEDA (scale) | Same images everywhere; autoscale on queue depth | `deploy/` |
@@ -558,7 +549,7 @@ depscout/
 │   │   ├── prompts.py
 │   │   └── cli.py             # depscout-agent: a request in, a JSON report out
 │   ├── llm-providers/         # depscout_llm: settings, profiles, ModelProvider, tool-call checks, probe, fake model
-│   ├── guards/                # DecisionModel interface, guard policies, eval runner
+│   ├── guards/                # DecisionModel interface, guard policies
 │   │   └── policies/          # versioned threshold files
 │   ├── sandbox/               # sandbox image, honeytokens, capture agent
 │   └── store/                 # Postgres tables and Alembic migrations for assessment runs (DS-57)
@@ -573,15 +564,12 @@ depscout/
 │   └── web/                   # React SPA
 ├── deploy/
 │   ├── compose/               # docker-compose.yml (MCP stack), docker-compose.app.yml (+ web app, agent), Caddyfile, keycloak realm, redis ACL rules, .env.example
-│   ├── helm/                  # chart per service, KEDA ScaledObjects
-│   └── grafana/               # dashboards as code
-├── evals/
-│   ├── datasets/              # malicious, incidents (litellm-1.82.8), known-good
-│   ├── runs/                  # results per model and date
-│   └── leaderboard.md
+│   └── helm/                  # chart per service, KEDA ScaledObjects
+├── evals/                     # the labelled set: known-good, synthetic, incidents (litellm 1.82.8), failures
+│   └── datasets/              # recordings and incident reports the cases replay
 ├── loadtests/                 # k6 scripts
 ├── docs/                      # architecture decisions (ADRs), threat model, runbooks
-├── .github/workflows/         # lint, test, evals gate, image build with digest pinning
+├── .github/workflows/         # lint, test, the labelled set, image build with digest pinning
 ├── pyproject.toml             # uv workspace root
 └── uv.lock                    # hashes for every dependency
 ```
@@ -615,20 +603,8 @@ A supply-chain security tool that gets compromised through its own dependencies 
 ### Secrets and data
 
 - User API keys use envelope encryption; the master key comes from the environment or a KMS.
-- Logs and traces redact tokens and keys; OTEL HTTP instrumentation is configured not to record auth headers.
+- Logs redact tokens and keys.
 - A written threat model in `docs/threat-model.md` covers the MCP servers, sandbox, agent and secrets store.
-
-## Observability
-
-One trace ID follows each assessment from the HTTP request through Redis, the agent, every MCP call and every tool worker, so any slow or failed job can be opened as a single timeline.
-
-- **Traces:** OpenTelemetry in every service, with context propagated through job payloads. FastMCP emits MCP spans natively; LangGraph runs report to Langfuse, linked by job ID.
-- **Metrics (Prometheus):** queue depth and age per queue, job duration by state, tool latency and error rate per tool, rate-limit rejections, guard firing rate, LLM tokens and cost per provider, sandbox container count.
-- **Logs:** structured JSON with job\_id, trace\_id, user\_sub and tool on every line; secrets redacted at the logger.
-- **Dashboards:** Grafana dashboards stored as code in `deploy/grafana/`: system health, queues, per-tool performance, LLM usage, eval trends.
-- **Alerts:** oldest-job age above threshold, DLQ growth, error-rate spikes per tool, guard false-negative regressions from the nightly eval run.
-
-Queue depth and oldest-job age double as the autoscaling signals described in the scaling path.
 
 ## Scaling path
 
@@ -662,10 +638,10 @@ flowchart LR
     p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, local LLM<br/>FastAPI backend-for-frontend<br/>Simple React app, Postgres<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
-    p4["<b>4. Guards and evals</b><br/>Decision-model guards<br/>Eval dataset + leaderboard<br/>Langfuse, per-user API keys<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
-    p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions, eval results<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
-    p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>OTEL, Grafana, alerts<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
-    p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, evals reproduce</i>"]
+    p4["<b>4. Guardrails</b><br/>Decision-model guards<br/>Per-user API keys<br/>◆ <i>litellm 1.82.8 flagged using day-one data only</i>"]
+    p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
+    p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
+    p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, the labelled set reproduces</i>"]
 
     p1 --> p2 --> p3 --> p4 --> p5 --> p6 --> p7
 ```
@@ -677,10 +653,10 @@ flowchart LR
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
 | 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 6) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline with a local Ollama model (BYO-LLM interface); FastAPI as a backend-for-frontend; arq pipeline queue with agent workers; Postgres checkpointing; a simple React app | Killed worker resumes job with no duplicate tool runs |
-| 4. Guards and evals | Decision-model guards; eval dataset + leaderboard; CI gate on false negatives; Langfuse; per-user API keys | litellm 1.82.8 flagged using day-one data only |
-| 5. UI | Refine the web app: usability, guard decisions and eval results, accessibility | Set when the phase starts |
-| 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; OTEL, Grafana, alerts; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
-| 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, evals reproduce |
+| 4. Guardrails | Decision-model guards; per-user API keys | litellm 1.82.8 flagged using day-one data only |
+| 5. UI | Refine the web app: usability, guard decisions, accessibility | Set when the phase starts |
+| 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
+| 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, the labelled set reproduces |
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
@@ -690,11 +666,11 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| Small local models call tools unreliably | Failed or low-quality assessments | Schema validation with one repair attempt, capability profiles, composite tool fallback, leaderboard to set expectations |
+| Small local models call tools unreliably | Failed or low-quality assessments | Schema validation with one repair attempt, capability profiles, composite tool fallback |
 | MCP tasks spec and FastMCP 4 keep changing | Rework of long-running tool code | `JobRunner` wrapper, job-ID fallback tools, FastMCP pinned to an exact 4.x version |
 | Sandbox escape or abuse | Host compromise, attacks on third parties | Hardened container, egress proxy, strict scope and quota, gVisor later |
 | Prompt injection via package content | Hijacked agent, misleading report | Server-side sanitization, tool-call guards, scope filtering, output grounding check |
-| Decision-model guards miscalibrated | Missed threats or too many false alarms | Hand-checked samples per eval run, thresholds in versioned policy, CI gate on false negatives |
+| Decision-model guards miscalibrated | Missed threats or too many false alarms | Thresholds in versioned policy; labelled injection and known-good fixtures in CI |
 | Registry and GitHub API rate limits | Slow or failed lookups at scale | Caching with TTLs, conditional requests, per-upstream rate limiters. Today (DS-44): per-process caches for PyPI, OSV and GitHub answers, and a SHA-256-keyed release-file cache in the worker; a shared Redis cache for answers waits for per-role Redis users |
 | Scope creep across ecosystems | Nothing finished well | PyPI only |
 | Plan proves infeasible (signals too weak or noisy) | Effort spent on infrastructure for a product that does not work | Phase 1 is a short feasibility check on labelled packages before any infrastructure is built |
@@ -703,5 +679,4 @@ Phase 1 is a short feasibility check: can DepScout reliably assess one PyPI pack
 
 - [ ] Which open decision model to standardise on (SemIf, Laya or Jevlike) after a small bake-off on the guard tasks?
 - [x] arq or Taskiq for the pipeline queue? arq, JSON only, like the tool queue (Phase 3 kickoff, 2026-11-14).
-- [ ] Which public malicious-package datasets permit redistribution in the repo, and which must be fetched at eval time?
 - [ ] Should team admins be able to approve individual `sandbox_install` requests via LangGraph interrupts, or only grant the scope?

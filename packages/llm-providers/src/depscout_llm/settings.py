@@ -13,7 +13,7 @@ DEFAULT_MODEL = "qwen3.5:4b"  # DS-54
 DEFAULT_BASE_URL = "http://ollama:11434"  # Ollama's own API, not /v1 (DS-54)
 DEFAULT_CONTEXT = 16384
 # LangChain's tracing switches: on, they'd send prompts and package text to LangSmith, an outside
-# service. DepScout's tracing is self-hosted (Langfuse, Phase 4), so they must stay off.
+# service, so they must stay off.
 TRACING_VARIABLES = ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")
 
 
@@ -35,7 +35,7 @@ class LlmSettings:
             if env.get(name, "").strip().lower() == "true":
                 raise SettingsError(
                     f"{name} is on: LangSmith tracing would send prompts and package text to an "
-                    "outside service; turn it off (DepScout's tracing is self-hosted, Phase 4)"
+                    "outside service; turn it off"
                 )
         allowed = tuple(
             p.strip()

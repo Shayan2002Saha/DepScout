@@ -4592,8 +4592,8 @@ reported a release that doesn't exist as fine, though told the rules said `avoid
 enforced in code, neither can make DepScout call a package safer than its fixed rules do. External
 MCP clients calling `assess_package` get the rules' outcome directly.
 
-**Later phases:** a second model checking the agent's steps and claims, tracing with Langfuse, and
-per-user API keys for other providers come in Phase 4; a refined interface in Phase 5; the sandbox
+**Later phases:** a second model checking the agent's steps and claims, and per-user API keys for
+other providers come in Phase 4; a refined interface in Phase 5; the sandbox
 (with MinIO) and DPoP in Phase 6.
 
 ### 6.4 The development stack for Phase 3 (DS-56)
@@ -5042,7 +5042,6 @@ tests will too.
 own tracing service. It sends nothing unless switched on with an environment variable
 (`LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2`), but switched on it would send prompts and package
 text to an outside service. So DepScout's model settings refuse to start if either is on.
-DepScout's tracing will be self-hosted (Langfuse, Phase 4).
 
 **New packages,** all from before the workspace's date limit (2026-10-01): `langchain-core` 1.6.6
 and `langchain-ollama` 1.1.0, with Ollama's client 0.6.3 (the same client and connector DS-54
