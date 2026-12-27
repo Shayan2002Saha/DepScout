@@ -52,7 +52,7 @@ Three live runs had recommended releases the model never looked at, one of them 
   fixed rules say. A model can still make a report stricter than it should be; the prompt carries
   the outcome definitions to keep that in check (DS-54), and the labelled set measures it (DS-66).
 - The rules remain the part to get right: a miss in the rules (the two known misses, EXPLANATION
-  §7.1) is only caught if the model escalates.
+  §8.1) is only caught if the model escalates.
 - Every run pays for a full `assess_package`, including its static scan, before the model starts.
 - Checking that a claim is *supported* by its evidence, beyond naming a called tool and an exact
   link, needs a decision model and comes with Phase 4's guards.

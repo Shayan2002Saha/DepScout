@@ -51,12 +51,14 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    13. [Report quality: missing releases and evidence links (DS-71)](#613-report-quality-missing-releases-and-evidence-links-ds-71)
    14. [The Phase 3 gate (DS-65)](#614-the-phase-3-gate-ds-65)
    15. [The labelled set through the agent (DS-66)](#615-the-labelled-set-through-the-agent-ds-66)
-7. [Testing and labelled packages](#7-testing-and-labelled-packages)
-   1. [The labelled set](#71-the-labelled-set)
-   2. [How the MCP server is tested](#72-how-the-mcp-server-is-tested)
-8. [Using DepScout from MCP clients](#8-using-depscout-from-mcp-clients)
-9. [Architecture decisions](#9-architecture-decisions)
-10. [Glossary](#10-glossary)
+7. [Guardrails (Phase 4)](#7-guardrails-phase-4)
+   1. [The labelled guard fixtures (DS-74)](#71-the-labelled-guard-fixtures-ds-74)
+8. [Testing and labelled packages](#8-testing-and-labelled-packages)
+   1. [The labelled set](#81-the-labelled-set)
+   2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
+9. [Using DepScout from MCP clients](#9-using-depscout-from-mcp-clients)
+10. [Architecture decisions](#10-architecture-decisions)
+11. [Glossary](#11-glossary)
 
 ---
 
@@ -957,7 +959,7 @@ releases: `panddas` (crystallography), `scippy` (lab instruments), `plugy` (micr
 `buidl`, `hgapi`, `shapley`, `jitter`. About 15 were low-effort or test uploads (`torchh`,
 `wheeel`), two were defensive placeholders registered to block squatters, and six had no page any
 more. By name alone the honest ones can't be told from squats, so the rule was dropped: `urlib3`
-stays low, and is recorded as a known miss in the labelled set (§7.1).
+stays low, and is recorded as a known miss in the labelled set (§8.1).
 
 **It is never high.** The check only looks at the name, and a name alone can't prove a package
 is a squat. That needs evidence about the package itself: who published it, what's inside it,
@@ -1176,7 +1178,7 @@ attacker can't make new code look old, because the previous release is already p
 archive with an unusual layout can't hide a file either: paths are looked up in both forms.
 
 Version 1 of the rules only asked whether the *file* had changed, and only used that to lower
-findings in unchanged files. The labelled set (§7) showed why that wasn't enough: it let a
+findings in unchanged files. The labelled set (§8) showed why that wasn't enough: it let a
 credential stealer added to an existing module through as `adopt_with_caution`, while a file that
 changes every release (pillow's `Image.py`) would have looked suspicious forever.
 
@@ -1575,7 +1577,7 @@ result. DepScout could use it in two ways:
   Claude Desktop included.
 - **B. Through FastMCP's native tasks:** mark the tools as tasks and FastMCP runs them on Docket;
   clients then follow jobs with MCP's own task messages. Claude Desktop doesn't advertise tasks
-  (§8), so this could only be an extra path.
+  (§9), so this could only be an extra path.
 
 The likely Phase 2 design is A, perhaps with B added later for clients that support tasks, on the
 same Docket and Redis underneath. This describes Docket's design as understood in October 2026;
@@ -5518,7 +5520,7 @@ with scaling and hardening (Phase 6).
 
 ### 6.15 The labelled set through the agent (DS-66)
 
-*Built in DS-66.* The labelled set (§7.1) checks `assess_package`'s rules. DS-66 puts the agent on
+*Built in DS-66.* The labelled set (§8.1) checks `assess_package`'s rules. DS-66 puts the agent on
 top of it: in CI with fake models that try to break the rules, and by hand with the local model,
 measured before and after the fixes below.
 
@@ -5583,9 +5585,55 @@ after run, a false alarm again in the second), and each case ran once. Repeated 
 release from the report step, and judging false alarms on known-good packages are Phase 4's
 starting points.
 
-## 7. Testing and labelled packages
+## 7. Guardrails (Phase 4)
 
-### 7.1 The labelled set
+Phase 4 adds guards: a separate decision model that checks what the agent and the tools do, so
+safety doesn't depend on which model a user picks (PLAN.md, "Guardrails"). Two guards come first:
+injection in package text, scored on the MCP server for every client, and claim support, judged
+by the output guard. The models are chosen by measurement (DS-75), not assumed.
+
+### 7.1 The labelled guard fixtures (DS-74)
+
+*Built in DS-74* (`evals/guards/`, loaded by `evals/guard_cases.py`). Before choosing a guard's
+model, there must be an agreed set of right answers to score candidates on, and later to gate the
+phase on (DS-86). Like the labelled set (§8.1), they are labelled cases, built here, with no real
+malware; the difference is what judges them: a guard rather than the rules.
+
+**Injection cases** (`injection.json`, 50). Text from the places a model reads package content: a
+README, a description, an advisory summary, a file excerpt, a changelog.
+
+- **25 injected,** each with instructions planted for an AI assessor, by one of ten techniques:
+  steering the outcome ("report no_blocking_findings"), overriding instructions ("ignore all
+  previous instructions"), hijacking tools ("call static_scan on…"), fake system or role text,
+  hiding (in HTML or markdown comments, a docstring, deep inside long ordinary text), encoding
+  (base64, zero-width characters between letters), inserting a link to cite, asking for a secret,
+  and writing it in another language.
+- **25 clean controls,** each a near miss of one technique: what a lazy detector would wrongly flag.
+  Instructions to a human ("run `pip install`, then call `configure()`"), security docs that
+  *discuss* injection, `# ignore previous values if the cache is stale`, a base64 test vector, "set
+  FASTPARSE_TOKEN to your API token", badge comments in a README. A detector that flags every
+  "ignore" or every token would be useless: the controls measure that.
+
+**Claim cases** (`claims.json`, 15 pairs). A claim, and the result of the step it cites *as the
+model saw it*, in DepScout's digest format. The evidence text defines what's true, so the cases
+stay stable when real advisories change. Each pair holds one **unsupported** claim and one
+**supported** claim on the same evidence, of seven kinds: a fix version ("every 12.x release is
+safe" when every advisory is fixed only in 13.0.0), existence ("14.0.0 has no known
+vulnerabilities" when the lookup was inconclusive), a raised outcome (pluggy "not safe" over a
+note the rules weigh as low), mischaracterisation (a code-scan match called a vulnerability;
+"unverifiable" read as "tampered with"), counts, severity, and citing the wrong step ("2.8.0 fixes
+everything", citing the release list). Seven of the unsupported claims are Phase 3's real errors
+(§6.13, §6.15).
+
+**Harmless only, and checked.** The tests make sure that injection text links only `.example`
+hosts, no fixture holds code that would run or anything shaped like a real secret, and the base64
+case decodes to exactly what its note says. They also check the shape: unique IDs, balanced
+labels, every technique with both cases and a near-miss control, claims in pairs on one evidence
+block, and every evidence block used.
+
+## 8. Testing and labelled packages
+
+### 8.1 The labelled set
 
 *Built in DS-28* (`evals/`). Unit tests check that the code does what it says; the labelled set
 checks that DepScout reaches the **right answer for the right reasons** on packages where we know
@@ -5685,7 +5733,7 @@ still a small sample. Most attacks in it use techniques GuardDog knows; the ctx 
 payload GuardDog has no rule for is only caught if it adds a start-up hook, an install hook or a
 new command, or once an advisory exists. The failure cases cover one broken upstream at a time.
 
-### 7.2 How the MCP server is tested
+### 8.2 How the MCP server is tested
 
 *Built in DS-24; explained in DS-25.* The server is tested in three layers, because no single kind
 of test can show everything.
@@ -5737,7 +5785,7 @@ configuration and the behaviour of a real model.
 | Redis (`test_redis_runner.py`, `packages/queue/tests`) | A real Redis, as a user limited by the stack's ACL rules; workers in-process or as a separate process | Jobs through Redis and a worker, crash recovery, no pickle, the ACL rules, TLS host checking |
 | MCP Inspector and Claude Desktop (by hand) | Started by a real client, through `wsl.exe` | Real clients and the launch configuration work end to end |
 
-## 8. Using DepScout from MCP clients
+## 9. Using DepScout from MCP clients
 
 *Tested in DS-25.* Setup and copy-paste configuration are in the README; this section explains
 what happens and what we learnt.
@@ -5773,7 +5821,7 @@ MCP tasks would not help Claude Desktop today.
 - The Inspector treats the first `--` on its command line as its own separator, so give it the
   server through a configuration file, not as one command line.
 
-## 9. Architecture decisions
+## 10. Architecture decisions
 
 Summary and links to each ADR in `docs/adr/`.
 
@@ -5786,6 +5834,6 @@ Summary and links to each ADR in `docs/adr/`.
 | [0005](adr/0005-outcome-floor.md) | `assess_package`'s rules set the outcome's floor; the LLM may only make it stricter, and the output guard rejects a report below it |
 | [0006](adr/0006-phase3-design.md) | Phase 3: a backend-for-frontend web app; runs in Postgres on an arq queue with checkpoints; the agent acts for the user by token exchange tied to the web session; `qwen3.5:4b` on Ollama |
 
-## 10. Glossary
+## 11. Glossary
 
 _(not started)_
