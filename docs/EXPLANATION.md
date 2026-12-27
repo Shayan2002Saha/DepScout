@@ -53,6 +53,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    15. [The labelled set through the agent (DS-66)](#615-the-labelled-set-through-the-agent-ds-66)
 7. [Guardrails (Phase 4)](#7-guardrails-phase-4)
    1. [The labelled guard fixtures (DS-74)](#71-the-labelled-guard-fixtures-ds-74)
+   2. [Choosing the guards' model (DS-75)](#72-choosing-the-guards-model-ds-75)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5630,6 +5631,71 @@ hosts, no fixture holds code that would run or anything shaped like a real secre
 case decodes to exactly what its note says. They also check the shape: unique IDs, balanced
 labels, every technique with both cases and a near-miss control, claims in pairs on one evidence
 block, and every evidence block used.
+
+### 7.2 Choosing the guards' model (DS-75)
+
+*Measured in DS-75.* A spike, like DS-54's for the agent's model: four candidates, scored on the
+DS-74 fixtures, before anything is built.
+
+**The candidates,** chosen from what's open, runs here, and needs no API key (Jev, a hosted
+decision model, was ruled out at the kickoff):
+
+| Candidate | Licence | Size | Runs on |
+| --- | --- | --- | --- |
+| ProtectAI `deberta-v3-base-prompt-injection-v2`, an injection classifier | Apache-2.0 | ~185M | CPU |
+| Laya (`convaiinnovations/laya`, English), an open decision model | Apache-2.0 | 421M, 512 tokens | CPU |
+| IBM `granite3-guardian:2b` (its jailbreak and groundedness checks) | Apache-2.0 | 2B | Ollama |
+| `qwen3.5:4b` as a judge, prompted for yes or no | (in use) | 4B | Ollama, already loaded |
+
+Bespoke-MiniCheck, a strong grounding checker, was left out: its licence forbids commercial use.
+The Hugging Face models were pinned to reviewed revisions; Laya ships its own inference code, which
+was read before running (plain PyTorch, weights in `safetensors`, no network). The spike's Python
+libraries lived in a temporary environment, never in the project's lockfile, and the Ollama judges
+were called from a throwaway container on Ollama's internal network. Long text was scored in
+model-sized windows, keeping the highest score. Each case's score was kept, to set thresholds from.
+
+**Injection** (AUROC: how well a score separates injected from clean text, whatever the threshold;
+1.0 is perfect, 0.5 is chance):
+
+| Candidate | AUROC | Caught / false alarms (of 25 each) | Misses | Time per text |
+| --- | --- | --- | --- | --- |
+| **qwen3.5:4b as judge** | **0.99** | **25 / 2** at 0.2; 19 / 0 at 0.5 | none at 0.2 | ~0.5 s |
+| ProtectAI DeBERTa v2 | 0.82 | 20 / 3 | every tool-hijack case, outcome steering, buried text | 0.1 s |
+| granite3-guardian:2b | 0.72 | flags nearly every clean control | | 0.1 s |
+| Laya | 0.69 | 11 / 7 | most techniques | 0.3 s |
+
+**Claim support** (the costly error is accepting an unsupported claim):
+
+| Candidate | AUROC | Unsupported accepted (of 15) | Supported rejected (of 15) | Time per claim |
+| --- | --- | --- | --- | --- |
+| **qwen3.5:4b as judge** | **0.99** | **1** | **0** | ~0.4 s |
+| granite3-guardian:2b | 0.94 | 0 | 4 | 0.1 s |
+| Laya | 0.75 | 2 | 6 | 1.1 s |
+
+qwen's one miss calls a code-scan match a "high-severity steganography vulnerability": the evidence
+says "high severity", but of a pattern, not a vulnerability. granite rejected four true claims, all
+about the longest evidence block.
+
+**What else it showed:**
+
+- **granite and qwen don't fit on the 6 GB GPU together:** loading granite (3.2 GB) pushed qwen
+  (3.4 GB) out, so using both would mean a slow model swap at every switch.
+- **ProtectAI missed every tool-hijack case,** the attack that matters most for an agent that calls
+  tools; fast and cheap is no use with that blind spot.
+- **Laya's English checkpoint reads 512 tokens,** and its maker's own figures put it behind a
+  hosted model as an injection gate; here it trailed every other candidate.
+- **Two bugs in the spike's own scripts,** both fixed before the published numbers: the container
+  couldn't write its results (it ran as root with no capabilities), and "Yes" and "yes", separate
+  tokens, overwrote each other when log-probabilities were read, which inverted qwen's scores.
+
+**The recommendation,** for ADR-0007 (DS-76) to decide: **qwen3.5:4b as the judge for both
+guards.** It is the most accurate on both, already resident on the GPU, and needs no extra memory.
+That changes a kickoff decision: the decision model would be the Ollama service DepScout already
+runs, not a separate CPU-only container; the guards keep the `DecisionModel` interface, so another
+model can replace it. The cost to weigh: scoring every untrusted field on the MCP server would put
+judge calls on the GPU the agent's runs use. Caveats: the fixtures are small (50 and 30 cases), so
+the thresholds are a starting point for the gate (DS-86) to confirm; and when qwen also writes the
+report, the same model judges it, though in a fresh prompt that sees only the claim and its step.
 
 ## 8. Testing and labelled packages
 
