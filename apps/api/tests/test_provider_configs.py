@@ -108,7 +108,7 @@ def test_only_an_allowed_address_is_accepted(h: RunsHarness, address: str) -> No
 
 def test_a_provider_that_isnt_built_is_refused(h: RunsHarness) -> None:
     h.sign_in()
-    assert add(h, provider="openai").status_code == 400
+    assert add(h, provider="anthropic").status_code == 400
 
 
 def test_a_key_isnt_taken_where_there_is_no_master_key(db_url: str) -> None:
@@ -203,5 +203,5 @@ def test_the_api_and_the_worker_judge_configs_alike(env: dict[str, str]) -> None
     api, worker = ConfigPolicy.from_env(env), LlmSettings.from_env(env)
     for provider in ("ollama", "openai", "anthropic"):
         for address in (None, "http://ollama:11434", "http://gpu:11434", "https://llm.example",
-                        "http://keycloak:8080"):  # fmt: skip
+                        "http://keycloak:8080", "https://api.openai.com/v1"):  # fmt: skip
             assert api.problem(provider, address) == worker.user_config_problem(provider, address)

@@ -32,7 +32,8 @@ from depscout_store.secrets import MasterKey, SecretError, seal_key
 from depscout_store.tables import FINISHED_STATES, Job, ProviderConfig
 
 KNOWN = ("ollama", "openai", "anthropic")  # depscout_llm.settings.PROVIDERS
-BUILT = ("ollama",)  # depscout_llm.settings.BUILT
+BUILT = ("ollama", "openai")  # depscout_llm.settings.BUILT
+HOSTED = {"openai": "https://api.openai.com/v1"}  # depscout_llm.settings.HOSTED
 DEFAULT_BASE_URL = "http://ollama:11434"
 MAX_CONFIGS = 20  # per user
 MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$"
@@ -51,13 +52,18 @@ class ConfigPolicy:
     def providers(self) -> tuple[str, ...]:
         return tuple(p for p in self.allowed_providers if p in BUILT)
 
+    def address(self, provider: str, base_url: str | None) -> str:
+        """Its own address, else the hosted provider's public one, else the instance's."""
+        return (base_url or HOSTED.get(provider) or self.base_url).rstrip("/")
+
     def problem(self, provider: str, base_url: str | None) -> str | None:
-        """Why a config isn't allowed here, or None. No base URL means the instance's own."""
+        """Why a config isn't allowed here, or None."""
         if not self.allow_user_keys:
             return "this instance doesn't allow users' own model settings"
         if provider not in self.providers():
             return f"the provider {provider!r} isn't available on this instance"
-        if (base_url or self.base_url).rstrip("/") not in self.base_urls():
+        address = self.address(provider, base_url)
+        if address not in self.base_urls() and address != HOSTED.get(provider):
             return "that address isn't one this instance allows"
         return None
 
@@ -149,7 +155,7 @@ class ConfigStore:
             if master is None:
                 raise SecretError("keys can't be stored on this server")
             sealed = seal_key(master, config_id, request.api_key.get_secret_value())
-        base_url = (request.base_url or policy.base_url).rstrip("/")
+        base_url = policy.address(request.provider, request.base_url)
         async with self.session.begin() as session:
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:owner, 83))"),

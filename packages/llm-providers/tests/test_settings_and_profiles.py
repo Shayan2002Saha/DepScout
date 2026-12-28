@@ -5,6 +5,7 @@ import pytest
 from depscout_llm.profiles import CAUTIOUS, PROFILES, profile_for
 from depscout_llm.provider import (
     OllamaProvider,
+    OpenAICompatibleProvider,
     ProviderUnavailable,
     provider_from_config,
     provider_from_settings,
@@ -89,7 +90,7 @@ def test_ollamas_judge_answers_in_a_word_with_log_probabilities() -> None:
 @pytest.mark.parametrize("name", ["openai", "anthropic"])
 def test_other_providers_are_known_but_not_available_yet(name: str) -> None:
     settings = LlmSettings(provider=name, allowed_providers=("ollama", name))
-    with pytest.raises(ProviderUnavailable, match=r"isn.t available yet"):
+    with pytest.raises(ProviderUnavailable, match="can't be the instance's default"):
         provider_from_settings(settings)
 
 
@@ -123,8 +124,9 @@ def test_a_users_config_may_only_point_at_an_allowed_address() -> None:
 
 
 def test_a_users_config_needs_a_built_and_allowed_provider() -> None:
-    settings = LlmSettings(allow_user_keys=True, allowed_providers=("ollama", "openai"))
-    assert "isn't available" in str(settings.user_config_problem("openai", settings.base_url))
+    settings = LlmSettings(allow_user_keys=True, allowed_providers=("ollama", "anthropic"))
+    assert "isn't available" in str(settings.user_config_problem("anthropic", None))  # not built
+    assert "isn't available" in str(settings.user_config_problem("openai", None))  # not allowed
     assert "isn't available" in str(settings.user_config_problem("vllm", settings.base_url))
 
 
@@ -137,3 +139,49 @@ def test_a_users_config_builds_its_provider_with_the_key_kept_out_of_sight() -> 
     assert chat.client_kwargs["headers"] == {"Authorization": "Bearer sk-secret-1234"}  # type: ignore[attr-defined]
     with pytest.raises(ProviderUnavailable, match="address"):
         provider_from_config(settings, "ollama", "qwen3:8b", "http://keycloak:8080", None)
+
+
+# --- The OpenAI-compatible provider (DS-84) ---------------------------------------------------
+
+OPENAI = LlmSettings(
+    allow_user_keys=True,
+    allowed_providers=("ollama", "openai"),
+    allowed_base_urls=("http://ollama:11434", "http://ollama:11434/v1"),
+)
+
+
+def test_openai_without_an_address_means_its_public_one_and_is_always_allowed() -> None:
+    assert OPENAI.address("openai", None) == "https://api.openai.com/v1"
+    assert OPENAI.user_config_problem("openai", None) is None
+    assert OPENAI.user_config_problem("openai", "http://ollama:11434/v1") is None
+    assert OPENAI.user_config_problem("openai", "http://keycloak:8080/v1") is not None
+    # Ollama's own provider has no public address: without one, it's the instance's server.
+    assert OPENAI.address("ollama", None) == "http://ollama:11434"
+
+
+def test_an_openai_compatible_setting_reaches_its_address_with_the_users_key() -> None:
+    provider = provider_from_config(
+        OPENAI, "openai", "qwen3.5:4b", "http://ollama:11434/v1", "sk-dummy-5678"
+    )
+    assert isinstance(provider, OpenAICompatibleProvider) and provider.name == "openai"
+    assert "sk-dummy" not in repr(provider)
+    chat = provider.chat_model()  # built, not called
+    assert chat.openai_api_base == "http://ollama:11434/v1"  # type: ignore[attr-defined]
+    assert chat.openai_api_key.get_secret_value() == "sk-dummy-5678"  # type: ignore[attr-defined]
+    assert chat.temperature == 0 and chat.max_tokens == 2048  # type: ignore[attr-defined]
+
+
+def test_a_measured_model_runs_without_thinking_an_unmeasured_one_gets_no_switch() -> None:
+    measured = provider_from_config(OPENAI, "openai", "qwen3.5:4b", None, "k").chat_model()
+    assert measured.reasoning_effort == "none"  # type: ignore[attr-defined]
+    unknown = provider_from_config(OPENAI, "openai", "gpt-4o-mini", None, "k").chat_model()
+    # Older models refuse the switch, so an unmeasured one gets none.
+    assert unknown.reasoning_effort is None  # type: ignore[attr-defined]
+
+
+def test_the_openai_compatible_judge_asks_for_log_probabilities() -> None:
+    provider = provider_from_config(OPENAI, "openai", "qwen3.5:4b", None, "k")
+    judge = provider.judge_model()
+    assert provider.judge_logprobs
+    assert judge.logprobs is True and judge.top_logprobs == 10  # type: ignore[attr-defined]
+    assert judge.max_tokens == 48 and judge.request_timeout == 60  # type: ignore[attr-defined]

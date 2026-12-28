@@ -319,11 +319,14 @@ The environment sets instance defaults and the outer limits; the UI works within
 DEPSCOUT_LLM_PROVIDER=ollama
 DEPSCOUT_LLM_MODEL=qwen3.5:4b
 DEPSCOUT_LLM_BASE_URL=http://ollama:11434
-DEPSCOUT_LLM_ALLOWED_PROVIDERS=ollama,openai,anthropic
+DEPSCOUT_LLM_ALLOWED_PROVIDERS=ollama,openai
 DEPSCOUT_LLM_CONTEXT=16384
-DEPSCOUT_LLM_ALLOW_USER_KEYS=true          # Phase 4
-DEPSCOUT_SECRETS_MASTER_KEY=<from secret store>   # Phase 4
+DEPSCOUT_LLM_ALLOW_USER_KEYS=false         # Phase 4 (DS-83): users' own settings, off by default
+DEPSCOUT_LLM_ALLOWED_BASE_URLS=http://ollama:11434,http://ollama:11434/v1   # where they may point
+DEPSCOUT_SECRETS_MASTER_KEY=<from secret store>   # Phase 4: seals users' API keys
 ```
+
+`openai` means the OpenAI API and anything speaking it (Ollama's `/v1`, vLLM, LM Studio); with no address it's `https://api.openai.com/v1`, a hosted provider's fixed address. Any other address must be on `DEPSCOUT_LLM_ALLOWED_BASE_URLS` (by default only the instance's own Ollama), so users can't point the agent workers at a service inside the stack (DS-83, DS-84).
 
 Every DepScout setting starts with `DEPSCOUT_` (DS-60).
 

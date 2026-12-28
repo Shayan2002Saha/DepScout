@@ -1,10 +1,9 @@
 """``ModelProvider``: one small interface over LangChain chat models (DS-60).
 
 Every provider gives the agent the same things: a LangChain chat model, the model's capability
-profile, and the same model set up as the guards' judge (ADR-0007). Phase 3 builds only Ollama
-(tested live). OpenAI-compatible endpoints and
-Anthropic are known names, but their packages come in Phase 4, when they're tested; choosing one
-now is a clear error. LiteLLM is never used (PLAN.md).
+profile, and the same model set up as the guards' judge (ADR-0007). Two are built: Ollama (its own
+API, the instance default, DS-54) and OpenAI-compatible (OpenAI and anything speaking its API, for
+users' own settings, DS-84). Anthropic is a known name, not built yet. LiteLLM is never used.
 """
 
 from dataclasses import dataclass, field
@@ -100,12 +99,57 @@ class OllamaProvider:
         )
 
 
+@dataclass(frozen=True)
+class OpenAICompatibleProvider:
+    """OpenAI's chat API, or anything speaking it (Ollama's /v1, vLLM, LM Studio), through
+    LangChain's OpenAI client (DS-84)."""
+
+    model: str
+    base_url: str
+    profile: CapabilityProfile
+    api_key: str | None = field(default=None, repr=False)  # the user's key; never in a repr
+    name: str = "openai"
+    judge_logprobs: bool = True  # OpenAI and Ollama's /v1 both return them (checked in DS-84)
+
+    def _model(self, max_tokens: int, timeout: int, **extra: object) -> BaseChatModel:
+        from langchain_openai import ChatOpenAI
+        from pydantic import SecretStr
+
+        options: dict[str, object] = dict(
+            model=self.model,
+            base_url=self.base_url,
+            # Some compatible servers need no key, but the client insists on one.
+            api_key=SecretStr(self.api_key or "no-key"),
+            temperature=0,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=2,
+            **extra,
+        )
+        if self.profile.measured and not self.profile.thinking:
+            # A measured model DepScout runs without thinking (qwen3.5 thinks by default over
+            # /v1, and its first answer token would be "Thinking"). Unmeasured models get
+            # nothing: older OpenAI models refuse the parameter.
+            options["reasoning_effort"] = "none"
+        return ChatOpenAI(**options)  # type: ignore[arg-type]
+
+    def chat_model(self) -> BaseChatModel:
+        return self._model(MAX_ANSWER_TOKENS, TIMEOUT_SECONDS)
+
+    def judge_model(self) -> BaseChatModel:
+        return self._model(
+            JUDGE_ANSWER_TOKENS, JUDGE_TIMEOUT_SECONDS,
+            logprobs=True, top_logprobs=JUDGE_TOP_LOGPROBS,
+        )  # fmt: skip
+
+
 def provider_from_settings(settings: LlmSettings) -> ModelProvider:
     profile = profile_for(settings.model, settings.context)
     if settings.provider == "ollama":
         return OllamaProvider(settings.model, settings.base_url, profile)
     raise ProviderUnavailable(
-        f"provider {settings.provider!r} isn't available yet (only ollama is built)"
+        f"provider {settings.provider!r} can't be the instance's default (only ollama can; "
+        "other providers are for users' own settings)"
     )
 
 
@@ -120,5 +164,7 @@ def provider_from_config(
     if problem := settings.user_config_problem(provider, base_url):
         raise ProviderUnavailable(problem)
     profile = profile_for(model, settings.context)
-    address = (base_url or settings.base_url).rstrip("/")
+    address = settings.address(provider, base_url)
+    if provider == "openai":
+        return OpenAICompatibleProvider(model, address, profile, api_key=api_key)
     return OllamaProvider(model, address, profile, api_key=api_key)
