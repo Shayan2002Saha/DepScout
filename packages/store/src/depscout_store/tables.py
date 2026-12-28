@@ -2,7 +2,8 @@
 
 Four tables for Phase 3: a run (``jobs``), the steps it took (``job_steps``), what each tool step
 returned (``tool_results``) and the final report (``reports``); and from Phase 4, every guard
-decision made during the run (``guard_decisions``, DS-79). The rules that must always hold are
+decision made during the run (``guard_decisions``, DS-79) and users' model settings with their
+encrypted API keys (``provider_configs``, DS-83). The rules that must always hold are
 checks in the database itself, so no caller can break them by mistake:
 
 - a job's state is one of PLAN's lifecycle states, and a finished job holds no credential;
@@ -65,6 +66,7 @@ MAX_QUESTION_LENGTH = 2000
 GUARDS = ("injection", "claim")
 GUARD_VERDICTS = ("pass", "flag", "inconclusive")
 GUARD_SOURCES = ("logprobs", "stated")
+CONFIG_SCOPES = ("instance", "team", "user")  # only user configs are created so far (DS-83)
 SCHEMA_LANGGRAPH = "langgraph"  # LangGraph's checkpointer keeps its own tables there (DS-62)
 
 
@@ -120,6 +122,10 @@ class Job(Base):
     input_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
     output_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))  # none for a local model
+    # The user's own model settings for this run (DS-83); none means the instance's default.
+    provider_config_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("provider_configs.id")
+    )
     # The agent's refresh token, encrypted with a key the database doesn't hold (DS-53). Kept
     # only while the run is unfinished: a check makes sure a finished run holds none.
     agent_credential: Mapped[bytes | None] = mapped_column(LargeBinary)
@@ -143,6 +149,7 @@ class Job(Base):
         Index(None, "owner_teams", postgresql_using="gin"),
         Index(None, "session_ref"),
         Index(None, "state"),
+        Index(None, "provider_config_id"),
     )
 
 
@@ -274,4 +281,42 @@ class GuardDecision(Base):
             "verdict <> 'inconclusive' OR reason IS NOT NULL", name="inconclusive_has_reason"
         ),
         Index(None, "job_id", "id"),
+    )
+
+
+class ProviderConfig(Base):
+    """A model to run assessments with: provider, model, address and, encrypted, an API key.
+
+    The key is sealed with envelope encryption (``depscout_store.secrets``): ``encrypted_key`` is
+    the key under a per-row data key, ``data_key_wrapped`` that data key under the master key,
+    which the database never holds. Only the key's last four characters are kept in the clear.
+    """
+
+    __tablename__ = "provider_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    scope: Mapped[str] = mapped_column(String(16))
+    owner: Mapped[str] = mapped_column(String(255))  # the user's `sub` (or a team, later)
+    label: Mapped[str] = mapped_column(String(100))
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(200))
+    base_url: Mapped[str | None] = mapped_column(String(500))  # from the instance's allowlist
+    encrypted_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    data_key_wrapped: Mapped[bytes | None] = mapped_column(LargeBinary)
+    master_key_id: Mapped[str | None] = mapped_column(String(16))
+    key_last4: Mapped[str | None] = mapped_column(String(4))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(_in("scope", CONFIG_SCOPES), name="scope"),
+        # A key is all four parts or none: never an encrypted key without what opens it.
+        CheckConstraint(
+            "(encrypted_key IS NULL) = (data_key_wrapped IS NULL)"
+            " AND (encrypted_key IS NULL) = (master_key_id IS NULL)"
+            " AND (encrypted_key IS NULL) = (key_last4 IS NULL)",
+            name="key_parts",
+        ),
+        Index(None, "owner", "created_at"),
     )

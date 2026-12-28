@@ -3,7 +3,12 @@
 import pytest
 
 from depscout_llm.profiles import CAUTIOUS, PROFILES, profile_for
-from depscout_llm.provider import OllamaProvider, ProviderUnavailable, provider_from_settings
+from depscout_llm.provider import (
+    OllamaProvider,
+    ProviderUnavailable,
+    provider_from_config,
+    provider_from_settings,
+)
 from depscout_llm.settings import LlmSettings, SettingsError
 
 
@@ -84,5 +89,51 @@ def test_ollamas_judge_answers_in_a_word_with_log_probabilities() -> None:
 @pytest.mark.parametrize("name", ["openai", "anthropic"])
 def test_other_providers_are_known_but_not_available_yet(name: str) -> None:
     settings = LlmSettings(provider=name, allowed_providers=("ollama", name))
-    with pytest.raises(ProviderUnavailable, match="Phase 4"):
+    with pytest.raises(ProviderUnavailable, match=r"isn.t available yet"):
         provider_from_settings(settings)
+
+
+# --- Users' own configs (DS-83) ----------------------------------------------------------------
+
+
+def test_users_configs_are_off_unless_the_instance_allows_them() -> None:
+    assert LlmSettings.from_env({}).allow_user_keys is False
+    settings = LlmSettings.from_env({"DEPSCOUT_LLM_ALLOW_USER_KEYS": "true"})
+    assert settings.allow_user_keys
+    with pytest.raises(SettingsError, match="DEPSCOUT_LLM_ALLOW_USER_KEYS"):
+        LlmSettings.from_env({"DEPSCOUT_LLM_ALLOW_USER_KEYS": "yes"})
+    assert "doesn't allow" in str(LlmSettings().user_config_problem("ollama", None))
+
+
+def test_a_users_config_may_only_point_at_an_allowed_address() -> None:
+    settings = LlmSettings(allow_user_keys=True, base_url="http://ollama:11434")
+    assert settings.user_config_problem("ollama", "http://ollama:11434/") is None
+    for address in ("http://keycloak:8080", "http://mcp-server:8000", "http://169.254.169.254"):
+        assert settings.user_config_problem("ollama", address) == (
+            "that address isn't one this instance allows"
+        )
+    allowing = LlmSettings.from_env({
+        "DEPSCOUT_LLM_ALLOW_USER_KEYS": "true",
+        "DEPSCOUT_LLM_ALLOWED_BASE_URLS": "http://gpu-box:11434/, https://llm.example",
+    })  # fmt: skip
+    assert allowing.base_urls() == ("http://gpu-box:11434", "https://llm.example")
+    assert allowing.user_config_problem("ollama", "http://ollama:11434") is not None
+    with pytest.raises(SettingsError, match="ALLOWED_BASE_URLS"):
+        LlmSettings.from_env({"DEPSCOUT_LLM_ALLOWED_BASE_URLS": "file:///etc"})
+
+
+def test_a_users_config_needs_a_built_and_allowed_provider() -> None:
+    settings = LlmSettings(allow_user_keys=True, allowed_providers=("ollama", "openai"))
+    assert "isn't available" in str(settings.user_config_problem("openai", settings.base_url))
+    assert "isn't available" in str(settings.user_config_problem("vllm", settings.base_url))
+
+
+def test_a_users_config_builds_its_provider_with_the_key_kept_out_of_sight() -> None:
+    settings = LlmSettings(allow_user_keys=True)
+    provider = provider_from_config(settings, "ollama", "qwen3:8b", None, "sk-secret-1234")
+    assert isinstance(provider, OllamaProvider) and provider.base_url == settings.base_url
+    assert "sk-secret" not in repr(provider)
+    chat = provider.chat_model()  # built, not called
+    assert chat.client_kwargs["headers"] == {"Authorization": "Bearer sk-secret-1234"}  # type: ignore[attr-defined]
+    with pytest.raises(ProviderUnavailable, match="address"):
+        provider_from_config(settings, "ollama", "qwen3:8b", "http://keycloak:8080", None)

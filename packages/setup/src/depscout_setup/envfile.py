@@ -23,6 +23,7 @@ GENERATED: dict[str, str] = {
     "DEPSCOUT_APP_SECRET_KEY": "the key sealing the web app's sessions",
     "DEPSCOUT_AGENT_CLIENT_SECRET": "the depscout-agent Keycloak client (runs' token exchange)",
     "DEPSCOUT_RUN_KEY": "the key sealing runs' agent credentials",
+    "DEPSCOUT_SECRETS_MASTER_KEY": "the master key sealing users' provider API keys",
     "DEPSCOUT_DB_API_PASSWORD": "the depscout_api database role (the App API)",
     "DEPSCOUT_DB_AGENT_PASSWORD": "the depscout_agent database role (the agent workers)",
     "KEYCLOAK_ADMIN_PASSWORD": "Keycloak's first admin account (used on the first start only)",

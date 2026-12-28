@@ -14,6 +14,7 @@ from arq.connections import ArqRedis, create_pool
 
 from depscout_api.app import create_app
 from depscout_api.oidc import Oidc
+from depscout_api.providers import ConfigPolicy
 from depscout_api.runs import ArqRunQueue, RunQueue, RunStore
 from depscout_api.sessions import MemoryStore, RawStore, RedisStore, Sealer, Sessions
 from depscout_api.settings import ApiSettings, SettingsError
@@ -68,7 +69,7 @@ def main() -> None:
 
     http = httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5))
     app = create_app(settings, Sessions(store, Sealer(settings.secret_key)), Oidc(settings, http),
-                     limiter, runs=runs, queue=queue)  # fmt: skip
+                     limiter, runs=runs, queue=queue, policy=ConfigPolicy.from_env())  # fmt: skip
     port = int(os.environ.get("DEPSCOUT_API_PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port, access_log=False, log_config=None)  # noqa: S104
 

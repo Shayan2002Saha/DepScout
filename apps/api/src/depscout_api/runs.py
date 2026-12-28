@@ -50,6 +50,9 @@ class RunRequest(AssessRequest):
         max_length=MAX_QUESTION_LENGTH,
         description="What you want to know, in your own words (optional).",
     )
+    provider_config_id: uuid.UUID | None = Field(
+        default=None, description="One of your own model settings; none: the instance's default."
+    )
 
 
 class RunSummary(BaseModel):
@@ -198,6 +201,7 @@ class RunStore:
                 version=request.version,
                 compare_to=request.compare_to,
                 question=request.question,
+                provider_config_id=request.provider_config_id,
                 session_ref=sign_in_ref or None,
                 agent_credential=credential,
             )

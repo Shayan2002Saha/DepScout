@@ -59,6 +59,8 @@ class WorkerSettings:
     arq_grace: int = 120  # past the budget before arq ends a try; also lengthens arq's claim
     token_budget: int = 200_000  # model tokens per run, input and output
     redis_ca: str | None = None  # the authority that signed Redis's certificate, if not public
+    # Opens users' sealed API keys (DS-83; shared with the App API), if keys are used at all.
+    master_key: bytes | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "WorkerSettings":
@@ -76,6 +78,11 @@ class WorkerSettings:
             arq_grace=_number(env, "DEPSCOUT_AGENT_ARQ_GRACE", 120),
             token_budget=_number(env, "DEPSCOUT_AGENT_TOKEN_BUDGET", 200_000),
             redis_ca=env.get("DEPSCOUT_REDIS_CA", "").strip() or None,
+            master_key=(
+                _key(env, "DEPSCOUT_SECRETS_MASTER_KEY")
+                if env.get("DEPSCOUT_SECRETS_MASTER_KEY", "").strip()
+                else None
+            ),
         )
 
     @property

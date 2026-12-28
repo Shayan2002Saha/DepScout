@@ -7,7 +7,7 @@ Anthropic are known names, but their packages come in Phase 4, when they're test
 now is a clear error. LiteLLM is never used (PLAN.md).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from langchain_core.language_models import BaseChatModel
@@ -58,11 +58,19 @@ class OllamaProvider:
     profile: CapabilityProfile
     name: str = "ollama"
     judge_logprobs: bool = True  # Ollama returns log-probabilities (measured in DS-75)
+    # A user's key, for an Ollama behind a proxy that asks for one (DS-83). Never in a repr.
+    api_key: str | None = field(default=None, repr=False)
+
+    def _client(self, timeout: int) -> dict[str, object]:
+        options: dict[str, object] = {"timeout": timeout}
+        if self.api_key:
+            options["headers"] = {"Authorization": f"Bearer {self.api_key}"}
+        return options
 
     def chat_model(self) -> BaseChatModel:
         from langchain_ollama import ChatOllama
 
-        timeout = {"timeout": TIMEOUT_SECONDS}
+        timeout = self._client(TIMEOUT_SECONDS)
         return ChatOllama(
             model=self.model,
             base_url=self.base_url,
@@ -77,7 +85,7 @@ class OllamaProvider:
     def judge_model(self) -> BaseChatModel:
         from langchain_ollama import ChatOllama
 
-        timeout = {"timeout": JUDGE_TIMEOUT_SECONDS}
+        timeout = self._client(JUDGE_TIMEOUT_SECONDS)
         return ChatOllama(
             model=self.model,
             base_url=self.base_url,
@@ -97,5 +105,20 @@ def provider_from_settings(settings: LlmSettings) -> ModelProvider:
     if settings.provider == "ollama":
         return OllamaProvider(settings.model, settings.base_url, profile)
     raise ProviderUnavailable(
-        f"provider {settings.provider!r} isn't available until Phase 4 (only ollama is built)"
+        f"provider {settings.provider!r} isn't available yet (only ollama is built)"
     )
+
+
+def provider_from_config(
+    settings: LlmSettings,
+    provider: str,
+    model: str,
+    base_url: str | None,
+    api_key: str | None,
+) -> ModelProvider:
+    """A user's own config (DS-83), checked again against the instance's policy at run time."""
+    if problem := settings.user_config_problem(provider, base_url):
+        raise ProviderUnavailable(problem)
+    profile = profile_for(model, settings.context)
+    address = (base_url or settings.base_url).rstrip("/")
+    return OllamaProvider(model, address, profile, api_key=api_key)

@@ -16,7 +16,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import httpx
@@ -30,8 +30,10 @@ from depscout_agent_worker.records import RunRecords
 from depscout_agent_worker.settings import WorkerSettings
 from depscout_agent_worker.tokens import RunToken
 from depscout_guards.policy import Guard, GuardDecision
-from depscout_llm.provider import ModelProvider
+from depscout_llm.provider import ModelProvider, ProviderUnavailable, provider_from_config
+from depscout_llm.settings import LlmSettings
 from depscout_store.credentials import CredentialError
+from depscout_store.secrets import MasterKey, SecretError, open_key
 from depscout_store.tables import FINISHED_STATES
 
 logger = logging.getLogger("depscout_agent_worker")
@@ -45,6 +47,7 @@ TIME_USED_UP = "the run's time budget was used up"
 AUTHORIZATION_ENDED = "DepScout could no longer act for the user (their sign-in ended)"
 TOO_MANY_TRIES = "the run was interrupted too many times"
 NO_CREDENTIAL = "the run has no credential to act for the user"
+CONFIG_GONE = "the run's model setting was removed"
 RULES_ONLY = "the model's report didn't pass the checks, so this rests on DepScout's rules alone"
 
 # Graph node → the run's state while it runs (PLAN.md, "Job lifecycle").
@@ -57,6 +60,8 @@ NODE_STATES: Mapping[str, str] = {
 }
 
 RunnerFactory = Callable[[WorkerSettings, Callable[[], Awaitable[str]]], ToolRunner]
+# Builds a user's configured model (DS-83): settings, provider, model, base URL, key.
+ConfigProviders = Callable[[LlmSettings, str, str, str | None, str | None], ModelProvider]
 
 
 def mcp_runner(settings: WorkerSettings, token: Callable[[], Awaitable[str]]) -> ToolRunner:
@@ -74,6 +79,39 @@ class WorkerContext:
     http: httpx.AsyncClient  # for Keycloak
     runner_factory: RunnerFactory = mcp_runner
     clock: Callable[[], float] = time.time
+    llm: LlmSettings = field(default_factory=LlmSettings)  # the policy for users' configs (DS-83)
+    config_providers: ConfigProviders = provider_from_config
+
+
+class ConfigProblem(Exception):
+    """A run's own model setting can't be used; the message is safe to show (never the key)."""
+
+
+async def run_provider(context: WorkerContext, config_id: uuid.UUID | None) -> ModelProvider:
+    """The run's model: the instance's default, or the owner's own setting (DS-83), whose key
+    is opened here, in memory, for this run only, and checked against the policy again."""
+    if config_id is None:
+        return context.provider
+    config = await context.records.provider_config(config_id)
+    if config is None:
+        raise ConfigProblem(CONFIG_GONE)
+    key = None
+    if config.encrypted_key is not None:
+        if context.settings.master_key is None:
+            raise ConfigProblem("the run's API key can't be opened on this worker")
+        try:
+            key = open_key(
+                MasterKey(context.settings.master_key), config.id, config.encrypted_key,
+                config.data_key_wrapped or b"", config.master_key_id or "",
+            )  # fmt: skip
+        except SecretError:
+            raise ConfigProblem("the run's API key couldn't be opened") from None
+    try:
+        return context.config_providers(
+            context.llm, config.provider, config.model, config.base_url, key
+        )
+    except ProviderUnavailable as error:
+        raise ConfigProblem(f"the run's model setting can't be used: {error}") from None
 
 
 class WorkerControl:
@@ -184,10 +222,12 @@ def run_state(final: FinalReport, ended: str | None = None) -> tuple[str, str | 
     return "needs_review", reason[:500]
 
 
-def snapshot(context: WorkerContext) -> dict[str, Any]:
+def snapshot(
+    context: WorkerContext, provider: ModelProvider, config_id: uuid.UUID | None = None
+) -> dict[str, Any]:
     """The model and settings the run used (PLAN: every report records it)."""
-    provider = context.provider
     return {
+        "provider_config_id": str(config_id) if config_id else None,
         "provider": provider.name,
         "model": provider.model,
         "profile": asdict(provider.profile),
@@ -219,8 +259,13 @@ async def assessment_run(ctx: dict[str, Any], run_id: str) -> str:
     if job.agent_credential is None:
         await records.fail(job_uuid, NO_CREDENTIAL)
         return "failed"
+    try:
+        provider = await run_provider(context, job.provider_config_id)
+    except ConfigProblem as error:
+        await records.fail(job_uuid, str(error))
+        return "failed"
     logger.info("run %s started, try %s", run_id, attempt)
-    if not await records.start(job_uuid, snapshot(context)):
+    if not await records.start(job_uuid, snapshot(context, provider, job.provider_config_id)):
         return "skipped"  # cancelled in the meantime
     # The time budget is per try (DS-65). A killed worker's run is handed to another only when
     # arq's claim on it lapses, after the budget plus the grace, so a budget counted from the
@@ -245,7 +290,7 @@ async def assessment_run(ctx: dict[str, Any], run_id: str) -> str:
     )
     try:
         final = await run_agent(
-            context.provider,
+            provider,
             context.runner_factory(context.settings, token.current),
             request,
             checkpointer=context.checkpointer,

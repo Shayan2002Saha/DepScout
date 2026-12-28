@@ -67,6 +67,12 @@ ROLES = (
             "GRANT UPDATE (state, state_reason, updated_at, finished_at, agent_credential) "
             "ON jobs TO depscout_api",
             "GRANT SELECT ON job_steps, tool_results, reports, guard_decisions TO depscout_api",
+            # Users' model settings (DS-83): it seals API keys and can't read them back, so it
+            # may select every column but the two encrypted ones. Removing a config clears it
+            # from the user's finished runs first.
+            "GRANT SELECT (id, scope, owner, label, provider, model, base_url, master_key_id, "
+            "key_last4, created_at), INSERT, DELETE ON provider_configs TO depscout_api",
+            "GRANT UPDATE (provider_config_id) ON jobs TO depscout_api",
         ),
     ),
     # The agent workers (DS-62): run an assessment and record it. They read a run, change only its
@@ -90,6 +96,7 @@ ROLES = (
             "GRANT USAGE ON SEQUENCE job_steps_id_seq TO depscout_agent",
             "GRANT SELECT, INSERT ON tool_results, reports TO depscout_agent",
             "GRANT SELECT, INSERT ON guard_decisions TO depscout_agent",
+            "GRANT SELECT ON provider_configs TO depscout_agent",  # opens a run's key (DS-83)
             "GRANT USAGE ON SEQUENCE guard_decisions_id_seq TO depscout_agent",
             "GRANT USAGE, CREATE ON SCHEMA langgraph TO depscout_agent",
         ),

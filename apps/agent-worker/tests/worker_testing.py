@@ -112,12 +112,14 @@ class Database:
     def new_run(self, credential: str | None = "refresh-1", **columns: Any) -> uuid.UUID:
         run_id = uuid.uuid4()
         sealed = seal(RUN_KEY, run_id, credential) if credential is not None else None
-        values = {"package": "urllib3", "version": "1.26.5", "question": "Safe?", **columns}
+        values = {"package": "urllib3", "version": "1.26.5", "question": "Safe?",
+                  "provider_config_id": None, **columns}  # fmt: skip
         with self.owner.begin() as c:
             c.execute(
                 text(
-                    "INSERT INTO jobs (id, owner_sub, package, version, question, agent_credential)"
-                    " VALUES (:id, 'user-1', :package, :version, :question, :credential)"
+                    "INSERT INTO jobs (id, owner_sub, package, version, question, agent_credential,"
+                    " provider_config_id) VALUES (:id, 'user-1', :package, :version, :question,"
+                    " :credential, :provider_config_id)"
                 ),
                 {"id": run_id, "credential": sealed, **values},
             )

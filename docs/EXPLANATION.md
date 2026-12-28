@@ -60,6 +60,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    6. [The injection guard (DS-80)](#76-the-injection-guard-ds-80)
    7. [The claim guard (DS-81)](#77-the-claim-guard-ds-81)
    8. [The input and tool-call guards (DS-82)](#78-the-input-and-tool-call-guards-ds-82)
+   9. [Users' own model settings and API keys (DS-83)](#79-users-own-model-settings-and-api-keys-ds-83)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5989,6 +5990,53 @@ protection; it can be added if off-topic questions turn out to be a real problem
 **Where refusals are recorded.** These are fixed checks, like the floor and the link checks, so a
 refused call goes in the run's own record (the message to the model, and the report's count), not
 in `guard_decisions`, which holds the judge's decisions with their probabilities.
+
+### 7.9 Users' own model settings and API keys (DS-83)
+
+*Built in DS-83.* Until now every run used the instance's model. A user can now save their own
+model settings, a provider, a model, an address and optionally an API key, and name one when
+asking for an assessment. The next issue (DS-84) adds the provider that makes keys useful for
+hosted APIs; this one builds the safe storage and the plumbing.
+
+**How a key is stored: envelope encryption.** Think of a safe-deposit box. Each saved key goes in
+its own box, locked with its own key (the **data key**, made fresh for every setting). That box key
+is then locked in a second box opened only by the bank's **master key**
+(`DEPSCOUT_SECRETS_MASTER_KEY`), which lives in the environment, never in the database. Someone who
+copies the whole database gets locked boxes and nothing to open them. Both locks are AES-GCM, and
+both are tied to the setting's own ID, so encrypted values copied into another row won't open. Each
+row also records which master key locked it (a fingerprint, not the key), so the master key can be
+changed later. Only the key's last four characters are ever kept in the clear, to show back as
+`…3210`.
+
+**The App API can store a key but never read it back.** It seals the key when the user saves it,
+but its database role isn't allowed to select the two encrypted columns at all: even a bug in the
+App API couldn't return a key. Only the agent workers' role can read them, and only to open the key
+in memory for the run that uses it; they can't change or delete settings.
+
+**Users never type an address.** A setting's address is where the agent worker will connect, from
+inside DepScout's network. If users could type any address, they could point a run at Keycloak, the
+MCP server or a cloud provider's metadata service and use the worker to reach places they can't (a
+known attack, server-side request forgery). So a setting's address must be on the instance's list,
+`DEPSCOUT_LLM_ALLOWED_BASE_URLS`, which by default holds only the instance's own Ollama; the tests
+check that the internal services and the metadata address are refused.
+
+**Off unless the instance allows it.** `DEPSCOUT_LLM_ALLOW_USER_KEYS` is `false` by default: an
+installation that must never send anything outside (an air-gapped one, say) simply never turns it
+on. The provider must also be one the instance allows and DepScout has built (only Ollama, until
+DS-84).
+
+**How a run uses a setting.** The run's row names the setting; the queue message still carries only
+the run's ID, never a key. The agent worker loads the setting, opens the key in memory for that run,
+checks the setting against the instance's rules again (they may have changed since it was saved),
+and builds the run's model from it. If the key can't be opened, or the setting is no longer allowed,
+the run fails with that reason. The run's record says which setting it used, never the key. A
+setting can't be removed while an unfinished run still uses it.
+
+**Proving a key never leaks.** The tests save a key and then look for it everywhere it must not be:
+the App API's answers, its error answers (FastAPI normally quotes the request back when it's
+malformed, so DepScout's error answers now say only which field was wrong), the logs, the run's
+record and the queue message. They also check that the App API's database role is refused when it
+tries to read the encrypted columns.
 
 ## 8. Testing and labelled packages
 

@@ -18,7 +18,7 @@ from depscout_agent.tools import ToolResult
 from depscout_core.models import arguments_hash
 from depscout_guards.policy import Guard, GuardDecision
 from depscout_store.migrate import engine_url
-from depscout_store.tables import FINISHED_STATES, MAX_RESULT_BYTES, Job
+from depscout_store.tables import FINISHED_STATES, MAX_RESULT_BYTES, Job, ProviderConfig
 
 MAX_ERROR = 500
 MAX_TARGET = 200
@@ -87,6 +87,11 @@ class RunRecords:
     async def load(self, run_id: uuid.UUID) -> Job | None:
         async with self.session() as session:
             return await session.get(Job, run_id)
+
+    async def provider_config(self, config_id: uuid.UUID) -> ProviderConfig | None:
+        """A run's model settings, with the sealed key (only the agent's role may read it)."""
+        async with self.session() as session:
+            return await session.get(ProviderConfig, config_id)
 
     async def _update(self, run_id: uuid.UUID, **values: Any) -> bool:
         """Change an unfinished run; False if it's finished (cancelled, stopped) or gone."""
