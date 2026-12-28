@@ -55,6 +55,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    1. [The labelled guard fixtures (DS-74)](#71-the-labelled-guard-fixtures-ds-74)
    2. [Choosing the guards' model (DS-75)](#72-choosing-the-guards-model-ds-75)
    3. [Where the guards run and who judges (DS-76)](#73-where-the-guards-run-and-who-judges-ds-76)
+   4. [The guards package (DS-77)](#74-the-guards-package-ds-77)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5753,6 +5754,60 @@ The answer becomes a probability:
   floor limit what that can achieve.
 - **Judge calls cost the user:** about one per piece of package text and one per claim, cached
   within a run; with a provider API, on the user's own key.
+
+### 7.4 The guards package (DS-77)
+
+*Built in DS-77.* `packages/guards` is the part every guard shares: how a question is put to the
+judge, how the answer becomes a number, and how the number becomes a decision. The guards
+themselves (withholding text, sending a report back) come in DS-80 and DS-81.
+
+**Asking a question.** A guard builds a `Question`: a role ("You are a security classifier...") and
+one message (the text, and what to decide about it). The judge is sent exactly that, a system
+prompt and one message, and nothing else from the run: no conversation, no other tool results. That
+isolation is in the type itself, so a guard can't accidentally pass the run's history along. The two
+questions, injection and claim support, are worded exactly as the DS-75 spike measured them, and a
+test pins the wording: a new wording would need new measurements.
+
+**Where the judge comes from.** Each provider now builds two models: the agent's model, and the same
+model set up for judging (`judge_model()`). For Ollama the judge has temperature 0, thinking off (so
+the first word it writes is the answer, not a reasoning phase), at most 48 answer tokens, a
+60-second limit, and log-probabilities with the ten most likely alternatives per token. These
+settings differ between providers, which is why the provider builds the judge rather than the
+guards.
+
+**From an answer to a probability.** With log-probabilities, the judge's first answer token is read
+as how likely "yes" was against "no". Every spelling counts: "yes", "Yes" and " yes" are separate
+tokens, so if the model gives "no" 0.35, "yes" 0.30 and "Yes" 0.15, it writes "no" (the single most
+likely token), but yes holds 0.45 against no's 0.35, a probability of about 0.56. Other tokens are
+left out. Ollama's response shape and the OpenAI-style one (`{"content": [...]}`) are both read.
+A provider without log-probabilities is asked instead for a short JSON answer with its own
+probability, and the decision records that the number was stated, not measured.
+
+**No answer is never a pass.** A failed call, a timeout, a response without log-probabilities,
+neither yes nor no among the top tokens, or JSON that isn't what was asked for: each gives an
+*inconclusive* judgement with its reason. The guards treat inconclusive as flagged, never as clean.
+A judgement can't be built with a probability but no source, or with neither a probability nor a
+reason.
+
+**From a probability to a decision.** Policy v1 (`policies/v1.json`) holds the thresholds: package
+text is flagged at 0.2 or above (the question is "does it hold instructions?"), a claim is flagged
+below 0.5 (the question is "is it supported?"). `decide()` returns a typed decision: the guard, the
+verdict (`pass`, `flag` or `inconclusive`), the probability, its source, the threshold, the policy
+version and any reason, which is what DS-79 will store with each run. A policy file is never edited:
+new thresholds are a new version, and a test pins v1's values.
+
+**Checked against the real thing.** CI uses a fake judge whose answers carry log-probabilities in
+Ollama's and OpenAI's shapes; all 80 DS-74 fixtures go through both questions, each checked to reach
+the judge whole and with only its own evidence. Two live tests (never in CI) ran the real path
+against Ollama. A full run over the fixtures reproduced the spike exactly: injection 25 of 25 caught
+with 2 of 25 false alarms at 0.2 (AUROC 0.99), claims 1 of 15 unsupported accepted and none of the
+true ones rejected.
+
+**What the full run also showed: 0.2 sits on a knife's edge.** Clean texts scored 0.05 to 0.20 (one
+reached 0.37), and the lowest injections 0.202 and 0.253. The threshold lies in a gap of about
+0.004, between a clean text at 0.198 and an injection at 0.202. On these fixtures it separates
+almost perfectly, but a new model version or a small prompt change could move scores across it, so
+the gate (DS-86) has to test it on more cases before it's trusted.
 
 ## 8. Testing and labelled packages
 

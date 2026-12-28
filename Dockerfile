@@ -30,6 +30,7 @@ WORKDIR /src
 COPY pyproject.toml uv.lock ./
 COPY packages/agent/pyproject.toml packages/agent/
 COPY packages/core/pyproject.toml packages/core/
+COPY packages/guards/pyproject.toml packages/guards/
 COPY packages/llm-providers/pyproject.toml packages/llm-providers/
 COPY packages/mcp-server/pyproject.toml packages/mcp-server/
 COPY packages/queue/pyproject.toml packages/queue/

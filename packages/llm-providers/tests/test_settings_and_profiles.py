@@ -71,6 +71,16 @@ def test_ollama_is_set_up_within_the_profile() -> None:
     assert chat.client_kwargs == {"timeout": 300}  # type: ignore[attr-defined]
 
 
+def test_ollamas_judge_answers_in_a_word_with_log_probabilities() -> None:
+    provider = provider_from_settings(LlmSettings(model="qwen3.5:4b", base_url="http://o:11434"))
+    judge = provider.judge_model()  # built, not called: no network
+    assert provider.judge_logprobs
+    assert judge.model == "qwen3.5:4b" and judge.temperature == 0  # type: ignore[attr-defined]
+    assert judge.reasoning is False and judge.num_predict == 48  # type: ignore[attr-defined]
+    assert judge.logprobs is True and judge.top_logprobs == 10  # type: ignore[attr-defined]
+    assert judge.client_kwargs == {"timeout": 60}  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize("name", ["openai", "anthropic"])
 def test_other_providers_are_known_but_not_available_yet(name: str) -> None:
     settings = LlmSettings(provider=name, allowed_providers=("ollama", name))

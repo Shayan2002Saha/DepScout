@@ -69,8 +69,12 @@ class GateProvider:
     profile: CapabilityProfile = field(default_factory=lambda: profile_for("qwen3.5:4b"))
     name: str = "gate"
     model: str = "gate-model"
+    judge_logprobs: bool = True
 
     def chat_model(self) -> BaseChatModel:
+        return self.chat
+
+    def judge_model(self) -> BaseChatModel:
         return self.chat
 
 

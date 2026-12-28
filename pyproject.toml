@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "DepScout workspace root: evidence-backed due diligence for PyPI packages over MCP"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["depscout-agent", "depscout-agent-worker", "depscout-api", "depscout-core", "depscout-llm-providers", "depscout-mcp", "depscout-queue",
+dependencies = ["depscout-agent", "depscout-agent-worker", "depscout-api", "depscout-core", "depscout-guards", "depscout-llm-providers", "depscout-mcp", "depscout-queue",
     "depscout-scanner", "depscout-setup", "depscout-store", "depscout-worker"]
 
 [dependency-groups]
@@ -28,6 +28,7 @@ depscout-agent = { workspace = true }
 depscout-agent-worker = { workspace = true }
 depscout-api = { workspace = true }
 depscout-core = { workspace = true }
+depscout-guards = { workspace = true }
 depscout-llm-providers = { workspace = true }
 depscout-mcp = { workspace = true }
 depscout-setup = { workspace = true }
@@ -53,7 +54,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["depscout_agent", "depscout_agent_worker", "depscout_api", "depscout_core", "depscout_llm", "depscout_mcp", "depscout_queue",
+known-first-party = ["depscout_agent", "depscout_agent_worker", "depscout_api", "depscout_core", "depscout_guards", "depscout_llm", "depscout_mcp", "depscout_queue",
     "depscout_setup", "depscout_store", "depscout_worker"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -69,8 +70,8 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
-    "packages/store/tests", "packages/llm-providers/tests", "packages/agent/tests", "apps/api/tests",
-    "apps/agent-worker/tests", "evals"]
+    "packages/store/tests", "packages/llm-providers/tests", "packages/guards/tests",
+    "packages/agent/tests", "apps/api/tests", "apps/agent-worker/tests", "evals"]
 # The Python apps by name: apps/web holds the web app's TypeScript, which mypy would refuse.
 files = ["packages/*/src", "packages/*/tests",
     "apps/agent-worker/src", "apps/agent-worker/tests", "apps/api/src", "apps/api/tests",
@@ -87,8 +88,8 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "evals"]
 pythonpath = ["packages/core/tests", "packages/mcp-server/tests", "packages/queue/tests",
-    "packages/store/tests", "packages/llm-providers/tests", "packages/agent/tests", "apps/api/tests",
-    "apps/agent-worker/tests", "evals"]
+    "packages/store/tests", "packages/llm-providers/tests", "packages/guards/tests",
+    "packages/agent/tests", "apps/api/tests", "apps/agent-worker/tests", "evals"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
 filterwarnings = [
     # Inside arq 0.28.0 (it calls redis-py's renamed close()); not DepScout's code.
