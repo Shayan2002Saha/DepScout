@@ -16,10 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from depscout_agent.report import FinalReport
 from depscout_agent.tools import ToolResult
 from depscout_core.models import arguments_hash
+from depscout_guards.policy import Guard, GuardDecision
 from depscout_store.migrate import engine_url
 from depscout_store.tables import FINISHED_STATES, MAX_RESULT_BYTES, Job
 
 MAX_ERROR = 500
+MAX_TARGET = 200
 
 
 def args_hash(arguments: dict[str, Any]) -> str:
@@ -204,6 +206,59 @@ class RunRecords:
                         "flags": json.dumps(untrusted_paths(result.data)),
                     },
                 )
+
+    async def find_guard_decision(
+        self, run_id: uuid.UUID, guard: Guard, content_hash: str, policy_version: str
+    ) -> GuardDecision | None:
+        """A decision already made in this run for the same content and policy (DS-79): a resumed
+        run uses it instead of asking the judge again."""
+        async with self.session() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT guard, verdict, probability, source, threshold, policy_version,"
+                        " reason FROM guard_decisions WHERE job_id = :job AND guard = :guard"
+                        " AND content_hash = :hash AND policy_version = :policy"
+                    ),
+                    {"job": run_id, "guard": guard, "hash": content_hash, "policy": policy_version},
+                )
+            ).one_or_none()
+        return None if row is None else GuardDecision.model_validate(row._asdict())
+
+    async def record_guard_decision(
+        self,
+        run_id: uuid.UUID,
+        decision: GuardDecision,
+        *,
+        target: str,
+        content_hash: str,
+        step_id: int | None = None,
+    ) -> None:
+        """Store a guard decision with the run. The same content judged again under the same
+        policy (a resumed run that judged before finding the row) keeps the first decision."""
+        async with self.session.begin() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO guard_decisions (job_id, step_id, guard, target, content_hash,"
+                    " verdict, probability, source, threshold, policy_version, reason) VALUES"
+                    " (:job, :step, :guard, :target, :hash, :verdict, :probability, :source,"
+                    " :threshold, :policy, :reason)"
+                    " ON CONFLICT ON CONSTRAINT uq_guard_decisions_judged_once DO NOTHING"
+                ),
+                {
+                    "job": run_id,
+                    "step": step_id,
+                    "guard": decision.guard,
+                    "target": target[:MAX_TARGET],
+                    "hash": content_hash,
+                    "verdict": decision.verdict,
+                    "probability": decision.probability,
+                    "source": decision.source,
+                    "threshold": decision.threshold,
+                    "policy": decision.policy_version,
+                    "reason": decision.reason[:MAX_ERROR] if decision.reason else None,
+                },
+            )
 
     async def finish(
         self, run_id: uuid.UUID, final: FinalReport, state: str, reason: str | None

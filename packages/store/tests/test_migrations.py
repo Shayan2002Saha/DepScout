@@ -16,7 +16,7 @@ from depscout_store.migrate import downgrade, engine_url, main, upgrade
 from depscout_store.tables import JOB_STATES, Base
 
 PLAN = Path(__file__).parents[3] / "docs" / "PLAN.md"
-TABLES = {"jobs", "job_steps", "tool_results", "reports"}
+TABLES = {"jobs", "job_steps", "tool_results", "reports", "guard_decisions"}
 
 
 @pytest.fixture

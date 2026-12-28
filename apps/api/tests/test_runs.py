@@ -161,6 +161,26 @@ def test_a_run_moves_through_plans_states_and_its_steps_show(h: RunsHarness) -> 
     assert detail["started_at"] and detail["finished_at"]
 
 
+def test_guard_decisions_show_with_the_run_without_the_judged_text(h: RunsHarness) -> None:
+    h.sign_in()
+    run_id = uuid.UUID(h.submit().json()["id"])
+    agent = FakeAgent(h.db_url)
+    assert h.request("GET", f"/app/api/runs/{run_id}").json()["guard_decisions"] == []
+    agent.step(run_id, 0, "assess_package", "assess_package")
+    agent.guard_decision(run_id, 0)
+    agent.guard_decision(run_id, None, guard="claim", target="claim 0", content_hash="b" * 64,
+                         verdict="inconclusive", probability=None, source=None, threshold=0.5,
+                         reason="the judge call failed (ConnectError)")  # fmt: skip
+    decisions = h.request("GET", f"/app/api/runs/{run_id}").json()["guard_decisions"]
+    assert [(d["step"], d["guard"], d["verdict"]) for d in decisions] == [
+        (0, "injection", "flag"),
+        (None, "claim", "inconclusive"),
+    ]
+    assert decisions[0]["probability"] == 0.87 and decisions[0]["policy_version"] == "v1"
+    assert decisions[1]["reason"] == "the judge call failed (ConnectError)"
+    assert all("content_hash" not in d and "text" not in d for d in decisions)
+
+
 def test_the_report_appears_once_the_agent_writes_it(h: RunsHarness) -> None:
     h.sign_in()
     run_id = uuid.UUID(h.submit().json()["id"])

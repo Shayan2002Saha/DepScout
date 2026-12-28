@@ -48,6 +48,7 @@ def test_the_api_role_can_submit_read_and_update_a_runs_state(
         c.execute(text("SELECT count(*) FROM job_steps"))
         c.execute(text("SELECT count(*) FROM tool_results"))
         c.execute(text("SELECT count(*) FROM reports"))
+        c.execute(text("SELECT count(*) FROM guard_decisions"))
 
 
 @pytest.mark.postgres
@@ -60,6 +61,10 @@ def test_the_api_role_can_submit_read_and_update_a_runs_state(
         "INSERT INTO job_steps (job_id, step, node) VALUES (gen_random_uuid(), 0, 'plan')",
         "UPDATE reports SET outcome = 'no_blocking_findings'",
         "CREATE TABLE extra (id int)",
+        "INSERT INTO guard_decisions (job_id, guard, target, content_hash, verdict, threshold, "
+        "policy_version, reason) VALUES (gen_random_uuid(), 'claim', 'claim 0', repeat('a', 64), "
+        "'inconclusive', 0.5, 'v1', 'r')",  # the agent records guard decisions
+        "DELETE FROM guard_decisions",
     ],
 )
 def test_the_api_role_can_do_nothing_else(api_db: tuple[str, Engine], statement: str) -> None:
@@ -138,6 +143,15 @@ def test_the_agent_role_can_run_and_record_an_assessment(agent_db: tuple[str, En
         c.execute(text(done), {"s": step})
         result = "INSERT INTO tool_results (step_id, result, size_bytes) VALUES (:s, '{}', 2)"
         c.execute(text(result), {"s": step})
+        # A guard decision on that step's result, recorded and read back (DS-79).
+        c.execute(
+            text("INSERT INTO guard_decisions (job_id, step_id, guard, target, content_hash, "
+                 "verdict, probability, source, threshold, policy_version) VALUES (:id, :s, "
+                 "'injection', '$.readme.untrusted_content', repeat('b', 64), 'pass', 0.05, "
+                 "'logprobs', 0.2, 'v1')"),
+            {"id": run_id, "s": step},
+        )  # fmt: skip
+        assert c.execute(text("SELECT verdict FROM guard_decisions")).scalar_one() == "pass"
         c.execute(
             text("INSERT INTO reports (job_id, outcome, floor, rules_version, summary) "
                  "VALUES (:id, 'avoid', 'avoid', '2', 's')"),
@@ -163,6 +177,8 @@ def test_the_agent_role_can_run_and_record_an_assessment(agent_db: tuple[str, En
         "UPDATE tool_results SET size_bytes = 1",
         "UPDATE reports SET outcome = 'no_blocking_findings'",
         "DELETE FROM reports",
+        "UPDATE guard_decisions SET verdict = 'pass'",  # an audit record, never rewritten
+        "DELETE FROM guard_decisions",
         "CREATE TABLE public.extra (id int)",
     ],
 )

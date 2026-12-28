@@ -79,6 +79,7 @@ RUN uv sync --locked --no-dev --no-install-workspace --package depscout-agent-wo
 COPY packages/core packages/core
 COPY packages/queue packages/queue
 COPY packages/store packages/store
+COPY packages/guards packages/guards
 COPY packages/llm-providers packages/llm-providers
 COPY packages/agent packages/agent
 COPY apps/agent-worker apps/agent-worker

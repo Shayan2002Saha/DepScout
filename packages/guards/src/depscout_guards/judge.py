@@ -14,6 +14,7 @@ inconclusive judgement with a reason. It is never read as a pass.
 """
 
 import asyncio
+import hashlib
 import json
 import math
 import re
@@ -46,6 +47,13 @@ class Question(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     role: str  # who the judge is, without the answer instruction
     message: str  # the text or claim being judged, and the question, without the instruction
+
+    @property
+    def content_hash(self) -> str:
+        """SHA-256 of the question, which identifies a decision within its run (DS-79): the same
+        text asked again (a resumed run) finds the stored decision instead of a new judge call."""
+        canonical = json.dumps([self.role, self.message], ensure_ascii=False)
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class Judgement(BaseModel):

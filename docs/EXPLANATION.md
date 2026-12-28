@@ -56,6 +56,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    2. [Choosing the guards' model (DS-75)](#72-choosing-the-guards-model-ds-75)
    3. [Where the guards run and who judges (DS-76)](#73-where-the-guards-run-and-who-judges-ds-76)
    4. [The guards package (DS-77)](#74-the-guards-package-ds-77)
+   5. [Storing guard decisions (DS-79)](#75-storing-guard-decisions-ds-79)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5808,6 +5809,42 @@ reached 0.37), and the lowest injections 0.202 and 0.253. The threshold lies in 
 0.004, between a clean text at 0.198 and an injection at 0.202. On these fixtures it separates
 almost perfectly, but a new model version or a small prompt change could move scores across it, so
 the gate (DS-86) has to test it on more cases before it's trusted.
+
+### 7.5 Storing guard decisions (DS-79)
+
+*Built in DS-79.* Every decision a guard makes during a run is kept with the run, in a new table,
+`guard_decisions`.
+
+**Why keep them.** Two reasons. Auditing: when a run withheld a README or sent a report back, anyone
+allowed to see the run can see which guard decided, on what, with what score, and under which
+policy. And tuning: the thresholds came from 80 fixtures, and DS-86 needs real scores to check them;
+every stored decision is one more.
+
+**What a row holds.** The run; the step whose result (injection) or evidence (claim) was judged;
+the guard; what was judged, as a short path (`$.readme.untrusted_content`, or `claim 2`); a
+fingerprint (SHA-256) of exactly the question the judge was sent; the verdict (`pass`, `flag` or
+`inconclusive`); the probability and where it came from; the threshold and policy version; the
+reason when there was no answer; and the time. **The judged text itself isn't stored**: it is
+already in the step's result or the report, and keeping attacker-written text twice gains nothing.
+
+**Rules the database enforces itself,** as for the other tables, so no code can break them by
+mistake: a probability always comes with its source and lies between 0 and 1; guard, verdict and
+source come from fixed lists; and, most important, **"no answer" can never be stored as a pass**: a
+decision is `inconclusive` exactly when it has no probability, and an inconclusive one must say why.
+A run's decisions are deleted with the run.
+
+**A resumed run doesn't ask again.** The run, the guard, the question's fingerprint and the policy
+version together are unique. When a worker dies and another resumes the run, the agent looks each
+decision up first and reuses it, instead of calling the judge again: the same idea as Phase 3's
+idempotent tool steps, and the per-run cache ADR-0007 asked for. Any change to the question (a
+rewritten claim, different text) gives a new fingerprint and a fresh judgement; so does a new policy
+version. If two tries do judge the same thing, the first decision is kept.
+
+**Who can do what.** The agent's database role may add decisions and read them, but never change or
+delete one: they are an audit record. The App API's role may only read them. `GET /api/runs/{id}`
+now lists a run's decisions in the order they were made, with the step each belongs to, but never
+the judged text or its fingerprint; the same people who can see the run (its owner, or a team admin)
+see them. Showing them in the web app waits for Phase 5.
 
 ## 8. Testing and labelled packages
 
