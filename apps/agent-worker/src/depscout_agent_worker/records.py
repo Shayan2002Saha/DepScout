@@ -207,6 +207,15 @@ class RunRecords:
                     },
                 )
 
+    async def step_id(self, run_id: uuid.UUID, number: int) -> int | None:
+        """The row of a run's step by its number (a resumed run that didn't run the step)."""
+        async with self.session() as session:
+            found = await session.scalar(
+                text("SELECT min(id) FROM job_steps WHERE job_id = :job AND step = :step"),
+                {"job": run_id, "step": number},
+            )
+        return int(found) if found is not None else None
+
     async def find_guard_decision(
         self, run_id: uuid.UUID, guard: Guard, content_hash: str, policy_version: str
     ) -> GuardDecision | None:

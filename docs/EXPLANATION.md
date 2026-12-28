@@ -58,6 +58,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    4. [The guards package (DS-77)](#74-the-guards-package-ds-77)
    5. [Storing guard decisions (DS-79)](#75-storing-guard-decisions-ds-79)
    6. [The injection guard (DS-80)](#76-the-injection-guard-ds-80)
+   7. [The claim guard (DS-81)](#77-the-claim-guard-ds-81)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5901,6 +5902,54 @@ changes. Through a whole run, the model never sees planted text or the link insi
 citing that link is rejected; the same test with a judge that finds nothing confirms the text would
 otherwise have reached the model. On a real Postgres, decisions are stored against step 1, the
 stored result is the original, and a second worker resuming the run asks the judge nothing new.
+
+### 7.7 The claim guard (DS-81)
+
+*Built in DS-81.* The second guard: each claim in the agent's report is judged against the step it
+cites.
+
+**The gap it closes.** Phase 3's output guard checks a report with fixed rules: the outcome isn't
+below the rules' floor, each claim cites a step of the run that succeeded, and each link is really
+in that step's result. A claim can pass all of that and still be wrong. Phase 3's live runs found a
+report recommending "12.x onwards" while every 12.x release in the cited advisory list carries a
+critical advisory, and "pluggy is not safe" citing a note the rules deliberately treat as minor. Fixed rules can't read a sentence; the judge can.
+
+**What a claim is judged against.** Exactly the text the model saw for that step: the digest of an
+assessment or an advisory list, or a tool's capped result. Each step now keeps that text next to its
+full result. Judging against what the model saw is fair to it (it can only claim what it was shown)
+and matches how the spike measured the claim question (§7.2).
+
+**Where it runs.** Last in the output guard: the fixed checks first, then the check that every
+recommended release was looked up (DS-66), and only a report that passes both has its claims judged.
+A draft that's going back anyway costs no judge calls. A report has at most eight claims, so a run
+adds at most eight calls per report.
+
+**What happens.**
+
+- **A claim below 0.5 is unsupported**, and the report goes back like any other rejection, with the
+  reason: `claim 1 ("...") isn't supported by step 1's result (score 0.05, policy v1): state only
+  what step 1 shows`. After two rejected reports, the run ends on the rules' own outcome, as before.
+- **A claim the judge couldn't answer about ends the run** as `needs_review`, with "the report's
+  claims couldn't be checked". It isn't retried: a judge that's down won't be up a moment later, and
+  a report must never be accepted with claims nobody checked.
+- **Each decision is stored** against the step the claim cites (§7.5), and the same claim asked
+  again, in a resubmitted report or after a crash, reuses it.
+
+**What isn't judged: the summary.** It cites no step, so there's nothing to judge it against. The
+outcome it describes is still held to the rules' floor, and the summary is still read by the check
+on recommended releases.
+
+**How it's tested.** In CI, with a fake judge: each of the 30 DS-74 claim fixtures is caught if it's
+unsupported and accepted if it's supported, each judged against its own evidence; a report is sent
+back and accepted once fixed; two unsupported reports end on the rules' outcome; a claim the judge
+can't answer ends the run with no second attempt; a claim is judged against exactly the text the
+model was given; a draft below the floor costs no judge calls. On a real Postgres, a run stores its
+claim decision against the cited step, even when a resumed worker didn't run that step itself.
+
+**What to watch.** With qwen3.5:4b, the claim question rejected none of the 15 supported fixture
+claims (§7.4). Real step texts can be longer than the fixtures, and a wrongly rejected claim costs a
+retry, or a run ending as `needs_review` for nothing. The gate's live runs (DS-86) count how often
+that happens.
 
 ## 8. Testing and labelled packages
 

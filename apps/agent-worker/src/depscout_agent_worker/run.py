@@ -155,12 +155,11 @@ class WorkerControl:
     async def record_decision(
         self, step: int, decision: GuardDecision, *, target: str, content_hash: str
     ) -> None:
+        step_id = self.step_ids.get(step)
+        if step_id is None:  # a step this worker didn't run (the run resumed after it)
+            step_id = await self.records.step_id(self.run_id, step)
         await self.records.record_guard_decision(
-            self.run_id,
-            decision,
-            target=target,
-            content_hash=content_hash,
-            step_id=self.step_ids.get(step),
+            self.run_id, decision, target=target, content_hash=content_hash, step_id=step_id
         )
 
 
