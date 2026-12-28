@@ -72,7 +72,7 @@ async def test_the_control_is_told_each_node_and_each_step() -> None:
 @pytest.mark.parametrize("node", ["plan", "execute", "synthesize", "output_guard"])
 async def test_a_reason_ends_the_run_on_the_rules_reasons(node: str) -> None:
     model = ScriptedChatModel(
-        answers=[calls(("osv_lookup", {"name": "u"})), say("."), submit(), submit()]
+        answers=[calls(("osv_lookup", {"name": "urllib3"})), say("."), submit(), submit()]
     )
     runner = FakeRunner(results={"assess_package": assessment("avoid", rationale="Malicious.")})
     final = await run_agent(ScriptedProvider(model), runner, REQUEST, control=Recorder(end_at=node))
@@ -98,7 +98,7 @@ async def test_a_stopped_run_stops_at_once(node: str) -> None:
 
 async def test_tokens_are_counted_from_the_models_usage_figures() -> None:
     model = ScriptedChatModel(answers=[
-        costing(calls(("osv_lookup", {"name": "u"})), 5000, 100),
+        costing(calls(("osv_lookup", {"name": "urllib3"})), 5000, 100),
         costing(say("."), 6000, 50),
         costing(submit(), 7000, 300),
     ])  # fmt: skip
@@ -118,7 +118,8 @@ def test_a_model_without_usage_figures_gets_an_estimate() -> None:
 async def test_the_token_budget_stops_planning_but_leaves_room_for_the_report() -> None:
     budget = 50_000
     model = ScriptedChatModel(answers=[
-        costing(calls(("osv_lookup", {"name": "a"})), budget - REPORT_RESERVE, 10),  # nearly used
+        # Nearly used up after this answer.
+        costing(calls(("osv_lookup", {"name": "urllib3"})), budget - REPORT_RESERVE, 10),
         costing(submit(), 5000, 100),
     ])  # fmt: skip
     runner = FakeRunner(results={"assess_package": assessment()})
@@ -148,7 +149,9 @@ async def test_an_interrupted_run_resumes_from_its_last_completed_node() -> None
         return {"status": "completed", "advisories": []}
 
     runner = FakeRunner(results={"assess_package": assessment(), "osv_lookup": osv})
-    model = ScriptedChatModel(answers=[calls(("osv_lookup", {"name": "u"})), say("."), submit()])
+    model = ScriptedChatModel(
+        answers=[calls(("osv_lookup", {"name": "urllib3"})), say("."), submit()]
+    )
     saver = InMemorySaver()
     with pytest.raises(Crash):  # killed during step 2, after assess and plan were saved
         await run_agent(
