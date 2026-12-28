@@ -1,14 +1,17 @@
 """The tables for assessment runs (DS-57; PLAN.md, "Data model").
 
 Four tables for Phase 3: a run (``jobs``), the steps it took (``job_steps``), what each tool step
-returned (``tool_results``) and the final report (``reports``). The rules that must always hold are
+returned (``tool_results``) and the final report (``reports``); and from Phase 4, every guard
+decision made during the run (``guard_decisions``, DS-79). The rules that must always hold are
 checks in the database itself, so no caller can break them by mistake:
 
 - a job's state is one of PLAN's lifecycle states, and a finished job holds no credential;
 - a tool step is recorded at most once per ``(job_id, step, tool, args_hash)``, the idempotency
   key: a resumed run finds the earlier result instead of calling the tool again;
 - a tool result is at most ``MAX_RESULT_BYTES``;
-- a report's outcome is never looser than the rules' floor (ADR-0005).
+- a report's outcome is never looser than the rules' floor (ADR-0005);
+- a guard decision is judged at most once per run for the same content and policy, and an
+  inconclusive one has a reason and no probability.
 
 States and outcomes are text with a check, not Postgres enum types, which are awkward to change.
 """
@@ -23,6 +26,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -56,6 +60,11 @@ FINISHED_STATES = ("succeeded", "failed", "needs_review", "cancelled")
 STEP_STATUSES = ("running", "completed", "failed")
 MAX_RESULT_BYTES = 1024 * 1024
 MAX_QUESTION_LENGTH = 2000
+# The guards' vocabulary (depscout_guards.policy and .judge; a test in the agent worker checks
+# they match, since the store doesn't depend on the guards).
+GUARDS = ("injection", "claim")
+GUARD_VERDICTS = ("pass", "flag", "inconclusive")
+GUARD_SOURCES = ("logprobs", "stated")
 SCHEMA_LANGGRAPH = "langgraph"  # LangGraph's checkpointer keeps its own tables there (DS-62)
 
 
@@ -215,4 +224,54 @@ class Report(Base):
         # The last line of defence for ADR-0005; the output guard is the first.
         CheckConstraint(f"{_rank('outcome')} >= {_rank('floor')}", name="not_below_floor"),
         CheckConstraint("jsonb_typeof(claims) = 'array'", name="claims"),
+    )
+
+
+class GuardDecision(Base):
+    """One guard decision during a run (ADR-0007): what was judged, the verdict and why.
+
+    The judged text isn't stored, only its hash: it is already in ``tool_results`` or the report.
+    The hash, the guard and the policy version identify a decision within its run, so a resumed
+    run looks the decision up instead of asking the judge again.
+    """
+
+    __tablename__ = "guard_decisions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE")
+    )
+    # The step whose result (injection) or evidence (claim) was judged.
+    step_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_steps.id", ondelete="CASCADE")
+    )
+    guard: Mapped[str] = mapped_column(String(16))
+    target: Mapped[str] = mapped_column(String(200))  # "$.readme.untrusted_content", "claim 2"
+    content_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 of what the judge was sent
+    verdict: Mapped[str] = mapped_column(String(16))
+    probability: Mapped[float | None] = mapped_column(Float)  # P(yes) for the guard's question
+    source: Mapped[str | None] = mapped_column(String(16))
+    threshold: Mapped[float] = mapped_column(Float)
+    policy_version: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("job_id", "guard", "content_hash", "policy_version", name="judged_once"),
+        CheckConstraint(_in("guard", GUARDS), name="guard"),
+        CheckConstraint(_in("verdict", GUARD_VERDICTS), name="verdict"),
+        CheckConstraint(f"source IS NULL OR {_in('source', GUARD_SOURCES)}", name="source"),
+        CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="content_hash"),
+        CheckConstraint("probability IS NULL OR probability BETWEEN 0 AND 1", name="probability"),
+        CheckConstraint("threshold BETWEEN 0 AND 1", name="threshold"),
+        CheckConstraint("(probability IS NULL) = (source IS NULL)", name="probability_has_source"),
+        # No answer is never a pass: inconclusive exactly when there's no probability; with a
+        # reason.
+        CheckConstraint(
+            "(verdict = 'inconclusive') = (probability IS NULL)", name="inconclusive_has_no_answer"
+        ),
+        CheckConstraint(
+            "verdict <> 'inconclusive' OR reason IS NOT NULL", name="inconclusive_has_reason"
+        ),
+        Index(None, "job_id", "id"),
     )

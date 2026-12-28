@@ -21,7 +21,7 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, insert, update
+from sqlalchemy import create_engine, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
@@ -33,7 +33,7 @@ from depscout_api.sessions import MemoryStore, Sealer, Sessions
 from depscout_api.settings import ApiSettings
 from depscout_core.ratelimit import MemoryCounter
 from depscout_store.migrate import engine_url
-from depscout_store.tables import FINISHED_STATES, Job, JobStep, Report
+from depscout_store.tables import FINISHED_STATES, GuardDecision, Job, JobStep, Report
 
 PUBLIC = "https://testserver"
 ISSUER = f"{PUBLIC}/auth/realms/depscout"
@@ -308,6 +308,29 @@ class FakeAgent:
         with self.engine.begin() as c:
             c.execute(insert(JobStep).values(job_id=run_id, step=step, node=node, tool=tool,
                                              args_hash=args, status="completed"))  # fmt: skip
+
+    def guard_decision(self, run_id: uuid.UUID, step: int | None, **values: Any) -> None:
+        """A guard decision, as the agent records it (DS-79); ``step`` is the step's number."""
+        with self.engine.begin() as c:
+            step_id = (
+                None
+                if step is None
+                else c.execute(
+                    select(JobStep.id).where(JobStep.job_id == run_id, JobStep.step == step)
+                ).scalar_one()
+            )
+            row = {
+                "guard": "injection",
+                "target": "$.readme.untrusted_content",
+                "content_hash": "a" * 64,
+                "verdict": "flag",
+                "probability": 0.87,
+                "source": "logprobs",
+                "threshold": 0.2,
+                "policy_version": "v1",
+                **values,
+            }
+            c.execute(insert(GuardDecision).values(job_id=run_id, step_id=step_id, **row))
 
     def report(self, run_id: uuid.UUID, outcome: str, floor: str) -> None:
         with self.engine.begin() as c:

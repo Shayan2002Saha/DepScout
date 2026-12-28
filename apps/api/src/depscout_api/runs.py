@@ -27,6 +27,7 @@ from depscout_store.migrate import engine_url
 from depscout_store.tables import (
     FINISHED_STATES,
     MAX_QUESTION_LENGTH,
+    GuardDecision,
     Job,
     JobStep,
     Report,
@@ -75,8 +76,25 @@ class StepView(BaseModel):
     finished_at: datetime | None
 
 
+class GuardDecisionView(BaseModel):
+    """A guard decision made during the run (DS-79). Never the judged text: only what was judged
+    (a path or a claim), the verdict and why."""
+
+    step: int | None  # the step whose result or evidence was judged
+    guard: str
+    target: str
+    verdict: str  # pass | flag | inconclusive
+    probability: float | None
+    source: str | None  # logprobs | stated
+    threshold: float
+    policy_version: str
+    reason: str | None
+    created_at: datetime
+
+
 class RunDetail(RunSummary):
     steps: list[StepView]
+    guard_decisions: list[GuardDecisionView]
     has_report: bool
 
 
@@ -224,6 +242,30 @@ class RunStore:
                 select(JobStep).where(JobStep.job_id == run_id).order_by(JobStep.id)
             )
             return result.all()
+
+    async def guard_decisions(self, run_id: uuid.UUID) -> list[GuardDecisionView]:
+        async with self.session() as session:
+            rows = await session.execute(
+                select(GuardDecision, JobStep.step)
+                .outerjoin(JobStep, JobStep.id == GuardDecision.step_id)
+                .where(GuardDecision.job_id == run_id)
+                .order_by(GuardDecision.id)
+            )
+            return [
+                GuardDecisionView(
+                    step=step,
+                    guard=d.guard,
+                    target=d.target,
+                    verdict=d.verdict,
+                    probability=d.probability,
+                    source=d.source,
+                    threshold=d.threshold,
+                    policy_version=d.policy_version,
+                    reason=d.reason,
+                    created_at=d.created_at,
+                )
+                for d, step in rows.all()
+            ]
 
     async def report(self, run_id: uuid.UUID) -> Report | None:
         async with self.session() as session:

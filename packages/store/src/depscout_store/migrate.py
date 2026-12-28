@@ -56,8 +56,8 @@ class Role:
 
 ROLES = (
     # The App API (DS-59): submits, reads, cancels and stops runs. It changes only a run's state,
-    # reason, times and credential, and only reads steps, results and reports (the agent writes
-    # those). It can't delete anything.
+    # reason, times and credential, and only reads steps, results, reports and guard decisions (the
+    # agent writes those). It can't delete anything.
     Role(
         "depscout_api",
         "DEPSCOUT_DB_API_PASSWORD",
@@ -66,13 +66,14 @@ ROLES = (
             "GRANT SELECT, INSERT ON jobs TO depscout_api",
             "GRANT UPDATE (state, state_reason, updated_at, finished_at, agent_credential) "
             "ON jobs TO depscout_api",
-            "GRANT SELECT ON job_steps, tool_results, reports TO depscout_api",
+            "GRANT SELECT ON job_steps, tool_results, reports, guard_decisions TO depscout_api",
         ),
     ),
     # The agent workers (DS-62): run an assessment and record it. They read a run, change only its
     # state, reason, times, credential, token counts and model snapshot; add steps and change only
-    # their status, error, finish time and tool job (DS-63); add results and reports. They can't
-    # create or delete a run, rewrite a result or a report, or create anything outside the
+    # their status, error, finish time and tool job (DS-63); add results, reports and guard
+    # decisions (DS-79). They can't create or delete a run, rewrite a result, a report or a guard
+    # decision (an audit record), or create anything outside the
     # `langgraph` schema, where LangGraph's checkpointer keeps its own tables (it creates them when
     # a worker starts).
     Role(
@@ -88,6 +89,8 @@ ROLES = (
             "GRANT UPDATE (status, error, finished_at, tool_job_id) ON job_steps TO depscout_agent",
             "GRANT USAGE ON SEQUENCE job_steps_id_seq TO depscout_agent",
             "GRANT SELECT, INSERT ON tool_results, reports TO depscout_agent",
+            "GRANT SELECT, INSERT ON guard_decisions TO depscout_agent",
+            "GRANT USAGE ON SEQUENCE guard_decisions_id_seq TO depscout_agent",
             "GRANT USAGE, CREATE ON SCHEMA langgraph TO depscout_agent",
         ),
     ),

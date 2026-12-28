@@ -641,6 +641,7 @@ source = { editable = "apps/agent-worker" }
 dependencies = [
     { name = "depscout-agent" },
     { name = "depscout-core" },
+    { name = "depscout-guards" },
     { name = "depscout-llm-providers" },
     { name = "depscout-queue" },
     { name = "depscout-store" },
@@ -652,6 +653,7 @@ dependencies = [
 requires-dist = [
     { name = "depscout-agent", editable = "packages/agent" },
     { name = "depscout-core", editable = "packages/core" },
+    { name = "depscout-guards", editable = "packages/guards" },
     { name = "depscout-llm-providers", editable = "packages/llm-providers" },
     { name = "depscout-queue", editable = "packages/queue" },
     { name = "depscout-store", editable = "packages/store" },

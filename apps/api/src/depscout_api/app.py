@@ -370,7 +370,12 @@ def create_app(
             for s in await store.steps(run_id)
         ]
         has_report = await store.report(run_id) is not None
-        return RunDetail(**summary(job, caller).model_dump(), steps=steps, has_report=has_report)
+        return RunDetail(
+            **summary(job, caller).model_dump(),
+            steps=steps,
+            guard_decisions=await store.guard_decisions(run_id),
+            has_report=has_report,
+        )
 
     @router.get("/api/runs/{run_id}/report")
     async def run_report(
