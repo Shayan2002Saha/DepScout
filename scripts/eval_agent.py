@@ -85,6 +85,7 @@ def row(name: str, version: str, report: dict[str, Any] | None, took: float) -> 
         "fell_back": report.get("model_report_rejected", False),
         "repairs": report.get("tool_call_repairs", 0),
         "refused": report.get("tool_calls_refused", 0),
+        "off_target": report.get("tool_calls_off_target", 0),
         "claims": len(report.get("claims", [])),
         "linked": sum(1 for c in report.get("claims", []) if c.get("source_url")),
         "unchecked": unchecked(texts, steps, version),

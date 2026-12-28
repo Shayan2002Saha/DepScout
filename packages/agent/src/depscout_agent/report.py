@@ -111,3 +111,4 @@ class FinalReport(BaseModel):
     tokens_out: int = 0
     tool_call_repairs: int = 0  # tool calls the model got wrong and was asked to fix (DS-66)
     tool_calls_refused: int = 0  # ... and still got wrong after the one repair
+    tool_calls_off_target: int = 0  # calls about another package, skipped by the tool guard (DS-82)

@@ -41,8 +41,9 @@ thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report
   probability when it gives none; the decision records which.
 - Guards may tighten, send back or flag; they never loosen an outcome below the rules' floor
   (ADR-0005). A guard that can't decide (model down, inconclusive) never reads as "clean".
-- Every guard decision is a typed decision with a probability, judged against versioned policy
-  thresholds, and stored with the run (`guard_decisions`) with its policy version.
+- Every judge decision is a typed decision with a probability, judged against versioned policy
+  thresholds, and stored with the run (`guard_decisions`) with its policy version. The input and
+  tool-call guards are rules (DS-82): a tool call must name the run's own package.
 - Per-user API keys: envelope encryption, never returned (last four characters only), never in a
   queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
   against Ollama's `/v1`); never LiteLLM.

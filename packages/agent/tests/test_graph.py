@@ -194,14 +194,17 @@ async def test_an_exact_repeat_is_not_run_again() -> None:
 async def test_a_cautious_profile_runs_one_call_at_a_time() -> None:
     model = ScriptedChatModel(
         answers=[
-            calls(("osv_lookup", {"name": "a"}), ("osv_lookup", {"name": "b"})),
+            calls(
+                ("osv_lookup", {"name": "urllib3", "version": "1.0"}),
+                ("osv_lookup", {"name": "urllib3", "version": "2.0"}),
+            ),
             say("."),
             submit("adopt_with_caution", ("x", 1)),
         ]
     )
     runner = FakeRunner(results={"assess_package": assessment()})
     await run_agent(ScriptedProvider(model, profile=profile_for("unmeasured:1b")), runner, URLLIB3)
-    assert [c[1].get("name") for c in runner.calls[1:]] == ["a"]
+    assert [c[1].get("version") for c in runner.calls[1:]] == ["1.0"]
 
 
 async def test_if_assess_package_fails_the_run_ends_needing_review_without_the_model() -> None:

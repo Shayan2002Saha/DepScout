@@ -376,14 +376,14 @@ Guardrails run in our agent pipeline (ADR-0007). External MCP clients bypass tha
 
 ### Pipeline guards (our agent only)
 
-| Guard | Judge's question | On failure or low confidence |
+| Guard | Check | On failure or low confidence |
 | --- | --- | --- |
-| Input guard | Is the query in scope? (rules first) | Reject with reason |
-| Tool-call guard | Is this call relevant and within policy? (rules first) | Skip the call and tell the model why |
+| Input guard | Rules: a valid package and versions, a question of at most 2,000 characters | Reject with reason |
+| Tool-call guard | Rules: every call names the run's own package (DS-82); one call at a time on small models; no exact repeats; a step limit | Skip the call and tell the model why |
 | Injection guard | Does this untrusted text hold instructions aimed at an AI assessor? | Withhold the text, with a notice, before it reaches the model |
 | Output guard | Is each claim supported by the step it cites, and is the outcome no lower than the rule floor? | Send the report back, then the rules' outcome or "needs review" |
 
-Each guard returns a typed decision with a probability (from the provider's log-probabilities, or the model's stated probability when it gives none) and its source. Thresholds live in versioned policy files, and every decision is stored with the run (`guard_decisions`).
+The injection and output guards ask the judge; each of their decisions is typed, with a probability (from the provider's log-probabilities, or the model's stated probability when it gives none) and its source. Thresholds live in versioned policy files, and every judge decision is stored with the run (`guard_decisions`). The input and tool-call guards are rules, and their refusals go in the run's own record. A judged scope check on the user's question was considered and left out (DS-82): the question only affects the user's own run, and the rules' floor holds whatever it says.
 
 ## Authentication, RBAC and rate limiting
 

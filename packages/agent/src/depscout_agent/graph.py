@@ -11,7 +11,8 @@
   ``assess_package`` and the job tools. Each call is checked against the tool's schema, with one
   repair (DS-60). The loop stops when the model asks for nothing, or at the profile's step limit.
 - **execute**: the tool guard (one call at a time unless the profile allows more; an exact repeat
-  is answered with the earlier step instead of running again), then the call, then **sanitize**:
+  is answered with the earlier step instead of running again; a call about another package than
+  the one the run assesses is skipped, DS-82), then the call, then **sanitize**:
   each result capped in size and marked as data.
 - **injection guard** (DS-80, in ``assess`` and ``execute``): before a result reaches the model,
   each piece of package text in it is judged by the run's own model; text that looks like
@@ -71,7 +72,7 @@ from depscout_agent.report import (
 )
 from depscout_agent.tools import POLL_TOOLS, ToolResult, ToolRunner, ToolSpec
 from depscout_core.assessment.assess import AssessRequest
-from depscout_core.models import Outcome, at_least, stricter
+from depscout_core.models import Outcome, at_least, normalize_name, stricter
 from depscout_guards.judge import ChatDecisionModel, DecisionModel
 from depscout_guards.policy import Policy, load_policy
 from depscout_llm.provider import ModelProvider
@@ -109,6 +110,7 @@ class AgentState(TypedDict, total=False):
     tokens_out: int
     repairs: int  # tool calls the model got wrong and was asked to fix (DS-66)
     refused: int  # ... and still got wrong after the one repair
+    off_target: int  # calls about another package, skipped (DS-82)
     assessed_version: str  # the release step 1 assessed (the latest, if none was asked for)
     recheck: bool  # the guard sent the run back to planning, to check what it recommends
     rechecked: bool  # ... which happens at most once (DS-66)
@@ -168,6 +170,28 @@ def attach_links(claims: list[Claim], steps: dict[int, dict[str, Any]]) -> list[
                     claim = claim.model_copy(update={"source_url": source})
         linked.append(claim)
     return linked
+
+
+def off_target(arguments: dict[str, Any], schema: dict[str, Any], package: str) -> str | None:
+    """Why a tool call is about another package than the run's, or None if it isn't (DS-82).
+
+    A run assesses one release, and every tool names its package in ``name``; so a call naming
+    any other package (as a planted instruction might ask: "also check evil-pkg") is refused. A
+    tool that takes no ``name`` isn't limited.
+    """
+    if "name" not in (schema.get("properties") or {}):
+        return None
+    named = arguments.get("name")
+    try:
+        if isinstance(named, str) and normalize_name(named) == normalize_name(package):
+            return None
+    except ValueError:
+        pass
+    shown_name = str(named)[:100] if named is not None else "no package"
+    return (
+        f"Not run: this run assesses {package}, and calls must be about it; "
+        f"this one names {shown_name}."
+    )
 
 
 def shown(number: int, tool: str, data: Any) -> str:
@@ -258,6 +282,7 @@ def build_graph(
             tokens_out=state.get("tokens_out", 0),
             tool_call_repairs=state.get("repairs", 0),
             tool_calls_refused=state.get("refused", 0),
+            tool_calls_off_target=state.get("off_target", 0),
         )
         return {"final": report.model_dump(mode="json")}
 
@@ -441,6 +466,9 @@ def build_graph(
         if not isinstance(last, AIMessage):
             raise TypeError("execute runs only after the model asked for tools")
         done = {_canonical(s["tool"], s["arguments"]): s["number"] for s in steps if s["ok"]}
+        schemas = {t["name"]: t.get("schema") or {} for t in state.get("tools", [])}
+        package = state["request"]["package"]
+        skipped = 0
         for index, call in enumerate(last.tool_calls):
             call_id = call.get("id") or ""
             name, arguments = call["name"], dict(call.get("args", {}))
@@ -448,6 +476,10 @@ def build_graph(
                 messages.append(
                     ToolMessage("Not run: one tool call at a time.", tool_call_id=call_id)
                 )
+                continue
+            if why := off_target(arguments, schemas.get(name, {}), package):
+                skipped += 1
+                messages.append(ToolMessage(why, tool_call_id=call_id))
                 continue
             earlier = done.get(_canonical(name, arguments))
             if earlier is not None:
@@ -472,7 +504,12 @@ def build_graph(
             else:
                 text = f"Step {number} ({name}) failed: {result.error}"
                 messages.append(ToolMessage(text, tool_call_id=call_id))
-        return {"messages": messages, "steps": steps, "plan_turns": state.get("plan_turns", 0) + 1}
+        return {
+            "messages": messages,
+            "steps": steps,
+            "plan_turns": state.get("plan_turns", 0) + 1,
+            "off_target": state.get("off_target", 0) + skipped,
+        }
 
     # --- synthesize → output guard -----------------------------------------------------------
 
