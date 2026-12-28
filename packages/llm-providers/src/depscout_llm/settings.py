@@ -12,7 +12,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 PROVIDERS = ("ollama", "openai", "anthropic")  # known
-BUILT = ("ollama",)  # built and tested; the OpenAI-compatible provider comes in DS-84
+BUILT = ("ollama", "openai")  # built and tested ("openai": the OpenAI API and compatibles, DS-84)
+# A hosted provider's fixed public address: always allowed when the provider is (DS-84).
+HOSTED = {"openai": "https://api.openai.com/v1"}
 DEFAULT_MODEL = "qwen3.5:4b"  # DS-54
 DEFAULT_BASE_URL = "http://ollama:11434"  # Ollama's own API, not /v1 (DS-54)
 DEFAULT_CONTEXT = 16384
@@ -38,14 +40,19 @@ class LlmSettings:
     def base_urls(self) -> tuple[str, ...]:
         return self.allowed_base_urls or (self.base_url,)
 
+    def address(self, provider: str, base_url: str | None) -> str:
+        """Where a config points: its own address, else the hosted provider's public one, else
+        the instance's model server."""
+        return (base_url or HOSTED.get(provider) or self.base_url).rstrip("/")
+
     def user_config_problem(self, provider: str, base_url: str | None) -> str | None:
-        """Why a user's config isn't allowed on this instance, or None if it is. No base URL
-        means the instance's own."""
+        """Why a user's config isn't allowed on this instance, or None if it is."""
         if not self.allow_user_keys:
             return "this instance doesn't allow users' own model settings"
         if provider not in self.allowed_providers or provider not in BUILT:
             return f"the provider {provider!r} isn't available on this instance"
-        if (base_url or self.base_url).rstrip("/") not in self.base_urls():
+        address = self.address(provider, base_url)
+        if address not in self.base_urls() and address != HOSTED.get(provider):
             return "that address isn't one this instance allows"
         return None
 

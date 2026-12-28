@@ -297,3 +297,16 @@ async def test_tool_call_repairs_are_counted_in_the_report() -> None:
         ScriptedProvider(model), FakeRunner(results={"assess_package": assessment()}), URLLIB3
     )
     assert (final.tool_call_repairs, final.tool_calls_refused) == (1, 0)
+
+
+async def test_a_claim_with_a_null_link_is_accepted_as_one_without() -> None:
+    # OpenAI-style models send null for an optional field they leave empty (Ollama's /v1, DS-84).
+    report = {
+        "outcome": "adopt_with_caution",
+        "summary": "S.",
+        "claims": [{"statement": "Known vulnerabilities.", "step": 1, "source_url": None}],
+    }
+    model = ScriptedChatModel(answers=[say("."), calls(("submit_report", report))])
+    runner = FakeRunner(results={"assess_package": assessment()})
+    final = await run_agent(ScriptedProvider(model), runner, RunInput(package="urllib3"))
+    assert not final.model_report_rejected and final.claims[0].source_url is None

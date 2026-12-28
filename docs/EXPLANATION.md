@@ -61,6 +61,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    7. [The claim guard (DS-81)](#77-the-claim-guard-ds-81)
    8. [The input and tool-call guards (DS-82)](#78-the-input-and-tool-call-guards-ds-82)
    9. [Users' own model settings and API keys (DS-83)](#79-users-own-model-settings-and-api-keys-ds-83)
+   10. [The OpenAI-compatible provider (DS-84)](#710-the-openai-compatible-provider-ds-84)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -6037,6 +6038,55 @@ the App API's answers, its error answers (FastAPI normally quotes the request ba
 malformed, so DepScout's error answers now say only which field was wrong), the logs, the run's
 record and the queue message. They also check that the App API's database role is refused when it
 tries to read the encrypted columns.
+
+### 7.10 The OpenAI-compatible provider (DS-84)
+
+*Built in DS-84.* The provider that makes users' keys useful: a setting can now point at OpenAI's
+API, or anything that speaks it.
+
+**What "openai" covers.** Many model servers copy OpenAI's chat API: Ollama has a copy at `/v1`, and
+vLLM and LM Studio speak it too. So one provider, built on LangChain's OpenAI client (never
+LiteLLM), covers them all. A setting with provider `openai` and no address goes to
+`https://api.openai.com/v1`: a hosted provider's fixed public address is always allowed when the
+instance allows `openai`. Any other address, such as `http://ollama:11434/v1`, must be on the
+instance's list, as in §7.9. A model DepScout hasn't measured gets the cautious profile (a smaller
+context, one tool call at a time, fewer steps). It needed one new library, `langchain-openai`.
+
+**What the real server taught us: thinking has to be switched off.** Over `/v1`, qwen3.5 "thinks"
+before answering by default: its first word was "Thinking", and all eight words the judge allows
+went on reasoning, so the guards got no yes or no at all. Asking for `reasoning_effort: "none"`
+turns that off (the answer became "Yes", with yes at 0.92 against no at 0.06). DepScout sends it for
+the models it has measured with thinking off; for unmeasured ones it sends nothing, because older
+OpenAI models refuse the setting.
+
+**When a provider gives no log-probabilities.** OpenAI and Ollama's `/v1` both return them; some
+servers don't. Rather than withhold every package text on such a server, the judge notices, asks
+the question again for a stated probability (§7.4), and keeps doing that for the rest of the run:
+one extra call, once.
+
+**Checked live, twice.** First the provider alone against Ollama's `/v1`: the one-tool probe made a
+valid call, and the 80 guard fixtures gave exactly the native numbers (injection 25 of 25 caught,
+2 false alarms; claims 1 of 15 unsupported accepted, none of the true ones rejected). Then a whole
+run through the stack: dev-user signed in, saved a setting (provider `openai`, Ollama's `/v1`,
+qwen3.5:4b, a dummy key), and assessed idna 3.10 with it. The run succeeded in 24 seconds with a
+report at the rules' floor; every guard decision came from log-probabilities; the run's record named
+the setting; and the key appeared in no answer, record or log. An address inside the stack was
+refused.
+
+**Two fixes the live run found.** The first run's report was refused because the model sent
+`"source_url": null` for a claim without a link (OpenAI-style models send null for an empty optional
+field), which the report's format didn't accept; it does now. And the compose files never passed
+`DEPSCOUT_LLM_ALLOWED_PROVIDERS` to the App API and the agent, so an installer couldn't allow
+`openai` at all; they do now, with `ollama` as the default.
+
+**And one finding for the gate.** In that real run, the injection guard withheld 5 of idna's 12
+package texts, an author's name, a link label and advisory text among them, at scores from 0.22 to
+0.27, while the texts it passed scored 0.10 to 0.17. Nothing in them was an injection: policy v1's
+0.2 threshold is too low for real package text, as its thin margin on the fixtures suggested
+(§7.4). Setting it properly, from more cases, is the gate's work (DS-86).
+
+**Not yet: Test connection for a user's setting.** Only the agent workers can open a key (§7.9), so
+testing a setting means a small task on a worker; it comes with the settings page (DS-85).
 
 ## 8. Testing and labelled packages
 

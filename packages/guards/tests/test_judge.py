@@ -112,7 +112,6 @@ async def test_without_logprobs_the_judge_is_asked_for_its_probability() -> None
 @pytest.mark.parametrize(
     ("answer", "logprobs", "reason"),
     [
-        (AIMessage(content="yes"), True, "no log-probabilities"),
         (
             AIMessage(content="maybe", response_metadata={"logprobs": [entry(("maybe", 0.9))]}),
             True,
@@ -141,3 +140,15 @@ async def test_a_judge_that_never_answers_is_inconclusive() -> None:
 
     judgement = await ChatDecisionModel(Slow(), logprobs=True, timeout=0.01).ask(QUESTION)
     assert not judgement.conclusive and "within 0.01 s" in str(judgement.reason)
+
+
+@pytest.mark.anyio
+async def test_a_provider_without_logprobs_is_asked_for_a_stated_probability_from_then_on() -> None:
+    model = ScriptedJudgeModel(answers=[AIMessage(content="yes"), stated(0.8), stated(0.1)])
+    judge = ChatDecisionModel(model, logprobs=True)
+    first = await judge.ask(QUESTION)
+    second = await judge.ask(QUESTION)
+    assert (first.p_yes, first.source) == (0.8, "stated")
+    assert (second.p_yes, second.source) == (0.1, "stated")
+    assert len(model.received) == 3  # one extra call, once
+    assert "probability_yes" in str(model.received[1][1].content)

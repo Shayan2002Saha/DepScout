@@ -27,16 +27,22 @@ def db() -> Iterator[Database]:
         yield created
 
 
-def config(db: Database, key: str | None = KEY, model: str = "qwen3:8b") -> uuid.UUID:
+def config(
+    db: Database,
+    key: str | None = KEY,
+    model: str = "qwen3:8b",
+    provider: str = "ollama",
+    base_url: str = "http://ollama:11434",
+) -> uuid.UUID:
     config_id = uuid.uuid4()
     sealed = seal_key(MasterKey(MASTER), config_id, key) if key else None
     with db.owner.begin() as c:
         c.execute(
             text("INSERT INTO provider_configs (id, scope, owner, label, provider, model,"
                  " base_url, encrypted_key, data_key_wrapped, master_key_id, key_last4)"
-                 " VALUES (:id, 'user', 'user-1', 'Mine', 'ollama', :model,"
-                 " 'http://ollama:11434', :key, :wrapped, :kid, :last4)"),
-            {"id": config_id, "model": model,
+                 " VALUES (:id, 'user', 'user-1', 'Mine', :provider, :model,"
+                 " :base_url, :key, :wrapped, :kid, :last4)"),
+            {"id": config_id, "model": model, "provider": provider, "base_url": base_url,
              "key": sealed.encrypted_key if sealed else None,
              "wrapped": sealed.data_key_wrapped if sealed else None,
              "kid": sealed.master_key_id if sealed else None,
@@ -121,3 +127,15 @@ async def test_a_setting_without_a_key_needs_no_master_key(db: Database) -> None
     run_id = db.new_run(provider_config_id=config(db, key=None))
     assert await run(db, run_id, builder, no_master=True) == "succeeded"
     assert builder.given[0][3] is None
+
+
+@pytest.mark.postgres
+async def test_a_run_uses_an_openai_compatible_setting(db: Database) -> None:
+    # DS-84: Ollama's /v1, as the live run used; the instance allows openai and that address.
+    llm = LlmSettings(allow_user_keys=True, allowed_providers=("ollama", "openai"),
+                      allowed_base_urls=("http://ollama:11434/v1",))  # fmt: skip
+    builder = Builder()
+    config_id = config(db, provider="openai", base_url="http://ollama:11434/v1")
+    run_id = db.new_run(provider_config_id=config_id)
+    assert await run(db, run_id, builder, llm=llm) == "succeeded"
+    assert builder.given == [("openai", "qwen3:8b", "http://ollama:11434/v1", KEY)]

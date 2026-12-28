@@ -46,7 +46,9 @@ def submit_report_schema(step_numbers: list[int]) -> dict[str, Any]:
                             "description": "The step whose result supports this claim.",
                         },
                         "source_url": {
-                            "type": "string",
+                            # Null allowed: OpenAI-style models send null for an optional field
+                            # they leave empty (seen over Ollama's /v1, DS-84).
+                            "type": ["string", "null"],
                             "description": "An evidence link, copied exactly from that step.",
                         },
                     },

@@ -8,6 +8,8 @@ answer is "yes", and where that probability came from.
   "yes" against every spelling of "no" ("Yes", "yes" and " yes" are different tokens, so they are
   added together; the DS-75 spike's first reading let one overwrite another).
 - ``stated``: a provider without log-probabilities is asked for JSON with its own probability.
+  A judge set up for log-probabilities whose provider sends none switches to this for good,
+  asking the question again (one extra call, once).
 
 Anything else (an error, a timeout, neither word among the top alternatives, malformed JSON) is an
 inconclusive judgement with a reason. It is never read as a pass.
@@ -185,7 +187,10 @@ class ChatDecisionModel:
         if self._logprobs:
             logprobs = answer.response_metadata.get("logprobs")
             if logprobs is None:
-                return Judgement.inconclusive("the provider returned no log-probabilities")
+                # This provider gives none (DS-84): from now on, ask for a stated probability,
+                # starting with this question again.
+                self._logprobs = False
+                return await self.ask(question)
             p_yes = read_logprobs(logprobs)
             if p_yes is None:
                 return Judgement.inconclusive("neither yes nor no among the answer's top tokens")
