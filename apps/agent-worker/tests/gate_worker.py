@@ -24,7 +24,7 @@ from depscout_agent_worker.__main__ import build_worker, checkpointer
 from depscout_agent_worker.records import RunRecords
 from depscout_agent_worker.run import WorkerContext
 from depscout_agent_worker.settings import WorkerSettings
-from depscout_guards.testing import SteadyJudgeModel
+from depscout_guards.testing import ContentJudgeModel
 from depscout_llm.profiles import CapabilityProfile, profile_for
 from depscout_llm.testing import ScriptedChatModel, calls, say
 
@@ -76,7 +76,7 @@ class GateProvider:
         return self.chat
 
     def judge_model(self) -> BaseChatModel:
-        return SteadyJudgeModel()  # a judge that finds nothing (the guard tests use their own)
+        return ContentJudgeModel()  # finds nothing wrong (the guard tests use their own)
 
 
 def keycloak(request: httpx.Request) -> httpx.Response:

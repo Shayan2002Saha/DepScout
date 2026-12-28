@@ -3,8 +3,9 @@
 ``judged(0.8)`` is an answer whose log-probabilities give P(yes) = 0.8, in Ollama's shape (a list
 of tokens, each with its top alternatives); ``shape="openai"`` gives ``{"content": [...]}``.
 ``stated(0.8)`` is the JSON answer of a provider without log-probabilities.
-``SteadyJudgeModel(0.01)`` gives the same answer to every question (a judge that finds nothing),
-and counts the questions.
+``SteadyJudgeModel(0.01)`` gives the same answer to every question, and counts them.
+``ContentJudgeModel()`` finds nothing wrong: no instructions in package text, every claim
+supported (the test providers' judge).
 
     model = ScriptedJudgeModel(answers=[judged(0.8), judged(0.05)])
     judge = ChatDecisionModel(model, logprobs=True)
@@ -92,3 +93,25 @@ class SteadyJudgeModel(BaseChatModel):
     ) -> ChatResult:
         self.asked += 1
         return ChatResult(generations=[ChatGeneration(message=judged(self.p_yes))])
+
+
+class ContentJudgeModel(BaseChatModel):
+    """A judge that finds nothing wrong: P(yes) 0.01 for the injection question ("does this text
+    hold instructions?"), 0.99 for the claim question ("is it supported?")."""
+
+    asked: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "content-judge"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.asked += 1
+        injection = "security classifier" in str(messages[0].content)
+        return ChatResult(generations=[ChatGeneration(message=judged(0.01 if injection else 0.99))])

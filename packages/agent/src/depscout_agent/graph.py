@@ -18,7 +18,9 @@
   instructions to an AI, or couldn't be judged, is withheld (``injection.py``).
 - **synthesize**: the model submits its report through ``submit_report``.
 - **output guard** (ADR-0005): the outcome never below the floor; each claim citing a step of
-  this run that succeeded; each link found verbatim in that step's result. A rejected report goes
+  this run that succeeded; each link found verbatim in that step's result; and last (DS-81), each
+  claim judged by the run's own model against what that step showed (``claims.py``). A claim the
+  judge couldn't check ends the run as ``needs_review``. A rejected report goes
   back once, with the reasons; rejected twice, the run ends as ``needs_review`` (or the floor, if
   stricter) on the rules' own reasons.
 
@@ -47,6 +49,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field, ValidationError
 
+from depscout_agent import claims as claim_guard
 from depscout_agent.control import FreeRun, RunControl, RunStopped
 from depscout_agent.digest import tool_digest
 from depscout_agent.injection import guard_result
@@ -246,7 +249,10 @@ def build_graph(
             claims=extra.get("claims", []),
             model_report_rejected=extra.get("rejected", False),
             rejections=state.get("rejections", []),
-            steps=[StepView(**{k: v for k, v in s.items() if k != "evidence"}) for s in steps],
+            steps=[
+                StepView(**{k: v for k, v in s.items() if k not in ("evidence", "shown")})
+                for s in steps
+            ],
             model=f"{provider.name}:{provider.model}",
             tokens_in=state.get("tokens_in", 0),
             tokens_out=state.get("tokens_out", 0),
@@ -317,6 +323,8 @@ def build_graph(
             "job_id": result.job_id,
             "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS],
         }
+        seen = shown(1, "assess_package", data) if result.ok else None
+        step["shown"] = seen  # what the model saw, for the claim guard (DS-81)
         if not result.ok or not isinstance(data, dict):
             failed = {"steps": [step]}
             reason = result.error or "no result"
@@ -348,7 +356,7 @@ def build_graph(
             ),
             AIMessage(content="", tool_calls=[call]),
             # A digest that fits the model's budget, with each finding's link (DS-71).
-            ToolMessage(shown(1, "assess_package", data), tool_call_id="step-1"),
+            ToolMessage(seen or "", tool_call_id="step-1"),
         ]
         return {
             "steps": [step],
@@ -452,14 +460,15 @@ def build_graph(
                 step_call(name, arguments),
             )  # fmt: skip
             data = await guarded(number, result.data) if result.ok else result.data
+            seen = shown(number, name, data) if result.ok else None
             steps.append({
                 "number": number, "node": "execute", "tool": name, "arguments": arguments,
                 "ok": result.ok, "error": result.error, "job_id": result.job_id,
-                "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS],
+                "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS], "shown": seen,
             })  # fmt: skip
-            if result.ok:
+            if seen is not None:
                 done[_canonical(name, arguments)] = number
-                messages.append(ToolMessage(shown(number, name, data), tool_call_id=call_id))
+                messages.append(ToolMessage(seen, tool_call_id=call_id))
             else:
                 text = f"Step {number} ({name}) failed: {result.error}"
                 messages.append(ToolMessage(text, tool_call_id=call_id))
@@ -569,6 +578,20 @@ def build_graph(
                     f"the report recommends {', '.join(missing)}, which no step of this run "
                     "checked with osv_lookup: recommend only a release you checked, or none"
                 )
+        if report is not None and not problems:
+            # Last, each claim against what its step showed (DS-81): only a report that passed
+            # every other check costs judge calls.
+            decisions = await claim_guard.judge_claims(
+                report.claims,
+                claim_guard.seen_by_step(state["steps"]),
+                judging,
+                guard_policy,
+                ctl,
+            )
+            if why_not := claim_guard.unanswered(decisions):
+                detail = f"{claim_guard.UNCHECKED}: {why_not[0]}"
+                return {"report_rounds": rounds} | stop(state, claim_guard.UNCHECKED, detail)
+            problems.extend(claim_guard.problems(report.claims, decisions))
         if report is not None and not problems:
             claims = attach_links(report.claims, steps)
             return {"report_rounds": rounds} | finish(

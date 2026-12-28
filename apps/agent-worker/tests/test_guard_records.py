@@ -137,6 +137,7 @@ async def test_a_runs_guard_decisions_are_stored_against_their_step(db: Database
     assert [tuple(r) for r in rows] == [
         (1, "$.summary", "pass", "v1"),
         (1, "$.home", "pass", "v1"),
+        (2, "claim 1", "pass", "v1"),  # the report's claim, against the step it cites (DS-81)
     ]
     # The stored result is the tool's own; only what the model sees is guarded.
     stored = db.one(
@@ -169,3 +170,19 @@ async def test_a_resumed_run_reuses_its_decisions_instead_of_asking_again(db: Da
     assert judge.asked == 1 and made_again == [] and guarded["summary"]["withheld"] is True
     assert len(made) == 1
     assert db.one("SELECT count(*) FROM guard_decisions WHERE job_id = :id", id=run_id)[0] == 1
+
+
+@pytest.mark.postgres
+async def test_a_resumed_worker_finds_the_row_of_a_step_it_didnt_run(db: Database) -> None:
+    run_id = db.new_run()
+    records = RunRecords.connect(db.agent_url)
+    try:
+        step = await records.step_started(run_id, 2, "execute", "osv_lookup", {"name": "idna"})
+        # Another worker resumes at the output guard: it never ran step 2 itself.
+        control = WorkerControl(records, run_id, token=None, deadline=0)  # type: ignore[arg-type]
+        decision = decide("claim", Judgement(p_yes=0.9, source="logprobs"), POLICY)
+        await control.record_decision(2, decision, target="claim 1", content_hash="c" * 64)
+        assert await records.step_id(run_id, 9) is None
+    finally:
+        await records.close()
+    assert db.one("SELECT step_id FROM guard_decisions WHERE job_id = :id", id=run_id)[0] == step

@@ -47,6 +47,8 @@ class TableJudge:
     asked: list[str] = field(default_factory=list)
 
     async def ask(self, question: Question) -> Judgement:
+        if "claim" in question.role:  # the claim guard's question: every claim supported here
+            return Judgement(p_yes=0.99, source="logprobs")
         text = question.message.split("<<<\n", 1)[1].rsplit("\n>>>", 1)[0]
         self.asked.append(text)
         if text in self.failing:
