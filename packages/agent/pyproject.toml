@@ -5,6 +5,8 @@ description = "DepScout's assessment agent: a LangGraph pipeline calling DepScou
 requires-python = ">=3.12"
 dependencies = [
     "depscout-core",
+    # The guards: the injection guard's judge, question and policy (DS-80; ADR-0007).
+    "depscout-guards",
     "depscout-llm-providers",
     # The explicit graph, with checkpoints (DS-62) (PLAN.md; ADR-0006).
     "langgraph>=1.2.12,<1.3",
@@ -20,6 +22,7 @@ depscout-agent = "depscout_agent.cli:main"
 
 [tool.uv.sources]
 depscout-core = { workspace = true }
+depscout-guards = { workspace = true }
 depscout-llm-providers = { workspace = true }
 
 [tool.uv.build-backend]

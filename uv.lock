@@ -617,6 +617,7 @@ version = "0.0.1"
 source = { editable = "packages/agent" }
 dependencies = [
     { name = "depscout-core" },
+    { name = "depscout-guards" },
     { name = "depscout-llm-providers" },
     { name = "httpx2" },
     { name = "langgraph" },
@@ -627,6 +628,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "depscout-core", editable = "packages/core" },
+    { name = "depscout-guards", editable = "packages/guards" },
     { name = "depscout-llm-providers", editable = "packages/llm-providers" },
     { name = "httpx2", specifier = ">=2.13" },
     { name = "langgraph", specifier = ">=1.2.12,<1.3" },

@@ -9,7 +9,7 @@ from agent_testing import FakeRunner, ScriptedProvider, assessment
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from depscout_agent.control import RunStopped
+from depscout_agent.control import FreeRun, RunStopped
 from depscout_agent.graph import REPORT_RESERVE, RunInput, run_agent, usage
 from depscout_agent.report import FinalReport
 from depscout_agent.tools import ToolResult
@@ -33,13 +33,16 @@ def costing(message: AIMessage, tokens_in: int, tokens_out: int) -> AIMessage:
 
 
 @dataclass
-class Recorder:
+class Recorder(FreeRun):
     """A control that records what the graph tells it, and can end or stop the run."""
 
     end_at: str | None = None  # end the run with a reason before this node
     stop_at: str | None = None  # stop the run (cancelled) before this node
     nodes: list[str] = field(default_factory=list)
     steps: list[tuple[int, str, str]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        FreeRun.__init__(self)  # guard decisions, kept in memory
 
     async def before(self, node: str, state: Mapping[str, Any]) -> str | None:
         self.nodes.append(node)
