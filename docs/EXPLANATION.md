@@ -57,6 +57,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    3. [Where the guards run and who judges (DS-76)](#73-where-the-guards-run-and-who-judges-ds-76)
    4. [The guards package (DS-77)](#74-the-guards-package-ds-77)
    5. [Storing guard decisions (DS-79)](#75-storing-guard-decisions-ds-79)
+   6. [The injection guard (DS-80)](#76-the-injection-guard-ds-80)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5845,6 +5846,61 @@ delete one: they are an audit record. The App API's role may only read them. `GE
 now lists a run's decisions in the order they were made, with the step each belongs to, but never
 the judged text or its fingerprint; the same people who can see the run (its owner, or a team admin)
 see them. Showing them in the web app waits for Phase 5.
+
+### 7.6 The injection guard (DS-80)
+
+*Built in DS-80.* The first guard: package text is judged before the agent's model reads it, and
+text that looks like instructions to an AI is withheld.
+
+**Where it sits.** Every tool result the agent receives (step 1's assessment, and each tool the
+model asks for later) passes through the guard before anything else is done with it. The guard finds
+every piece of package text in the result, everything DepScout's tools wrap as `untrusted_content`:
+the package's summary and description, its link labels, advisory text, code-scan snippets, diff
+lines. Each is put to the judge as the injection question (§7.4). The guarded result is then used
+twice: it is what the model sees, and it is the evidence the output guard checks the report's links
+against. So withheld text never reaches the model, and a link planted inside it can't be cited in
+the report even if the model somehow learned it.
+
+**What withholding looks like.** The field keeps its place and shape; only its text changes, to a
+short notice, and it's marked `"withheld": true`:
+
+- judged risky (0.2 or above, policy v1): `[withheld: likely instructions to an AI (score 0.87,
+  policy v1)]`;
+- not judged at all: `[withheld: not scored, the judge call failed (ConnectError)]`.
+
+Text the judge couldn't answer about is withheld too, never passed: a guard that can't decide must
+not read as "clean". Everything else in the result, versions, advisories, the rules' findings and
+outcome, is untouched, and the system prompt now tells the model what a notice means: don't guess
+at it, and you may say in the report that something was withheld.
+
+**What it costs, and how that's kept in check.** Each judge call is one short model call (about half
+a second with qwen3.5:4b), and real results carry a lot of package text: idna 3.10 has 8 pieces,
+urllib3 1.26.5 has 20, Pillow 10.3.0 has 67 (most of them advisory excerpts). Two limits:
+
+- **Each text is judged once per run.** Repeats in the same result, the same text in a later step
+  (an advisory in both the assessment and `osv_lookup`), and a run resumed after a crash all reuse
+  the first decision (stored as in §7.5).
+- **At most 40 judge calls per result.** Text beyond that is withheld as "not scored: too many texts
+  in one result", never passed unscored. The package's own summary, description and links come first
+  in a result, so they are always judged; for Pillow, the last 27 advisory excerpts were withheld,
+  while each advisory's ID, severity, fixed releases and link remain.
+
+For Pillow that adds about 20 seconds to step 1, and possibly as much to a later `osv_lookup`: a run
+of about 33 seconds could take over a minute, well inside the 15-minute budget. The gate's live runs
+(DS-86) will measure it. Judge calls don't yet count against the run's token budget; with a provider
+API they use the user's own tokens, so that is to be added with per-user keys.
+
+**The database keeps the original.** The tool's own result is stored as it came, because that's the
+audit record of what DepScout's tools returned; only the model's view is guarded. Each decision is
+stored against its step (§7.5).
+
+**How it's tested.** In CI, with a fake judge: each of the 50 DS-74 fixtures, judged as its own
+step, is withheld if it's an injection and passed through unchanged if it's a clean control; text
+with no answer and text over the cap are withheld; the same text is judged once; only the text
+changes. Through a whole run, the model never sees planted text or the link inside it, and a report
+citing that link is rejected; the same test with a judge that finds nothing confirms the text would
+otherwise have reached the model. On a real Postgres, decisions are stored against step 1, the
+stored result is the original, and a second worker resuming the run asks the judge nothing new.
 
 ## 8. Testing and labelled packages
 

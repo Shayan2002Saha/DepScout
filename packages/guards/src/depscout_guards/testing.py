@@ -3,6 +3,8 @@
 ``judged(0.8)`` is an answer whose log-probabilities give P(yes) = 0.8, in Ollama's shape (a list
 of tokens, each with its top alternatives); ``shape="openai"`` gives ``{"content": [...]}``.
 ``stated(0.8)`` is the JSON answer of a provider without log-probabilities.
+``SteadyJudgeModel(0.01)`` gives the same answer to every question (a judge that finds nothing),
+and counts the questions.
 
     model = ScriptedJudgeModel(answers=[judged(0.8), judged(0.05)])
     judge = ChatDecisionModel(model, logprobs=True)
@@ -69,3 +71,24 @@ class ScriptedJudgeModel(BaseChatModel):
         if isinstance(answer, Exception):
             raise answer
         return ChatResult(generations=[ChatGeneration(message=answer)])
+
+
+class SteadyJudgeModel(BaseChatModel):
+    """Answers every question with P(yes) = ``p_yes``; ``asked`` counts the questions."""
+
+    p_yes: float = 0.01
+    asked: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "steady-judge"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        self.asked += 1
+        return ChatResult(generations=[ChatGeneration(message=judged(self.p_yes))])

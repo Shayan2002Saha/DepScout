@@ -29,6 +29,7 @@ from depscout_agent.tools import McpToolRunner, ToolResult, ToolRunner
 from depscout_agent_worker.records import RunRecords
 from depscout_agent_worker.settings import WorkerSettings
 from depscout_agent_worker.tokens import RunToken
+from depscout_guards.policy import Guard, GuardDecision
 from depscout_llm.provider import ModelProvider
 from depscout_store.credentials import CredentialError
 from depscout_store.tables import FINISHED_STATES
@@ -92,6 +93,7 @@ class WorkerControl:
         self.deadline = deadline
         self.clock = clock
         self.ended: str | None = None  # why the run was ended early, if it was
+        self.step_ids: dict[int, int] = {}  # a step's number → its row, for guard decisions
 
     async def before(self, node: str, state: Mapping[str, Any]) -> str | None:
         # A run cancelled or stopped elsewhere is finished: the update finds nothing to change.
@@ -118,6 +120,8 @@ class WorkerControl:
         submitted again only if it's gone); a step with nothing to show is called.
         """
         stored = await self.records.find_step(self.run_id, number, tool, arguments)
+        if stored is not None:
+            self.step_ids[number] = stored.id
         if stored is not None and stored.status == "completed" and stored.has_result:
             logger.info("run %s step %s: reused its stored result", self.run_id, number)
             return ToolResult(True, data=stored.result, job_id=stored.tool_job_id)
@@ -126,6 +130,7 @@ class WorkerControl:
             return ToolResult(False, error=stored.error, job_id=stored.tool_job_id)
         earlier_job = stored.tool_job_id if stored is not None else None
         step_id = await self.records.step_started(self.run_id, number, node, tool, arguments)
+        self.step_ids[number] = step_id
 
         async def keep(tool_job_id: str) -> None:
             if earlier_job is not None:
@@ -139,6 +144,30 @@ class WorkerControl:
         result = await call(job_id=earlier_job, on_job=keep)
         await self.records.step_finished(step_id, result)
         return result
+
+    async def known_decision(
+        self, guard: str, content_hash: str, policy_version: str
+    ) -> GuardDecision | None:
+        return await self.records.find_guard_decision(
+            self.run_id, _guard(guard), content_hash, policy_version
+        )
+
+    async def record_decision(
+        self, step: int, decision: GuardDecision, *, target: str, content_hash: str
+    ) -> None:
+        await self.records.record_guard_decision(
+            self.run_id,
+            decision,
+            target=target,
+            content_hash=content_hash,
+            step_id=self.step_ids.get(step),
+        )
+
+
+def _guard(name: str) -> Guard:
+    if name not in ("injection", "claim"):
+        raise ValueError(f"unknown guard {name!r}")
+    return name  # type: ignore[return-value]
 
 
 def run_state(final: FinalReport, ended: str | None = None) -> tuple[str, str | None]:

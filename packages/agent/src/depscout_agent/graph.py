@@ -13,6 +13,9 @@
 - **execute**: the tool guard (one call at a time unless the profile allows more; an exact repeat
   is answered with the earlier step instead of running again), then the call, then **sanitize**:
   each result capped in size and marked as data.
+- **injection guard** (DS-80, in ``assess`` and ``execute``): before a result reaches the model,
+  each piece of package text in it is judged by the run's own model; text that looks like
+  instructions to an AI, or couldn't be judged, is withheld (``injection.py``).
 - **synthesize**: the model submits its report through ``submit_report``.
 - **output guard** (ADR-0005): the outcome never below the floor; each claim citing a step of
   this run that succeeded; each link found verbatim in that step's result. A rejected report goes
@@ -46,6 +49,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from depscout_agent.control import FreeRun, RunControl, RunStopped
 from depscout_agent.digest import tool_digest
+from depscout_agent.injection import guard_result
 from depscout_agent.prompts import (
     SYSTEM,
     recheck_text,
@@ -65,6 +69,8 @@ from depscout_agent.report import (
 from depscout_agent.tools import POLL_TOOLS, ToolResult, ToolRunner, ToolSpec
 from depscout_core.assessment.assess import AssessRequest
 from depscout_core.models import Outcome, at_least, stricter
+from depscout_guards.judge import ChatDecisionModel, DecisionModel
+from depscout_guards.policy import Policy, load_policy
 from depscout_llm.provider import ModelProvider
 from depscout_llm.toolcalls import InvalidToolCalls, ask_with_repair, check
 
@@ -201,10 +207,22 @@ def build_graph(
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     control: RunControl | None = None,
     token_budget: int | None = TOKEN_BUDGET,
+    judge: DecisionModel | None = None,
+    policy: Policy | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     profile = provider.profile
     model: BaseChatModel = provider.chat_model()
     ctl: RunControl = control or FreeRun()
+    # The guards' judge is the run's own model, set up for judging (ADR-0007).
+    judging: DecisionModel = judge or ChatDecisionModel(
+        provider.judge_model(), logprobs=provider.judge_logprobs
+    )
+    guard_policy = policy or load_policy()
+
+    async def guarded(number: int, data: Any) -> Any:
+        """The result as the model may see it: package text judged, risky text withheld."""
+        result, _ = await guard_result(data, number, judging, guard_policy, ctl)
+        return result
 
     def spent(state: AgentState) -> int:
         return state.get("tokens_in", 0) + state.get("tokens_out", 0)
@@ -288,6 +306,7 @@ def build_graph(
             1, "assess", "assess_package", arguments,
             step_call("assess_package", arguments),
         )  # fmt: skip
+        data = await guarded(1, result.data) if result.ok else result.data
         step = {
             "number": 1,
             "node": "assess",
@@ -296,9 +315,9 @@ def build_graph(
             "ok": result.ok,
             "error": result.error,
             "job_id": result.job_id,
-            "evidence": json.dumps(result.data, default=str)[:MAX_EVIDENCE_CHARS],
+            "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS],
         }
-        if not result.ok or not isinstance(result.data, dict):
+        if not result.ok or not isinstance(data, dict):
             failed = {"steps": [step]}
             reason = result.error or "no result"
             return failed | finish(
@@ -306,7 +325,7 @@ def build_graph(
                 Outcome.NEEDS_REVIEW,
                 f"The assessment couldn't complete, so there's no outcome to rely on: {reason}",
             )
-        outcome = result.data.get("outcome") or {}
+        outcome = data.get("outcome") or {}
         try:
             listed = await runner.list_tools()
         except Exception:  # can't list the extra tools: the model plans with none
@@ -329,16 +348,16 @@ def build_graph(
             ),
             AIMessage(content="", tool_calls=[call]),
             # A digest that fits the model's budget, with each finding's link (DS-71).
-            ToolMessage(shown(1, "assess_package", result.data), tool_call_id="step-1"),
+            ToolMessage(shown(1, "assess_package", data), tool_call_id="step-1"),
         ]
         return {
             "steps": [step],
             "tools": tools,
             "messages": messages,
             "floor": str(outcome.get("outcome", Outcome.NEEDS_REVIEW)),
-            "rules_version": str(result.data.get("rules_version", "")),
+            "rules_version": str(data.get("rules_version", "")),
             "rules_reason": str(outcome.get("rationale", "")),
-            "assessed_version": str(result.data.get("version") or arguments.get("version") or ""),
+            "assessed_version": str(data.get("version") or arguments.get("version") or ""),
             "plan_turns": 0,
             "rejections": [],
             "report_rounds": 0,
@@ -432,14 +451,15 @@ def build_graph(
                 number, "execute", name, arguments,
                 step_call(name, arguments),
             )  # fmt: skip
+            data = await guarded(number, result.data) if result.ok else result.data
             steps.append({
                 "number": number, "node": "execute", "tool": name, "arguments": arguments,
                 "ok": result.ok, "error": result.error, "job_id": result.job_id,
-                "evidence": json.dumps(result.data, default=str)[:MAX_EVIDENCE_CHARS],
+                "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS],
             })  # fmt: skip
             if result.ok:
                 done[_canonical(name, arguments)] = number
-                messages.append(ToolMessage(shown(number, name, result.data), tool_call_id=call_id))
+                messages.append(ToolMessage(shown(number, name, data), tool_call_id=call_id))
             else:
                 text = f"Step {number} ({name}) failed: {result.error}"
                 messages.append(ToolMessage(text, tool_call_id=call_id))
@@ -609,6 +629,7 @@ async def run_agent(
     thread_id: str | None = None,
     control: RunControl | None = None,
     token_budget: int | None = TOKEN_BUDGET,
+    judge: DecisionModel | None = None,
 ) -> FinalReport:
     """Run one assessment to its report (with the tokens it used).
 
@@ -616,7 +637,7 @@ async def run_agent(
     worker killed mid-run) **resumes from its last completed node** instead of starting over.
     Raises ``RunStopped`` if the control stops the run.
     """
-    graph = build_graph(provider, runner, checkpointer, control, token_budget)
+    graph = build_graph(provider, runner, checkpointer, control, token_budget, judge)
     # Every plan turn is two graph steps (plan, execute); plus the fixed nodes and two reports.
     config: RunnableConfig = {"recursion_limit": 2 * provider.profile.max_steps + 16}
     start: dict[str, Any] | None = {"request": request.model_dump()}

@@ -8,6 +8,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 
 from depscout_agent.tools import ToolResult, ToolSpec
+from depscout_guards.testing import SteadyJudgeModel
 from depscout_llm.profiles import CapabilityProfile, profile_for
 from depscout_llm.testing import ScriptedChatModel
 
@@ -87,7 +88,7 @@ class ScriptedProvider:
         return self.chat
 
     def judge_model(self) -> BaseChatModel:
-        return self.chat
+        return SteadyJudgeModel()  # a judge that finds nothing (the guard tests use their own)
 
 
 def report(
