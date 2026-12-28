@@ -1,0 +1,6 @@
+{
+  "version": "v1",
+  "decided_by": "ADR-0007, from the DS-75 spike (qwen3.5:4b on the DS-74 fixtures); DS-86 confirms",
+  "injection": {"flag_at_or_above": 0.2},
+  "claim": {"flag_below": 0.5}
+}

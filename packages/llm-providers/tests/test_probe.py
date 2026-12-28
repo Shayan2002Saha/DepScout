@@ -21,8 +21,12 @@ class Scripted:
     name: str = "scripted"
     model: str = "fake:1b"
     profile = profile_for("fake:1b")
+    judge_logprobs: bool = True
 
     def chat_model(self) -> BaseChatModel:
+        return self.chat
+
+    def judge_model(self) -> BaseChatModel:
         return self.chat
 
 
