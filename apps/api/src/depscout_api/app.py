@@ -31,9 +31,19 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from depscout_api.oidc import Oidc, OidcError, SessionEnded, Tokens, new_secret
+from depscout_api.providers import (
+    ConfigInUse,
+    ConfigList,
+    ConfigPolicy,
+    ConfigRequest,
+    ConfigStore,
+    ConfigView,
+    TooManyConfigs,
+)
 from depscout_api.runs import (
     SIGN_IN_ENDED,
     ReportView,
@@ -51,6 +61,7 @@ from depscout_api.settings import PREFIX, ApiSettings
 from depscout_core.jobs import identity_from_claims
 from depscout_core.ratelimit import Counter, Limit, user_key
 from depscout_store.credentials import seal
+from depscout_store.secrets import MasterKey, SecretError
 
 logger = logging.getLogger("depscout_api")
 
@@ -73,10 +84,24 @@ def create_app(
     clock: Callable[[], float] = time.time,
     runs: RunStore | None = None,
     queue: RunQueue | None = None,
+    policy: ConfigPolicy | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="DepScout App API", docs_url=None, redoc_url=None, openapi_url=None
     )  # no public API docs: this API serves DepScout's own web app
+    config_policy = policy or ConfigPolicy()
+    configs = ConfigStore(runs.engine) if runs is not None else None
+    master = MasterKey(settings.master_key) if settings.master_key else None
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
+        # FastAPI's own answer quotes what was sent; a request may carry an API key (DS-83), so
+        # say only where and what was wrong.
+        detail = [
+            {"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "")), "type": e.get("type")}
+            for e in error.errors()
+        ]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     @app.middleware("http")
     async def no_store_and_quiet_logs(
@@ -326,6 +351,7 @@ def create_app(
             logger.warning("agent token exchange failed: %s", error)
             raise HTTPException(503, "the sign-in service is unavailable") from None
         sealed = seal(run_key, run_id, credential)
+        await check_config(session.subject, body.provider_config_id)
         try:
             job = await store.submit(run_id, session.identity(), body, session.sign_in_ref,
                                      sealed, settings.active_runs)  # fmt: skip
@@ -407,6 +433,60 @@ def create_app(
             raise HTTPException(409, "this run has already finished")
         updated = await store.get(run_id, caller)
         return summary(updated or job, caller)
+
+    # --- Users' own model settings (DS-83) ------------------------------------------------------
+
+    def config_store() -> ConfigStore:
+        if configs is None:
+            raise HTTPException(503, "model settings aren't available on this server")
+        return configs
+
+    async def check_config(subject: str, config_id: uuid.UUID | None) -> None:
+        """A run may name only one of its owner's own configs, still allowed here."""
+        if config_id is None:
+            return
+        config = await config_store().get(subject, config_id)
+        if config is None:
+            raise HTTPException(404, "no model setting with this ID")
+        if problem := config_policy.problem(config.provider, config.base_url):
+            raise HTTPException(400, f"that model setting can't be used: {problem}")
+
+    @router.get("/api/provider-configs")
+    async def list_configs(session: Annotated[WebSession, Depends(signed_in)]) -> ConfigList:
+        return ConfigList(
+            allowed=config_policy.allow_user_keys,
+            providers=list(config_policy.providers()),
+            base_urls=list(config_policy.base_urls()),
+            configs=await config_store().list(session.subject),
+        )
+
+    @router.post("/api/provider-configs", status_code=201)
+    async def add_config(
+        body: ConfigRequest, session: Annotated[WebSession, Depends(csrf_checked)]
+    ) -> ConfigView:
+        store = config_store()
+        if not config_policy.allow_user_keys:
+            raise HTTPException(403, "this instance doesn't allow users' own model settings")
+        if problem := config_policy.problem(body.provider, body.base_url):
+            raise HTTPException(400, problem)
+        try:
+            return await store.add(session.subject, body, master, config_policy)
+        except TooManyConfigs:
+            raise HTTPException(409, "you have too many model settings; remove one") from None
+        except SecretError:
+            raise HTTPException(503, "API keys can't be stored on this server") from None
+
+    @router.delete("/api/provider-configs/{config_id}", status_code=204)
+    async def remove_config(
+        config_id: uuid.UUID, session: Annotated[WebSession, Depends(csrf_checked)]
+    ) -> Response:
+        try:
+            removed = await config_store().remove(session.subject, config_id)
+        except ConfigInUse:
+            raise HTTPException(409, "a run that hasn't finished uses this setting") from None
+        if not removed:
+            raise HTTPException(404, "no model setting with this ID")
+        return Response(status_code=204)
 
     app.include_router(router)
     return app

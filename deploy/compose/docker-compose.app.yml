@@ -50,6 +50,12 @@ services:
       DEPSCOUT_RUN_KEY: ${DEPSCOUT_RUN_KEY:?run uv run depscout-setup first}
       DEPSCOUT_LIMIT_ACTIVE_RUNS: ${DEPSCOUT_LIMIT_ACTIVE_RUNS:-3}
       DEPSCOUT_LIMIT_RUNS_PER_MINUTE: ${DEPSCOUT_LIMIT_RUNS_PER_MINUTE:-5}
+      # Users' own model settings (DS-83): the policy (kept in step with the agent workers') and
+      # the master key that seals their API keys.
+      DEPSCOUT_LLM_BASE_URL: http://ollama:11434
+      DEPSCOUT_LLM_ALLOW_USER_KEYS: ${DEPSCOUT_LLM_ALLOW_USER_KEYS:-false}
+      DEPSCOUT_LLM_ALLOWED_BASE_URLS: ${DEPSCOUT_LLM_ALLOWED_BASE_URLS:-}
+      DEPSCOUT_SECRETS_MASTER_KEY: ${DEPSCOUT_SECRETS_MASTER_KEY:?run uv run depscout-setup first}
     tmpfs: [/tmp]
     deploy:
       resources:
@@ -129,6 +135,9 @@ services:
       DEPSCOUT_LLM_MODEL: ${DEPSCOUT_LLM_MODEL:-qwen3.5:4b}
       DEPSCOUT_LLM_BASE_URL: http://ollama:11434
       DEPSCOUT_LLM_CONTEXT: ${DEPSCOUT_LLM_CONTEXT:-16384}
+      DEPSCOUT_LLM_ALLOW_USER_KEYS: ${DEPSCOUT_LLM_ALLOW_USER_KEYS:-false}
+      DEPSCOUT_LLM_ALLOWED_BASE_URLS: ${DEPSCOUT_LLM_ALLOWED_BASE_URLS:-}
+      DEPSCOUT_SECRETS_MASTER_KEY: ${DEPSCOUT_SECRETS_MASTER_KEY:?run uv run depscout-setup first}
       DEPSCOUT_OLLAMA_PARALLEL: ${DEPSCOUT_OLLAMA_PARALLEL:-1}
       DEPSCOUT_AGENT_CONCURRENCY: ${DEPSCOUT_AGENT_CONCURRENCY:-}
       # Per try (DS-65). A killed worker's run is taken by another when arq's claim on it lapses:

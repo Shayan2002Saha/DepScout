@@ -28,6 +28,7 @@ from sqlalchemy.pool import NullPool
 
 from depscout_api.app import create_app
 from depscout_api.oidc import Oidc
+from depscout_api.providers import ConfigPolicy
 from depscout_api.runs import RunStore
 from depscout_api.sessions import MemoryStore, Sealer, Sessions
 from depscout_api.settings import ApiSettings
@@ -267,7 +268,9 @@ class RunsHarness(Harness):
         )
 
 
-def harness_with_runs(db_url: str, **setting_changes: Any) -> Iterator[RunsHarness]:
+def harness_with_runs(
+    db_url: str, policy: ConfigPolicy | None = None, **setting_changes: Any
+) -> Iterator[RunsHarness]:
     """The App API with runs on a real Postgres at ``db_url`` (migrated), and a fake queue."""
     clock = Clock()
     keycloak = FakeKeycloak(clock)
@@ -279,7 +282,8 @@ def harness_with_runs(db_url: str, **setting_changes: Any) -> Iterator[RunsHarne
     runs = RunStore(create_async_engine(engine_url(db_url), poolclass=NullPool))
     queue = FakeQueue()
     app = create_app(s, Sessions(store, Sealer(s.secret_key), clock), Oidc(s, http, clock),
-                     MemoryCounter(clock), clock, runs=runs, queue=queue)  # fmt: skip
+                     MemoryCounter(clock), clock, runs=runs, queue=queue,
+                     policy=policy)  # fmt: skip
     with TestClient(app, base_url=PUBLIC, follow_redirects=False) as client:
         yield RunsHarness(client, keycloak, clock, store, app=app, runs=runs, queue=queue,
                           db_url=db_url)  # fmt: skip

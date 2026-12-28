@@ -86,7 +86,8 @@ async def probe(provider: ModelProvider) -> None:
 
 @contextlib.asynccontextmanager
 async def live_context(settings: WorkerSettings) -> AsyncIterator[WorkerContext]:
-    provider = provider_from_settings(LlmSettings.from_env())
+    llm = LlmSettings.from_env()
+    provider = provider_from_settings(llm)
     records = RunRecords.connect(settings.database_url, pool_size=settings.concurrency + 1)
     try:
         async with (
@@ -94,7 +95,7 @@ async def live_context(settings: WorkerSettings) -> AsyncIterator[WorkerContext]
             httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as http,
         ):
             await probe(provider)
-            yield WorkerContext(settings, records, provider, saver, http)
+            yield WorkerContext(settings, records, provider, saver, http, llm=llm)
     finally:
         await records.close()
 

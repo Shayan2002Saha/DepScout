@@ -65,6 +65,9 @@ class ApiSettings:
     run_key: bytes | None = None  # seals each run's agent credential (shared with the agent)
     active_runs: int = 3  # unfinished runs per user at once
     runs_per_minute: int = 5  # submitted runs per user per minute
+    # Users' own model settings (DS-83): the master key sealing their API keys (shared with the
+    # agent), if this server stores keys at all.
+    master_key: bytes | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "ApiSettings":
@@ -83,6 +86,9 @@ class ApiSettings:
                 active_runs=_number(env, "DEPSCOUT_LIMIT_ACTIVE_RUNS", 3),
                 runs_per_minute=_number(env, "DEPSCOUT_LIMIT_RUNS_PER_MINUTE", 5),
             )
+            master = env.get("DEPSCOUT_SECRETS_MASTER_KEY", "").strip()
+            if master:
+                runs["master_key"] = decode_key(master, "DEPSCOUT_SECRETS_MASTER_KEY")
         return cls(
             public_url=public_url,
             issuer=_required(env, "DEPSCOUT_AUTH_ISSUER").rstrip("/"),
