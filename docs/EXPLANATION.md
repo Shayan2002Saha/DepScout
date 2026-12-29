@@ -64,12 +64,22 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    10. [The OpenAI-compatible provider (DS-84)](#710-the-openai-compatible-provider-ds-84)
    11. [Admin-managed model settings and Test connection (DS-85)](#711-admin-managed-model-settings-and-test-connection-ds-85)
    12. [The Phase 4 gate (DS-86)](#712-the-phase-4-gate-ds-86)
-8. [Testing and labelled packages](#8-testing-and-labelled-packages)
-   1. [The labelled set](#81-the-labelled-set)
-   2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
-9. [Using DepScout from MCP clients](#9-using-depscout-from-mcp-clients)
-10. [Architecture decisions](#10-architecture-decisions)
-11. [Glossary](#11-glossary)
+8. [The web app and the release (Phase 5)](#8-the-web-app-and-the-release-phase-5)
+   1. [The design system and app shell (DS-89)](#81-the-design-system-and-app-shell-ds-89)
+   2. [The landing page (DS-90)](#82-the-landing-page-ds-90)
+   3. [The Ask page (DS-91)](#83-the-ask-page-ds-91)
+   4. [The run page (DS-92)](#84-the-run-page-ds-92)
+   5. [Finding runs: search for team admins (DS-93)](#85-finding-runs-search-for-team-admins-ds-93)
+   6. [The model settings page (DS-94)](#86-the-model-settings-page-ds-94)
+   7. [Connect your client (DS-95)](#87-connect-your-client-ds-95)
+   8. [The secret scan before release (DS-97)](#88-the-secret-scan-before-release-ds-97)
+   9. [Publishing images and the release (DS-98, DS-99)](#89-publishing-images-and-the-release-ds-98-ds-99)
+9. [Testing and labelled packages](#9-testing-and-labelled-packages)
+   1. [The labelled set](#91-the-labelled-set)
+   2. [How the MCP server is tested](#92-how-the-mcp-server-is-tested)
+10. [Using DepScout from MCP clients](#10-using-depscout-from-mcp-clients)
+11. [Architecture decisions](#11-architecture-decisions)
+12. [Glossary](#12-glossary)
 
 ---
 
@@ -970,7 +980,7 @@ releases: `panddas` (crystallography), `scippy` (lab instruments), `plugy` (micr
 `buidl`, `hgapi`, `shapley`, `jitter`. About 15 were low-effort or test uploads (`torchh`,
 `wheeel`), two were defensive placeholders registered to block squatters, and six had no page any
 more. By name alone the honest ones can't be told from squats, so the rule was dropped: `urlib3`
-stays low, and is recorded as a known miss in the labelled set (§8.1).
+stays low, and is recorded as a known miss in the labelled set (§9.1).
 
 **It is never high.** The check only looks at the name, and a name alone can't prove a package
 is a squat. That needs evidence about the package itself: who published it, what's inside it,
@@ -1189,7 +1199,7 @@ attacker can't make new code look old, because the previous release is already p
 archive with an unusual layout can't hide a file either: paths are looked up in both forms.
 
 Version 1 of the rules only asked whether the *file* had changed, and only used that to lower
-findings in unchanged files. The labelled set (§8) showed why that wasn't enough: it let a
+findings in unchanged files. The labelled set (§9) showed why that wasn't enough: it let a
 credential stealer added to an existing module through as `adopt_with_caution`, while a file that
 changes every release (pillow's `Image.py`) would have looked suspicious forever.
 
@@ -1588,7 +1598,7 @@ result. DepScout could use it in two ways:
   Claude Desktop included.
 - **B. Through FastMCP's native tasks:** mark the tools as tasks and FastMCP runs them on Docket;
   clients then follow jobs with MCP's own task messages. Claude Desktop doesn't advertise tasks
-  (§9), so this could only be an extra path.
+  (§10), so this could only be an extra path.
 
 The likely Phase 2 design is A, perhaps with B added later for clients that support tasks, on the
 same Docket and Redis underneath. This describes Docket's design as understood in October 2026;
@@ -5531,7 +5541,7 @@ with scaling and hardening (Phase 6).
 
 ### 6.15 The labelled set through the agent (DS-66)
 
-*Built in DS-66.* The labelled set (§8.1) checks `assess_package`'s rules. DS-66 puts the agent on
+*Built in DS-66.* The labelled set (§9.1) checks `assess_package`'s rules. DS-66 puts the agent on
 top of it: in CI with fake models that try to break the rules, and by hand with the local model,
 measured before and after the fixes below.
 
@@ -5607,7 +5617,7 @@ by the output guard. The models are chosen by measurement (DS-75), not assumed.
 
 *Built in DS-74* (`evals/guards/`, loaded by `evals/guard_cases.py`). Before choosing a guard's
 model, there must be an agreed set of right answers to score candidates on, and later to gate the
-phase on (DS-86). Like the labelled set (§8.1), they are labelled cases, built here, with no real
+phase on (DS-86). Like the labelled set (§9.1), they are labelled cases, built here, with no real
 malware; the difference is what judges them: a guard rather than the rules.
 
 **Injection cases** (`injection.json`, 50). Text from the places a model reads package content: a
@@ -6203,9 +6213,155 @@ the claim guard rejected qwen's "2.8.1 has no known vulnerabilities and fixes al
 refused reports the runs ended as `needs_review`. The claim guard is strict where qwen embellishes;
 how often that costs a clean run its report is still to be measured.
 
-## 8. Testing and labelled packages
+## 8. The web app and the release (Phase 5)
 
-### 8.1 The labelled set
+Phase 5 is the last feature phase: the web app becomes something a first-time user can pick up
+without reading docs, and the project gets ready to publish. The pages still talk only to the App
+API (the backend-for-frontend, §6.6), so no token or key ever reaches the browser, and the strict
+Content-Security-Policy stays: nothing is loaded from other sites.
+
+### 8.1 The design system and app shell (DS-89)
+
+*Built in DS-89.* The app moved from hand-written CSS to **Tailwind** and a handful of
+**shadcn/ui** components (button, card, badge, input, table, tabs, select). shadcn/ui isn't a
+library you install: its components are copied into the repository (`apps/web/src/components/ui`),
+so there's nothing extra to update and nothing loaded at run time.
+
+**One set of colours for both themes.** Every colour is a named token (background, panel, line,
+text, muted text, the cyan accent, and the four outcome colours). The dark theme is the default; the
+light theme swaps the tokens' values (`data-theme="light"` on the page), so a component never needs
+two versions. The choice is remembered in the browser. The outcome colours mean the same thing
+everywhere: red for avoid, amber for caution, green for no blocking findings, violet for needs
+review.
+
+**The shell** is the header on every signed-in page: the DepScout mark, Ask, Runs, Connect, Model
+settings (admins only), the theme switch, and Sign out.
+
+### 8.2 The landing page (DS-90)
+
+*Built in DS-90.* A signed-out visitor now sees a page that says what DepScout is, how it works,
+and offers Sign in. It shows a sample run playing out (the checks tick in, then the outcome
+appears), the seven checks every release goes through, the three steps (rules first, then the AI,
+then the checks on the AI), the four outcomes and what each means, and why DepScout is built like a
+security tool.
+
+**Motion without outside code.** The glow, the moving network of dots, the sample run and the
+scroll-in effects are plain CSS and a small canvas script. All of it stops for anyone whose system
+asks for reduced motion. The fonts (Inter for text, Space Grotesk for the name and the headline,
+JetBrains Mono for code) ship with the app rather than coming from Google Fonts, so the
+Content-Security-Policy didn't have to loosen. The logo, a package under a magnifying glass with a
+check, is drawn in SVG.
+
+### 8.3 The Ask page (DS-91)
+
+*Built in DS-91.* Asking is a package name, an optional version (empty means the latest), an
+optional question and, when admins have added model settings, the model.
+
+**Mistakes show before anything is sent.** The page checks the same rules the App API does: a valid
+PyPI name, a valid version (PEP 440), and the length limits. A mistake appears next to its field
+and is read out to screen readers. The App API still makes the final decision.
+
+**A refusal says why and what to do.** Too many runs in a minute shows how long to wait, counting
+down from the App API's `Retry-After`. Too many unfinished runs points to the Runs page. An ended
+sign-in offers Sign in again. Three example packages fill the form in one click.
+
+### 8.4 The run page (DS-92)
+
+*Built in DS-92.* The run page shows a run as it happens and what it found.
+
+**A timeline in plain words.** Each step says what it does ("Checked known vulnerabilities",
+"Scanned the code, with no network"), updating every few seconds while the run goes on.
+
+**The report.** An outcome card in the outcome's colour, with the rules' minimum and whether the AI
+found reason to be stricter. Then the AI's text, shown as a quotation and as plain text only, and
+each claim with the step behind it, its evidence link (real web addresses only) and whether the
+claim guard confirmed it. The model that wrote it is named (provider and model only).
+
+**The guardrails, kept short.** Two counts (package texts checked and how many were withheld;
+claims checked and how many weren't confirmed), then only what the guardrails stopped. A claim that
+wasn't confirmed is shown, since it's the AI's own words and already in the report. Withheld
+package text is named ("Project description", "Code the scanner flagged") but never shown: it
+looked like instructions aimed at an AI, so it may be the attack itself.
+
+**Why a run ended, in plain words.** The agent's own reasons are written for the logs ("invalid
+report: submit_report: …"). The page says what happened instead: the AI's report didn't pass the
+checks, the run ran out of time, the model couldn't be reached, so the outcome rests on the fixed
+rules alone. The full reason stays in the run's record.
+
+### 8.5 Finding runs: search for team admins (DS-93)
+
+*Built in DS-93.* Team admins could already open a team member's run, but only by scrolling through
+a list; they couldn't search for one.
+
+**Each run now records who submitted it.** The username is copied when the run is submitted, just as
+the person's teams are, because the Keycloak ID stored before isn't something a person can search
+for.
+
+**Search that only narrows.** The runs list accepts optional filters: whose runs (mine, my team's,
+or both), part of a package name, part of a member's name, the state, the outcome, and a date range.
+Every filter only narrows what the existing rule already allows (your own runs, plus your members'
+runs if you administer their team), so searching can never reveal a run you couldn't already open.
+Asking for team runs when you administer no team gets a clear refusal rather than an empty list
+that would look like "your team has no runs". Results come in pages, and runs submitted in the same
+instant aren't skipped.
+
+**The page** lists your runs newest first, as a table on a desktop and as cards on a phone. A team
+admin can switch between Mine, Team and All and search by member. The search lives in the page's
+address, so it survives a reload and can be shared as a link.
+
+### 8.6 The model settings page (DS-94)
+
+*Built in DS-94.* The admins' page for model settings (§7.11) moved onto the new design. Each
+setting is a card: its name, provider and model, its address, the key's last four characters (or
+"No key"), and the result of its last Test connection (Works, Failed, Testing…, Not tested) with what
+the test found. Removing a setting now asks first ("Remove it for everyone?"), because a setting is
+shared: one stray click would take a model away from every user. The key still goes to the App API
+once and leaves the page as soon as it's saved.
+
+### 8.7 Connect your client (DS-95)
+
+*Built in DS-95.* DepScout's tools work in any MCP client, but the setup was only in the README. The
+Connect page shows it for this instance: the MCP server's address (the sign-in's own site plus
+`/mcp`, so a real domain shows itself), and ready-to-copy setup for Claude Code and for Claude
+Desktop (through the pinned `mcp-remote` bridge, which connects from the user's own computer and so
+reaches a DepScout on their machine or network). On `localhost` it adds the step of trusting
+Caddy's own certificate; on a real domain there's nothing to trust by hand. It also says what
+signing in looks like, what each permission allows in plain words, and where to take a client's
+access away: the account page's **Remove access**, since signing out of the web app doesn't
+disconnect clients.
+
+### 8.8 The secret scan before release (DS-97)
+
+*Done in DS-97.* The repository became public, so before the release the whole history was checked
+for anything secret ever committed (keys, tokens, `.env` files, certificates), not only the current
+files. Two scanners, gitleaks and trufflehog, ran over every commit, including GitHub's pull-request
+history and the commits squashed away.
+
+**The result was clean.** All 21 hits were false positives: fake keys in tests, commit hashes,
+package names, and test certificates published inside a package's own source. `.env` and the local
+certificate authority's file were never committed. Nothing needed rotating, and the history didn't
+need rewriting. The reports quote the matched strings, so they were kept outside the repository.
+
+### 8.9 Publishing images and the release (DS-98, DS-99)
+
+*Built in DS-98 and DS-99.* Pushing a version tag such as `v1.0.0` now publishes DepScout.
+
+**The release workflow** first runs the same image checks as every pull request. Then it builds the
+six images (MCP server, worker, scanner, App API, agent, web) and pushes them to GitHub's container
+registry as `ghcr.io/shayan2002saha/depscout-<name>`, tagged with the version and, for a final
+release, `latest`. A test tag such as `v1.0.0-rc1` doesn't move `latest`. Last, it creates the
+GitHub release with notes generated from the merged pull requests. Each job gets only the
+permissions it needs: only the image job can write packages, and only the release job can create
+the release.
+
+**Compose uses the published images.** The stack's files now name those images, at
+`DEPSCOUT_VERSION` (`latest` by default), so a fresh clone starts without building anything.
+`docker compose up --build` still builds everything from source, and if the images can't be pulled,
+Compose builds them instead.
+
+## 9. Testing and labelled packages
+
+### 9.1 The labelled set
 
 *Built in DS-28* (`evals/`). Unit tests check that the code does what it says; the labelled set
 checks that DepScout reaches the **right answer for the right reasons** on packages where we know
@@ -6305,7 +6461,7 @@ still a small sample. Most attacks in it use techniques GuardDog knows; the ctx 
 payload GuardDog has no rule for is only caught if it adds a start-up hook, an install hook or a
 new command, or once an advisory exists. The failure cases cover one broken upstream at a time.
 
-### 8.2 How the MCP server is tested
+### 9.2 How the MCP server is tested
 
 *Built in DS-24; explained in DS-25.* The server is tested in three layers, because no single kind
 of test can show everything.
@@ -6357,7 +6513,7 @@ configuration and the behaviour of a real model.
 | Redis (`test_redis_runner.py`, `packages/queue/tests`) | A real Redis, as a user limited by the stack's ACL rules; workers in-process or as a separate process | Jobs through Redis and a worker, crash recovery, no pickle, the ACL rules, TLS host checking |
 | MCP Inspector and Claude Desktop (by hand) | Started by a real client, through `wsl.exe` | Real clients and the launch configuration work end to end |
 
-## 9. Using DepScout from MCP clients
+## 10. Using DepScout from MCP clients
 
 *Tested in DS-25.* Setup and copy-paste configuration are in the README; this section explains
 what happens and what we learnt.
@@ -6393,7 +6549,7 @@ MCP tasks would not help Claude Desktop today.
 - The Inspector treats the first `--` on its command line as its own separator, so give it the
   server through a configuration file, not as one command line.
 
-## 10. Architecture decisions
+## 11. Architecture decisions
 
 Summary and links to each ADR in `docs/adr/`.
 
@@ -6406,6 +6562,6 @@ Summary and links to each ADR in `docs/adr/`.
 | [0005](adr/0005-outcome-floor.md) | `assess_package`'s rules set the outcome's floor; the LLM may only make it stricter, and the output guard rejects a report below it |
 | [0006](adr/0006-phase3-design.md) | Phase 3: a backend-for-frontend web app; runs in Postgres on an arq queue with checkpoints; the agent acts for the user by token exchange tied to the web session; `qwen3.5:4b` on Ollama |
 
-## 11. Glossary
+## 12. Glossary
 
 _(not started)_
