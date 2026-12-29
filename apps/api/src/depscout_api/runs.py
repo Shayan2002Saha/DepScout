@@ -101,7 +101,24 @@ class GuardDecisionView(BaseModel):
     created_at: datetime
 
 
+class ModelUsed(BaseModel):
+    """Which model wrote the report: the provider and the model's name only (never a key, an
+    address or the setting's ID)."""
+
+    provider: str
+    model: str
+
+
+def model_used(snapshot: dict[str, Any] | None) -> ModelUsed | None:
+    """The model a run used, from the snapshot the agent records when the run starts."""
+    provider, model = (snapshot or {}).get("provider"), (snapshot or {}).get("model")
+    if isinstance(provider, str) and isinstance(model, str) and provider and model:
+        return ModelUsed(provider=provider[:50], model=model[:200])
+    return None
+
+
 class RunDetail(RunSummary):
+    model: ModelUsed | None  # none until the run starts
     steps: list[StepView]
     guard_decisions: list[GuardDecisionView]
     has_report: bool

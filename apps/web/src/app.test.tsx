@@ -263,7 +263,7 @@ test("no slow-model note while the model is still in its first seconds", async (
   });
   show(`/runs/${RUN.id}`);
   await screen.findByText("The model is working");
-  expect(screen.getByText(/· \d s/)).toBeTruthy();
+  expect(screen.getByText(/^\d s$/)).toBeTruthy();
   expect(screen.queryByText(/while the model loads/)).toBeNull();
 });
 
@@ -371,4 +371,103 @@ test("any user can ask with one of the shared settings", async () => {
   await screen.findByText("Queued");
   const sent = requests.find((r) => r.path === "/api/runs" && r.init?.method === "POST")!;
   expect(JSON.parse(String(sent.init?.body)).provider_config_id).toBe("cfg-1");
+});
+
+test("the run page tells the steps in plain words, names the model, and shows the guardrails", async () => {
+  answer("GET /api/session", { body: SESSION });
+  const done = { error: null, started_at: RUN.created_at, finished_at: RUN.created_at };
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: {
+      ...RUN, state: "succeeded", finished_at: RUN.created_at, has_report: true,
+      model: { provider: "openai", model: "gpt-5-mini" },
+      steps: [
+        { step: 1, node: "assess", tool: "assess_package", status: "completed", ...done },
+        { step: 2, node: "execute", tool: "osv_lookup", status: "completed", ...done },
+        { step: 3, node: "execute", tool: "static_scan", status: "failed", ...done,
+          error: "the scanner timed out" },
+      ],
+      guard_decisions: [
+        { step: 1, guard: "injection", target: "$.readme.untrusted_content", verdict: "flag",
+          probability: 0.91, source: "logprobs", threshold: 0.2, policy_version: "v2",
+          reason: null, created_at: RUN.created_at },
+        { step: 2, guard: "claim", target: "claim 0", verdict: "flag", probability: 0.1,
+          source: "stated", threshold: 0.5, policy_version: "v2", reason: null,
+          created_at: RUN.created_at },
+        { step: 1, guard: "injection", target: "$.metadata.author", verdict: "pass",
+          probability: 0.01, source: "logprobs", threshold: 0.2, policy_version: "v2",
+          reason: null, created_at: RUN.created_at },
+      ],
+    },
+  });
+  answer(`GET /api/runs/${RUN.id}/report`, {
+    body: {
+      outcome: "avoid", floor: "adopt_with_caution", rules_version: "2", summary: "Don't.",
+      model_report_rejected: false, created_at: RUN.created_at,
+      claims: [{ statement: "A known advisory.", step: 2, source_url: null }],
+    },
+  });
+  show(`/runs/${RUN.id}`);
+  expect(await screen.findByText("Ran the fixed rules (seven checks)")).toBeTruthy();
+  expect(screen.getByText("Checked known vulnerabilities")).toBeTruthy();
+  expect(screen.getByText("the scanner timed out")).toBeTruthy();
+  expect(screen.getByText("gpt-5-mini")).toBeTruthy();
+  // The outcome, the rules' minimum, and that the agent was stricter.
+  expect(await screen.findByText("Avoid")).toBeTruthy();
+  expect(screen.getByText(/found reason to be stricter/)).toBeTruthy();
+  // The guardrails: a count for each guard, then only what they stopped; no scores, no paths.
+  const panel = screen.getByRole("complementary", { name: "Guardrails" });
+  expect(within(panel).getByText("Package texts checked").parentElement?.textContent)
+    .toMatch(/2\s*1 withheld/);
+  expect(within(panel).getByText("Claims checked").parentElement?.textContent)
+    .toMatch(/1\s*1 not confirmed/);
+  expect(within(panel).getByText("README")).toBeTruthy(); // withheld: named, never shown
+  expect(within(panel).queryByText("Author name")).toBeNull(); // passed: not listed
+  expect(await within(panel).findByText("A known advisory.")).toBeTruthy(); // the flagged claim
+  expect(within(panel).getByText("policy v2")).toBeTruthy();
+  expect(panel.textContent).not.toMatch(/0\.91|untrusted_content|\$\./);
+  expect(screen.getAllByText("Not backed").length).toBe(2); // in the report and the panel
+});
+
+test("a guard that couldn't decide never reads as clean", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: {
+      ...RUN, state: "running", started_at: RUN.created_at, finished_at: null,
+      guard_decisions: [
+        { step: null, guard: "injection", target: "$.description.untrusted_content",
+          verdict: "inconclusive", probability: null, source: null, threshold: 0.2,
+          policy_version: "v2", reason: "the judge call failed (ConnectError)",
+          created_at: RUN.created_at },
+      ],
+    },
+  });
+  show(`/runs/${RUN.id}`);
+  const panel = await screen.findByRole("complementary", { name: "Guardrails" });
+  expect(within(panel).getByText("Project description")).toBeTruthy();
+  expect(within(panel).getByText("unchecked")).toBeTruthy();
+  expect(within(panel).getByText("Withheld from the model")).toBeTruthy();
+  expect(screen.getByText("Waiting for the first step…")).toBeTruthy();
+});
+
+test("a run's ending is told in plain words, never the agent's own message", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: {
+      ...RUN, state: "needs_review", finished_at: RUN.created_at,
+      state_reason: "invalid report: submit_report: claims/2/source_url: None is not of type 'string'",
+    },
+  });
+  show(`/runs/${RUN.id}`);
+  expect(await screen.findByText(/The AI's report didn't pass DepScout's checks/)).toBeTruthy();
+  expect(screen.queryByText(/submit_report|source_url/)).toBeNull();
+});
+
+test("a run out of time says so plainly", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: { ...RUN, state: "needs_review", finished_at: RUN.created_at,
+            state_reason: "the run's time budget was used up" },
+  });
+  show(`/runs/${RUN.id}`);
+  expect(await screen.findByText(/It ran out of time, so the outcome rests on/)).toBeTruthy();
 });

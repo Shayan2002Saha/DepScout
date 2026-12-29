@@ -313,6 +313,10 @@ class FakeAgent:
                 )
             )  # fmt: skip
 
+    def start(self, run_id: uuid.UUID, snapshot: dict[str, Any]) -> None:
+        with self.engine.begin() as c:
+            c.execute(update(Job).where(Job.id == run_id).values(model_config_snapshot=snapshot))
+
     def step(self, run_id: uuid.UUID, step: int, node: str, tool: str | None = None) -> None:
         args = hashlib.sha256(f"{tool}-{step}".encode()).hexdigest() if tool else None
         with self.engine.begin() as c:

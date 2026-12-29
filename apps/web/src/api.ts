@@ -65,8 +65,30 @@ export interface Step {
   finished_at: string | null;
 }
 
+// A guard decision (DS-79): what was judged (a path in a tool result, or "claim N"), the verdict
+// and why. Never the judged text itself.
+export interface GuardDecision {
+  step: number | null;
+  guard: "injection" | "claim" | string;
+  target: string;
+  verdict: "pass" | "flag" | "inconclusive" | string;
+  probability: number | null;
+  source: "logprobs" | "stated" | null;
+  threshold: number;
+  policy_version: string;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface ModelUsed {
+  provider: string;
+  model: string;
+}
+
 export interface RunDetail extends RunSummary {
+  model?: ModelUsed | null; // none until the run starts
   steps: Step[];
+  guard_decisions?: GuardDecision[];
   has_report: boolean;
 }
 

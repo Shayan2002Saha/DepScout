@@ -167,6 +167,18 @@ def test_a_run_moves_through_plans_states_and_its_steps_show(h: RunsHarness) -> 
     assert detail["started_at"] and detail["finished_at"]
 
 
+def test_the_run_names_its_model_and_nothing_else_of_the_settings(h: RunsHarness) -> None:
+    h.sign_in()
+    run_id = uuid.UUID(h.submit().json()["id"])
+    assert h.request("GET", f"/app/api/runs/{run_id}").json()["model"] is None
+    FakeAgent(h.db_url).start(run_id, {
+        "provider_config_id": str(uuid.uuid4()), "provider": "openai", "model": "gpt-5-mini",
+        "profile": {"base_url": "https://example.invalid/v1"},
+    })  # fmt: skip
+    detail = h.request("GET", f"/app/api/runs/{run_id}").json()
+    assert detail["model"] == {"provider": "openai", "model": "gpt-5-mini"}
+
+
 def test_guard_decisions_show_with_the_run_without_the_judged_text(h: RunsHarness) -> None:
     h.sign_in()
     run_id = uuid.UUID(h.submit().json()["id"])
