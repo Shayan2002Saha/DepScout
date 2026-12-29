@@ -390,7 +390,7 @@ test("the run page tells the steps in plain words, names the model, and shows th
         { step: 1, guard: "injection", target: "$.readme.untrusted_content", verdict: "flag",
           probability: 0.91, source: "logprobs", threshold: 0.2, policy_version: "v2",
           reason: null, created_at: RUN.created_at },
-        { step: 2, guard: "claim", target: "claim 0", verdict: "flag", probability: 0.1,
+        { step: 2, guard: "claim", target: "claim 1", verdict: "flag", probability: 0.1,
           source: "stated", threshold: 0.5, policy_version: "v2", reason: null,
           created_at: RUN.created_at },
         { step: 1, guard: "injection", target: "$.metadata.author", verdict: "pass",

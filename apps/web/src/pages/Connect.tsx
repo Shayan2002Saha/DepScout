@@ -222,7 +222,7 @@ function Moment({ icon, title, children }: { icon: ReactNode; title: string; chi
 function Code({ text }: { text: string }) {
   return (
     <div className="relative mt-2">
-      <pre className="m-0 overflow-x-auto rounded-lg border border-line bg-bg/60 p-3 pr-12 font-mono text-xs text-fg">
+      <pre className="m-0 rounded-lg border border-line bg-bg/60 p-3 pr-12 font-mono text-xs break-all whitespace-pre-wrap text-fg">
         <code>{text}</code>
       </pre>
       <div className="absolute top-1.5 right-1.5">

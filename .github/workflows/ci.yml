@@ -43,6 +43,32 @@ jobs:
       - name: Build
         run: npm run build
 
+  ui-gate:
+    name: Web app in a browser (accessibility, keyboard)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    # The Phase 5 gate (DS-96): axe on every page in both themes and at phone width, and keyboard
+    # use, in real Chromium. The App API is faked by the tests, so nothing leaves the runner. The
+    # image's browsers match @playwright/test's version.
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
+      options: --ipc=host
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image's Node is 24; the engines rule pins the app's build to Node 22 (the job above),
+      # and only the test runner runs here, so the rule is skipped for this install.
+      - name: Install
+        run: npm ci --ignore-scripts --engine-strict=false
+
+      - name: Accessibility and keyboard checks
+        run: npx playwright test
+
   checks:
     name: Lint, type-check, test
     runs-on: ubuntu-24.04

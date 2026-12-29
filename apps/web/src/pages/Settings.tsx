@@ -200,8 +200,10 @@ function SettingCard(props: {
 function Detail({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
   return (
     <div className="flex items-start gap-2">
-      <span className="mt-0.5 text-muted">{icon}</span>
-      <dt className="sr-only">{label}</dt>
+      <dt className="mt-0.5 text-muted">
+        {icon}
+        <span className="sr-only">{label}</span>
+      </dt>
       <dd className="m-0 min-w-0">{children}</dd>
     </div>
   );

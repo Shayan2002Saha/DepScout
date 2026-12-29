@@ -37,7 +37,7 @@ const FIELD_NAMES: Record<string, string> = {
 /** A tool result's path ("$.metadata.description", "$.files[2].code") as a person would say it. */
 export function friendlyTarget(target: string): string {
   const claim = /^claim (\d+)$/.exec(target);
-  if (claim) return `Claim ${Number(claim[1]) + 1}`;
+  if (claim) return `Claim ${claim[1]}`; // the claim guard numbers claims from 1, as the report does
   const parts = target.replace(/^\$\.?/, "").replace(/\.untrusted_content$/, "").split(".");
   const advisory = parts.some((p) => /vuln|advisor|osv/i.test(p));
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -83,7 +83,7 @@ export function Guardrails(props: {
   const policies = [...new Set(decisions.map((d) => d.policy_version))];
   const claimText = (target: string) => {
     const index = /^claim (\d+)$/.exec(target)?.[1];
-    return index === undefined ? null : (report.data?.claims[Number(index)]?.statement ?? null);
+    return index === undefined ? null : (report.data?.claims[Number(index) - 1]?.statement ?? null);
   };
 
   return (
