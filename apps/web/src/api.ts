@@ -22,6 +22,37 @@ export interface RunSummary {
   started_at: string | null;
   finished_at: string | null;
   mine: boolean;
+  owner_username: string | null; // who submitted it (DS-93); null if unknown
+  outcome: Outcome | null; // the report's outcome; null while there's no report
+}
+
+export type RunScope = "all" | "mine" | "team";
+
+/** The Runs search (DS-93): every part optional; the next page from the last run seen. */
+export interface RunFilter {
+  scope?: RunScope;
+  package?: string;
+  member?: string;
+  state?: string;
+  outcome?: Outcome;
+  since?: string; // ISO datetime, inclusive
+  until?: string; // ISO datetime, exclusive
+  limit?: number;
+  before?: string; // the last run's created_at
+  before_id?: string; // and its id
+}
+
+/** ``/api/runs`` with the filter's set parts as its query string, in a fixed order. */
+export function runsPath(filter: RunFilter = {}): string {
+  const keys = ["scope", "package", "member", "state", "outcome", "since", "until", "limit",
+                "before", "before_id"] as const; // prettier-ignore
+  const query = new URLSearchParams();
+  for (const key of keys) {
+    const value = filter[key];
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `/api/runs?${text}` : "/api/runs";
 }
 
 export interface Step {
@@ -160,7 +191,7 @@ function change<T>(path: string, csrf: string, body?: unknown, method = "POST"):
 
 export const api = {
   session: () => request<Session>("/api/session"),
-  runs: () => request<RunSummary[]>("/api/runs"),
+  runs: (filter?: RunFilter) => request<RunSummary[]>(runsPath(filter)),
   run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
   report: (id: string) => request<Report>(`/api/runs/${encodeURIComponent(id)}/report`),
   submit: (csrf: string, run: RunRequest) => change<RunSummary>("/api/runs", csrf, run),
