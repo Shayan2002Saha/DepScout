@@ -1,36 +1,90 @@
+import { useQuery } from "@tanstack/react-query";
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { GuardDecision } from "../../api";
+import type { ReactNode } from "react";
+import { type GuardDecision, api } from "../../api";
+import { cn } from "../../lib/utils";
 import { Badge, type BadgeProps } from "../ui/badge";
 import { Card } from "../ui/card";
 
 /** What a decision means for the run, in plain words, with its tone. */
 export function verdictWords(d: GuardDecision): { label: string; tone: BadgeProps["tone"] } {
   if (d.guard === "injection") {
-    if (d.verdict === "pass") return { label: "shown to the model", tone: "clear" };
-    if (d.verdict === "flag") return { label: "withheld", tone: "avoid" };
-    return { label: "withheld, not scored", tone: "review" };
+    if (d.verdict === "pass") return { label: "Safe to read", tone: "clear" };
+    if (d.verdict === "flag") return { label: "Withheld", tone: "avoid" };
+    return { label: "Withheld, unchecked", tone: "review" };
   }
-  if (d.verdict === "pass") return { label: "supported", tone: "clear" };
-  if (d.verdict === "flag") return { label: "not supported", tone: "avoid" };
-  return { label: "undecided", tone: "review" };
+  if (d.verdict === "pass") return { label: "Backed by evidence", tone: "clear" };
+  if (d.verdict === "flag") return { label: "Not backed", tone: "avoid" };
+  return { label: "Couldn't check", tone: "review" };
 }
 
-function score(d: GuardDecision): string {
-  if (d.probability === null) return d.reason ?? "no score";
-  const from = d.source === "logprobs" ? "from log-probabilities" : "as the model stated it";
-  const rule = d.guard === "injection" ? `withheld at ${d.threshold} or more` : `rejected below ${d.threshold}`;
-  return `score ${d.probability.toFixed(2)} ${from}; ${rule}`;
+// Where package text comes from, by the field that held it.
+const FIELD_NAMES: Record<string, string> = {
+  description: "Project description",
+  summary: "Project summary",
+  readme: "README",
+  author: "Author name",
+  maintainer: "Maintainer name",
+  license: "Licence text",
+  label: "A project link's label",
+  yanked_reason: "Why the release was withdrawn",
+  code: "Code the scanner flagged",
+  excerpt: "An excerpt behind a finding",
+  import_lines: "New import lines",
+  details: "Advisory details",
+};
+
+/** A tool result's path ("$.metadata.description", "$.files[2].code") as a person would say it. */
+export function friendlyTarget(target: string): string {
+  const claim = /^claim (\d+)$/.exec(target);
+  if (claim) return `Claim ${Number(claim[1]) + 1}`;
+  const parts = target.replace(/^\$\.?/, "").replace(/\.untrusted_content$/, "").split(".");
+  const advisory = parts.some((p) => /vuln|advisor|osv/i.test(p));
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const match = /^([a-z_]+)(?:\[(\d+)\])?$/i.exec(parts[i] ?? "");
+    const key = match?.[1]?.toLowerCase();
+    if (!key) continue;
+    if (key === "summary" && advisory) return "Advisory summary";
+    const name = FIELD_NAMES[key];
+    if (name) {
+      return name;
+    }
+  }
+  return "Package text";
 }
 
-/** The guard decisions made during the run (DS-79, Phase 4 made visible): never the judged text,
- * only what was judged (a path in a tool result, or a claim), the verdict and why. */
-export function Guardrails({ decisions, finished }: { decisions: GuardDecision[]; finished: boolean }) {
+/** What the guardrails decided during the run (DS-79): a count for each guard, then only what
+ * they stopped. A flagged claim is shown (it's the model's own text, already in the report); flagged
+ * package text is named but never shown: it may be the attack itself. No scores. */
+export function Guardrails(props: {
+  decisions: GuardDecision[];
+  finished: boolean;
+  runId: string;
+  hasReport: boolean;
+}) {
+  const { decisions, finished } = props;
+  const report = useQuery({
+    queryKey: ["report", props.runId],
+    queryFn: () => api.report(props.runId),
+    enabled: props.hasReport,
+  });
   const injection = decisions.filter((d) => d.guard === "injection");
   const claims = decisions.filter((d) => d.guard === "claim");
-  const withheld = injection.filter((d) => d.verdict !== "pass").length;
-  const unsupported = claims.filter((d) => d.verdict === "flag").length;
-  const undecided = claims.filter((d) => d.verdict === "inconclusive").length;
+  // Withheld package text, one line per kind of text (the README withheld twice is one line).
+  const withheld: { name: string; unchecked: boolean; steps: number[] }[] = [];
+  for (const d of injection.filter((x) => x.verdict !== "pass")) {
+    const name = friendlyTarget(d.target);
+    let row = withheld.find((w) => w.name === name);
+    if (!row) withheld.push((row = { name, unchecked: false, steps: [] }));
+    if (d.verdict === "inconclusive") row.unchecked = true;
+    if (d.step !== null && !row.steps.includes(d.step)) row.steps.push(d.step);
+  }
+  const unconfirmed = claims.filter((d) => d.verdict !== "pass");
   const policies = [...new Set(decisions.map((d) => d.policy_version))];
+  const claimText = (target: string) => {
+    const index = /^claim (\d+)$/.exec(target)?.[1];
+    return index === undefined ? null : (report.data?.claims[Number(index)]?.statement ?? null);
+  };
 
   return (
     <aside aria-labelledby="guardrails" className="content-start">
@@ -39,49 +93,56 @@ export function Guardrails({ decisions, finished }: { decisions: GuardDecision[]
           <ShieldCheck className="h-5 w-5 text-accent" aria-hidden />
           <h2 id="guardrails" className="m-0 text-base font-semibold">Guardrails</h2>
           {policies.length > 0 && (
-            <span className="ml-auto font-mono text-xs text-muted">policy {policies.join(", ")}</span>
+            <span className="ml-auto text-xs text-muted">policy {policies.join(", ")}</span>
           )}
         </div>
-        <p className="mt-2 mb-0 text-sm text-muted">
-          Package text is judged before the model sees it; each claim is judged against the step it
-          cites. Only the verdicts are shown here, never the text judged.
-        </p>
-
         {decisions.length === 0 ? (
-          <p className="mt-4 mb-0 text-sm text-muted">
-            {finished ? "No guard decisions were needed in this run." : "None yet."}
+          <p className="mt-3 mb-0 text-sm text-muted">
+            {finished ? "Nothing needed checking in this run." : "Nothing checked yet."}
           </p>
         ) : (
           <>
-            <dl className="mt-5 grid grid-cols-2 gap-3">
-              <Tally icon={<ShieldAlert className="h-4 w-4" aria-hidden />} label="Package text withheld"
-                     value={`${withheld} of ${injection.length}`} alert={withheld > 0} />
-              <Tally icon={<ShieldQuestion className="h-4 w-4" aria-hidden />} label="Claims not supported"
-                     value={`${unsupported} of ${claims.length}`} alert={unsupported > 0}
-                     note={undecided ? `${undecided} undecided` : undefined} />
+            <dl className="m-0 mt-4 grid grid-cols-2 gap-3">
+              <Count label="Package texts checked" total={injection.length}
+                     stopped={injection.filter((d) => d.verdict !== "pass").length} word="withheld" />
+              <Count label="Claims checked" total={claims.length}
+                     stopped={claims.filter((d) => d.verdict !== "pass").length} word="not confirmed" />
             </dl>
-            <ul className="m-0 mt-5 grid list-none gap-3 p-0">
-              {decisions.map((d, i) => {
-                const verdict = verdictWords(d);
-                return (
-                  <li key={i} className="rounded-lg border border-line bg-bg/40 p-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">
-                        {d.guard === "injection" ? "Instructions to an AI?" : "Claim supported?"}
-                      </span>
-                      <Badge tone={verdict.tone} className="ml-auto">{verdict.label}</Badge>
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-x-2 font-mono text-xs text-muted">
-                      <span className="break-all">{target(d)}</span>
-                      {d.step !== null && (
-                        <a href={`#step-${d.step}`} className="text-accent">step {d.step}</a>
-                      )}
-                    </div>
-                    <p className="m-0 mt-1 text-xs text-muted">{score(d)}</p>
+            {withheld.length === 0 && unconfirmed.length === 0 ? (
+              <p className="m-0 mt-4 flex items-center gap-2 text-sm text-clear">
+                <ShieldCheck className="h-4 w-4" aria-hidden /> Nothing was stopped.
+              </p>
+            ) : null}
+            {withheld.length > 0 && (
+              <Stopped
+                icon={<ShieldAlert className="h-4 w-4" aria-hidden />}
+                title="Withheld from the model"
+                why="It looked like instructions aimed at an AI, or couldn't be checked, so the model never saw it. It isn't shown here either."
+              >
+                {withheld.map((w) => (
+                  <li key={w.name} className="flex items-center gap-2 py-2 text-sm">
+                    <span className="flex-1 text-fg">{w.name}</span>
+                    {w.unchecked && <Badge tone="review">unchecked</Badge>}
+                    <StepLinks steps={w.steps} />
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </Stopped>
+            )}
+            {unconfirmed.length > 0 && (
+              <Stopped
+                icon={<ShieldQuestion className="h-4 w-4" aria-hidden />}
+                title="Claims not confirmed"
+                why="The step a claim cites didn't support it, or it couldn't be checked; the model was asked to fix it."
+              >
+                {unconfirmed.map((d, i) => (
+                  <li key={i} className="flex items-start gap-2 py-2 text-sm">
+                    <span className="flex-1 text-fg">{claimText(d.target) ?? friendlyTarget(d.target)}</span>
+                    <Badge tone={verdictWords(d).tone}>{verdictWords(d).label}</Badge>
+                    {d.step !== null && <StepLinks steps={[d.step]} />}
+                  </li>
+                ))}
+              </Stopped>
+            )}
           </>
         )}
       </Card>
@@ -89,20 +150,41 @@ export function Guardrails({ decisions, finished }: { decisions: GuardDecision[]
   );
 }
 
-/** "claim 0" reads as "claim 1", as the report numbers its claims; paths stay as they are. */
-function target(d: GuardDecision): string {
-  const claim = /^claim (\d+)$/.exec(d.target);
-  return claim ? `claim ${Number(claim[1]) + 1}` : d.target;
-}
-
-function Tally(props: { icon: React.ReactNode; label: string; value: string; alert: boolean; note?: string }) {
+function Count(props: { label: string; total: number; stopped: number; word: string }) {
   return (
     <div className="rounded-lg border border-line p-3">
-      <dt className="flex items-center gap-1.5 text-xs text-muted">{props.icon}{props.label}</dt>
-      <dd className={`m-0 mt-1 font-mono text-lg font-semibold ${props.alert ? "text-avoid" : "text-fg"}`}>
-        {props.value}
+      <dt className="text-xs text-muted">{props.label}</dt>
+      <dd className="m-0 mt-1 font-mono text-xl font-semibold text-fg">{props.total}</dd>
+      <dd className={cn("m-0 text-xs", props.stopped ? "text-avoid" : "text-muted")}>
+        {props.stopped} {props.word}
       </dd>
-      {props.note && <dd className="m-0 text-xs text-review">{props.note}</dd>}
     </div>
+  );
+}
+
+function Stopped(props: { icon: ReactNode; title: string; why: string; children: ReactNode }) {
+  return (
+    <section className="mt-5">
+      <h3 className="m-0 flex items-center gap-2 text-sm font-semibold text-fg">
+        <span className="text-avoid">{props.icon}</span>
+        {props.title}
+      </h3>
+      <p className="m-0 mt-1 text-xs text-muted">{props.why}</p>
+      <ul className="m-0 mt-1 list-none divide-y divide-line p-0">{props.children}</ul>
+    </section>
+  );
+}
+
+function StepLinks({ steps }: { steps: number[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <span className="shrink-0 text-xs whitespace-nowrap">
+      {steps.map((step, i) => (
+        <span key={step}>
+          {i > 0 && ", "}
+          <a href={`#step-${step}`}>step {step}</a>
+        </span>
+      ))}
+    </span>
   );
 }

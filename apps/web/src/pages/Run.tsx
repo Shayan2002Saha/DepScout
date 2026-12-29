@@ -211,7 +211,7 @@ export function Run() {
             <Timeline run={r} finished={finished} />
           </Card>
         </div>
-        <Guardrails decisions={decisions} finished={finished} />
+        <Guardrails decisions={decisions} finished={finished} runId={id} hasReport={r.has_report} />
       </div>
     </div>
   );

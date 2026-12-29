@@ -390,9 +390,12 @@ test("the run page tells the steps in plain words, names the model, and shows th
         { step: 1, guard: "injection", target: "$.readme.untrusted_content", verdict: "flag",
           probability: 0.91, source: "logprobs", threshold: 0.2, policy_version: "v2",
           reason: null, created_at: RUN.created_at },
-        { step: 2, guard: "claim", target: "claim 0", verdict: "pass", probability: 0.97,
+        { step: 2, guard: "claim", target: "claim 0", verdict: "flag", probability: 0.1,
           source: "stated", threshold: 0.5, policy_version: "v2", reason: null,
           created_at: RUN.created_at },
+        { step: 1, guard: "injection", target: "$.metadata.author", verdict: "pass",
+          probability: 0.01, source: "logprobs", threshold: 0.2, policy_version: "v2",
+          reason: null, created_at: RUN.created_at },
       ],
     },
   });
@@ -411,17 +414,18 @@ test("the run page tells the steps in plain words, names the model, and shows th
   // The outcome, the rules' minimum, and that the agent was stricter.
   expect(await screen.findByText("Avoid")).toBeTruthy();
   expect(screen.getByText(/found reason to be stricter/)).toBeTruthy();
-  // The guardrails: what was judged and the verdict, never the judged text.
+  // The guardrails: a count for each guard, then only what they stopped; no scores, no paths.
   const panel = screen.getByRole("complementary", { name: "Guardrails" });
-  expect(within(panel).getByText("$.readme.untrusted_content")).toBeTruthy();
-  expect(within(panel).getByText("withheld")).toBeTruthy();
-  expect(within(panel).getByText("1 of 1")).toBeTruthy(); // package text withheld
+  expect(within(panel).getByText("Package texts checked").parentElement?.textContent)
+    .toMatch(/2\s*1 withheld/);
+  expect(within(panel).getByText("Claims checked").parentElement?.textContent)
+    .toMatch(/1\s*1 not confirmed/);
+  expect(within(panel).getByText("README")).toBeTruthy(); // withheld: named, never shown
+  expect(within(panel).queryByText("Author name")).toBeNull(); // passed: not listed
+  expect(await within(panel).findByText("A known advisory.")).toBeTruthy(); // the flagged claim
   expect(within(panel).getByText("policy v2")).toBeTruthy();
-  expect(within(panel).getByText(/score 0\.91 from log-probabilities; withheld at 0\.2 or more/))
-    .toBeTruthy();
-  // The claim carries its check; "claim 0" reads as claim 1, as the report numbers them.
-  expect(within(panel).getByText("claim 1")).toBeTruthy();
-  expect(screen.getAllByText("supported").length).toBe(2); // in the report and in the panel
+  expect(panel.textContent).not.toMatch(/0\.91|untrusted_content|\$\./);
+  expect(screen.getAllByText("Not backed").length).toBe(2); // in the report and the panel
 });
 
 test("a guard that couldn't decide never reads as clean", async () => {
@@ -439,7 +443,8 @@ test("a guard that couldn't decide never reads as clean", async () => {
   });
   show(`/runs/${RUN.id}`);
   const panel = await screen.findByRole("complementary", { name: "Guardrails" });
-  expect(within(panel).getByText("withheld, not scored")).toBeTruthy();
-  expect(within(panel).getByText("the judge call failed (ConnectError)")).toBeTruthy();
+  expect(within(panel).getByText("Project description")).toBeTruthy();
+  expect(within(panel).getByText("unchecked")).toBeTruthy();
+  expect(within(panel).getByText("Withheld from the model")).toBeTruthy();
   expect(screen.getByText("Waiting for the first step…")).toBeTruthy();
 });
