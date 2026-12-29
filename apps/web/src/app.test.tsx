@@ -1,13 +1,13 @@
 // The web app against a fake App API (DS-64): sign-in, asking, following a run, the report's
 // untrusted text, and sign-out. The App API itself is tested in apps/api; here only the pages.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { routes } from "./App";
 import { timing } from "./api";
 
-type Answer = { status?: number; body: unknown };
+type Answer = { status?: number; body: unknown; headers?: Record<string, string> };
 type Handler = (init: RequestInit | undefined) => Answer;
 
 const SESSION = {
@@ -39,8 +39,8 @@ beforeEach(() => {
     const handlers = routesTable[`${init?.method ?? "GET"} ${path}`];
     if (!handlers) throw new Error(`unexpected request: ${init?.method ?? "GET"} ${path}`);
     const handler = handlers.length > 1 ? handlers.shift()! : handlers[0]!;
-    const { status = 200, body } = handler(init);
-    return new Response(JSON.stringify(body), { status });
+    const { status = 200, body, headers } = handler(init);
+    return new Response(JSON.stringify(body), { status, headers });
   });
 });
 
@@ -102,7 +102,7 @@ test("asking sends the CSRF token and the request, then follows the run", async 
   const router = show("/");
   fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: " idna " } });
   fireEvent.change(screen.getByLabelText(/Version/), { target: { value: "3.10" } });
-  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
   await screen.findByText("Queued");
   const sent = requests.find((r) => r.path === "/api/runs" && r.init?.method === "POST")!;
   expect(new Headers(sent.init?.headers).get("x-csrf-token")).toBe("csrf-123");
@@ -182,13 +182,64 @@ test("signing out sends the CSRF token and points to the account page", async ()
   expect(account.getAttribute("href")).toBe(SESSION.account_url);
 });
 
-test("a refused request shows the App API's reason", async () => {
+test("a rate limit says why, and when to submit again", async () => {
   answer("GET /api/session", { body: SESSION });
-  answer("POST /api/runs", { status: 429, body: { detail: "too many runs submitted: 5 per minute per user" } });
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, allowed: false, configs: [] } });
+  answer("POST /api/runs", {
+    status: 429,
+    body: { detail: "too many runs submitted: 5 per minute per user" },
+    headers: { "retry-after": "42" },
+  });
   show("/");
   fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: "idna" } });
-  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/too many runs/));
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/Too many runs submitted: 5 per minute per user/);
+  expect(alert.textContent).toMatch(/submit again in 4\d s/);
+});
+
+test("too many unfinished runs points to the Runs page", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, allowed: false, configs: [] } });
+  answer("POST /api/runs", {
+    status: 429,
+    body: { detail: "you have 3 unfinished runs; wait for one or cancel one" },
+  });
+  show("/");
+  fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: "idna" } });
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/Too many unfinished runs/);
+  expect(within(alert).getByRole("link", { name: "Runs" }).getAttribute("href")).toBe("/runs");
+});
+
+test("a mistake shows next to its field, and nothing is sent", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, allowed: false, configs: [] } });
+  show("/");
+  const name = await screen.findByLabelText(/PyPI package/);
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
+  expect(name.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText("Enter the name of a PyPI package.")).toBeTruthy();
+  fireEvent.change(name, { target: { value: "-bad name" } });
+  expect(screen.getByText(/Not a valid PyPI name/)).toBeTruthy();
+  fireEvent.change(name, { target: { value: "requests" } });
+  const version = screen.getByLabelText(/Version/);
+  fireEvent.change(version, { target: { value: "latest please" } });
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
+  expect(version.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText(/Not a valid version/)).toBeTruthy();
+  expect(requests.some((r) => r.path === "/api/runs")).toBe(false);
+});
+
+test("an example fills the form", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, allowed: false, configs: [] } });
+  show("/");
+  fireEvent.click(await screen.findByRole("button", { name: /urllib3/ }));
+  expect((screen.getByLabelText(/PyPI package/) as HTMLInputElement).value).toBe("urllib3");
+  expect((screen.getByLabelText(/Version/) as HTMLInputElement).value).toBe("1.26.4");
+  expect((screen.getByLabelText(/Your question/) as HTMLTextAreaElement).value).toMatch(/safe/);
 });
 
 test("a run shows how long it's been going, and why the model may be slow", async () => {
@@ -316,7 +367,7 @@ test("any user can ask with one of the shared settings", async () => {
   show("/");
   fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: "idna" } });
   fireEvent.change(await screen.findByLabelText(/^Model/), { target: { value: "cfg-1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
+  fireEvent.click(screen.getByRole("button", { name: /Assess/ }));
   await screen.findByText("Queued");
   const sent = requests.find((r) => r.path === "/api/runs" && r.init?.method === "POST")!;
   expect(JSON.parse(String(sent.init?.body)).provider_config_id).toBe("cfg-1");
