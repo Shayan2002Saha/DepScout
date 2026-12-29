@@ -496,3 +496,30 @@ test("keeping a setting cancels the removal", async () => {
   expect(screen.getByRole("button", { name: /Remove…/ })).toBeTruthy();
   expect(requests.some((r) => r.init?.method === "DELETE")).toBe(false);
 });
+
+test("Connect shows this DepScout's MCP server and the setup for each client", async () => {
+  answer("GET /api/session", { body: SESSION });
+  show("/connect");
+  expect(await screen.findByText("https://localhost/mcp")).toBeTruthy(); // from the account page's site
+  expect(screen.getByText("claude mcp add --transport http depscout https://localhost/mcp"))
+    .toBeTruthy();
+  // On localhost, the certificate step is shown.
+  expect(screen.getByText(/NODE_EXTRA_CA_CERTS="\$PWD\/caddy-root.crt" claude/)).toBeTruthy();
+  for (const scope of ["registry:read", "vuln:read", "analysis:static", "assess:run", "jobs:read"]) {
+    expect(screen.getByText(scope)).toBeTruthy();
+  }
+  const account = screen.getByRole("link", { name: /Your account page/ });
+  expect(account.getAttribute("href")).toBe(SESSION.account_url);
+  expect(screen.getByRole("link", { name: "Connect" })).toBeTruthy(); // in the header
+});
+
+test("Claude Desktop's setup uses the pinned bridge and this server", async () => {
+  answer("GET /api/session", { body: SESSION });
+  show("/connect");
+  const tab = await screen.findByRole("tab", { name: "Claude Desktop" });
+  fireEvent.mouseDown(tab); // Radix tabs switch on mouse down
+  fireEvent.click(tab);
+  const config = await screen.findByText(/"mcp-remote@0\.15\.2"/);
+  const parsed = JSON.parse(config.textContent ?? "");
+  expect(parsed.mcpServers.depscout.args).toEqual(["-y", "mcp-remote@0.15.2", "https://localhost/mcp"]);
+});

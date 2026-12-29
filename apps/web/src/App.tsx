@@ -8,6 +8,7 @@ import { Button } from "./components/ui/button";
 import { type Theme, applyTheme, storedTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { Ask } from "./pages/Ask";
+import { Connect } from "./pages/Connect";
 import { Landing } from "./pages/Landing";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
@@ -52,6 +53,7 @@ export function SignedIn() {
               Ask
             </NavItem>
             <NavItem to="/runs">Runs</NavItem>
+            <NavItem to="/connect">Connect</NavItem>
             {admin && <NavItem to="/settings">Model settings</NavItem>}
           </nav>
           <div className="flex items-center gap-2">
@@ -135,6 +137,7 @@ export const routes: RouteObject[] = [
       { path: "runs", element: <Runs /> },
       { path: "runs/:id", element: <Run /> },
       { path: "settings", element: <Settings /> },
+      { path: "connect", element: <Connect /> },
       { path: "*", element: <p>No such page.</p> },
     ],
   },
