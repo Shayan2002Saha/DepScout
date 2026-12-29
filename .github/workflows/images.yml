@@ -1,9 +1,10 @@
 name: Images
 
-# Builds the container images and checks the Compose files, without publishing anything
-# (publishing is Phase 7). Runs only when something that shapes an image or the stack changes,
-# to stay within the Actions-minutes budget.
+# Builds the container images and checks the Compose files, without publishing anything.
+# Publishing is release.yml (DS-98), which calls this workflow first, so a release runs the same
+# checks. On its own it runs only when something that shapes an image or the stack changes.
 on:
+  workflow_call:
   pull_request:
     paths:
       - Dockerfile
@@ -125,10 +126,11 @@ jobs:
           docker compose -f deploy/compose/docker-compose.yml config --quiet
           # The MCP stack plus the web app and agent (DS-58), with the GPU file and Mailpit too.
           # Both files must be the same project, or the second would start a separate stack.
-          app="-f deploy/compose/docker-compose.app.yml"
-          docker compose $app -f deploy/compose/docker-compose.gpu.yml --profile mail config --quiet
-          for files in "-f deploy/compose/docker-compose.yml" "$app"; do
-            docker compose $files config --format json | python3 -c \
+          app=deploy/compose/docker-compose.app.yml
+          docker compose -f "$app" -f deploy/compose/docker-compose.gpu.yml --profile mail \
+            config --quiet
+          for file in deploy/compose/docker-compose.yml "$app"; do
+            docker compose -f "$file" config --format json | python3 -c \
               "import json, sys; assert json.load(sys.stdin)['name'] == 'depscout'"
           done
           rm deploy/compose/.env

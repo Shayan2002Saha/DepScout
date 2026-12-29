@@ -1,0 +1,115 @@
+name: Release
+
+# Publishes a release when a version tag is pushed (DS-98):
+#
+#   git tag -a v1.0.0 -m "DepScout 1.0.0" && git push origin v1.0.0
+#
+# 1. check:   the same image builds, smoke tests and Compose checks as on a pull request
+#             (images.yml, called as a reusable workflow), so a broken image is never published.
+# 2. images:  builds the six images from the Dockerfile's targets and pushes each to GHCR as
+#             ghcr.io/shayan2002saha/depscout-<target>:<version>, plus :latest for a final
+#             release. A prerelease (a tag with a hyphen, v1.0.0-rc1) doesn't move :latest.
+# 3. release: creates the GitHub release for the tag, with notes generated from the merged PRs.
+#
+# Only the job's own GITHUB_TOKEN is used, with the least it needs: packages: write for the
+# images job, contents: write for the release job, read-only everywhere else.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# One run per tag, never cancelled halfway through a publish.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Build and check the images
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+
+  images:
+    name: Publish ${{ matrix.target }}
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [server, worker, scanner, api, agent, web]
+    env:
+      TARGET: ${{ matrix.target }}
+      # GHCR needs a lowercase owner, so it is written out rather than taken from github.*.
+      REGISTRY_IMAGE: ghcr.io/shayan2002saha/depscout-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version from the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # A tag that isn't a version (vfoo) would make an odd or invalid image tag: stop here.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not a version like v1.2.3 or v1.2.3-rc1"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the image
+        # One platform, linux/amd64: what the CI runners and most servers run. On another platform
+        # (an Apple Silicon Mac), Compose can't pull these and builds the image from source instead.
+        run: |
+          tags=(-t "$REGISTRY_IMAGE:$VERSION")
+          if [[ "$VERSION" != *-* ]]; then
+            tags+=(-t "$REGISTRY_IMAGE:latest")
+          fi
+          docker build --platform linux/amd64 --target "$TARGET" "${tags[@]}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.title=depscout-$TARGET" \
+            .
+
+      - name: Push the image
+        run: |
+          docker push "$REGISTRY_IMAGE:$VERSION"
+          if [[ "$VERSION" != *-* ]]; then
+            docker push "$REGISTRY_IMAGE:latest"
+          fi
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io
+
+  release:
+    name: Create the GitHub release
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release, with generated notes
+        run: |
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "DepScout ${GITHUB_REF_NAME#v}" "${prerelease[@]}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
