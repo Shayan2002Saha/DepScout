@@ -518,7 +518,7 @@ One framework per responsibility, each wrapped at its boundary so an upgrade tou
 | Scanners | GuardDog (separate locked environment), OSV.dev API | Malicious-package heuristics and advisories; Semgrep deferred (GuardDog 3.x no longer needs it) | `core` tools |
 | Sandbox | Docker locally; gVisor or Firecracker later | Isolation for untrusted installs | `depscout-sandbox` |
 | Local LLM runtime | Ollama (dev), vLLM (scale) | Easy local start, high-throughput serving later | Provider config |
-| Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Kept simple in Phase 3 (plain CSS; shadcn/ui and Tailwind come with Phase 5's refinement, DS-64), refined in Phase 5 (UI) | `web` app |
+| Frontend | React with Vite, TanStack Query, shadcn/ui; login through the App API (backend-for-frontend) | Simple SPA, no server rendering; no token ever in the browser. Plain CSS in Phase 3 (DS-64); Tailwind and a few shadcn/ui components copied into the repository since Phase 5 (DS-89, ADR-0008), with an accessibility gate in a real browser in CI (DS-96) | `web` app |
 | Tooling | uv, Ruff, mypy, pytest, k6, pre-commit | Fast, strict, reproducible | CI |
 | Deployment | Docker Compose (dev), Helm + KEDA (scale) | Same images everywhere; autoscale on queue depth | `deploy/` |
 
@@ -631,6 +631,8 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 ## Roadmap and milestones
 
 Five phases and a release, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project. On 2026-12-29 the project's end was fixed: Phase 5 (the UI) is the last feature phase, followed by the release; the original Phase 6 (scale and harden) was dropped and Phase 7 trimmed to the release.
+
+**Status: complete (v1.0.0, 2026-12-29).** Every phase passed its gate; each has a report in `docs/` ([1](phase1-feasibility.md), [2](phase2-report.md), [3](phase3-report.md), [4](phase4-report.md), [5 and the release](phase5-report.md)).
 
 **Build the MCP server first; every phase ends on a testable gate.**
 
