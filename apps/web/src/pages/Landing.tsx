@@ -9,6 +9,8 @@ import {
   Loader2,
   PlugZap,
   ShieldAlert,
+  ShieldX,
+  Eye,
   ScanSearch,
   Fingerprint,
   Copy,
@@ -185,7 +187,7 @@ function Checks() {
         key={`${t.tool}${hidden ? "-copy" : ""}`}
         aria-hidden={hidden || undefined}
         className={cn(
-          "flex shrink-0 items-center gap-3 rounded-full border border-line bg-panel/80 py-2 pr-5 pl-2 text-sm",
+          "flex shrink-0 items-center gap-3 rounded-full border border-line bg-panel py-2 pr-5 pl-2 text-sm",
           hidden && "motion-reduce:hidden",
         )}
       >
@@ -195,7 +197,7 @@ function Checks() {
       </li>
     ));
   return (
-    <section aria-labelledby="checks" className="border-y border-line/70 bg-panel/40 py-8">
+    <section aria-labelledby="checks" className="border-y border-line/70 bg-band py-8">
       <h2 id="checks" className="m-0 mb-5 text-center font-mono text-xs font-normal tracking-widest text-muted uppercase">
         Seven checks on every release
       </h2>
@@ -232,7 +234,7 @@ function Header() {
                   href={`#${id}`}
                   aria-current={active === id ? "location" : undefined}
                   className={cn(
-                    "block rounded-full px-4 py-1.5 font-display text-sm no-underline transition-colors",
+                    "block rounded-full px-4 py-1.5 text-sm font-medium no-underline transition-colors",
                     active === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-accent-soft/60 hover:text-fg",
                   )}
                 >
@@ -256,7 +258,7 @@ function Header() {
 
 function SectionHead({ id, eyebrow, title, children }: { id: string; eyebrow: string; title: string; children?: ReactNode }) {
   return (
-    <div className="max-w-2xl">
+    <div className="max-w-3xl">
       <p className="m-0 font-mono text-xs tracking-widest text-accent uppercase">{eyebrow}</p>
       <h2 id={id} className="mt-3 mb-0 text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h2>
       {children && <p className="mt-4 mb-0 text-muted">{children}</p>}
@@ -312,7 +314,7 @@ function Step(props: { n: number; icon: ReactNode; title: string; children: Reac
 function Outcomes() {
   const ref = useReveal<HTMLDListElement>();
   return (
-    <section aria-labelledby="outcomes" className="relative scroll-mt-20 border-y border-line/70 bg-panel/50">
+    <section aria-labelledby="outcomes" className="relative scroll-mt-20 border-y border-line/70 bg-band">
       <div className="mx-auto max-w-6xl px-5 py-24">
         <SectionHead id="outcomes" eyebrow="Outcomes" title="Four answers, never vaguer">
           A failed or skipped check is never reported as "nothing found".
@@ -328,19 +330,20 @@ function Outcomes() {
   );
 }
 
-const TONE_BAR: Record<string, string> = {
-  avoid: "from-avoid",
-  caution: "from-caution",
-  review: "from-review",
-  clear: "from-clear",
+const TONE: Record<string, { icon: ReactNode; chip: string }> = {
+  avoid: { icon: <ShieldX className="h-5 w-5" aria-hidden />, chip: "bg-avoid/10 text-avoid ring-avoid/20" },
+  caution: { icon: <TriangleAlert className="h-5 w-5" aria-hidden />, chip: "bg-caution/10 text-caution ring-caution/20" },
+  review: { icon: <Eye className="h-5 w-5" aria-hidden />, chip: "bg-review/10 text-review ring-review/20" },
+  clear: { icon: <ShieldCheck className="h-5 w-5" aria-hidden />, chip: "bg-clear/10 text-clear ring-clear/20" },
 };
 
 function Outcome(props: { tone: "avoid" | "caution" | "review" | "clear"; name: string; children: ReactNode }) {
+  const tone = TONE[props.tone]!;
   return (
-    <div className="spotlight relative overflow-hidden rounded-2xl border border-line bg-bg p-6" onMouseMove={followMouse}>
-      <div className={cn("absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r to-transparent", TONE_BAR[props.tone])} aria-hidden />
-      <dt><Badge tone={props.tone} className="font-mono">{props.name}</Badge></dt>
-      <dd className="m-0 mt-4 text-sm leading-relaxed text-muted">{props.children}</dd>
+    <div className="spotlight rounded-2xl border border-line bg-panel p-6 [box-shadow:var(--card-shadow)]" onMouseMove={followMouse}>
+      <span className={cn("grid h-10 w-10 place-items-center rounded-xl ring-1", tone.chip)}>{tone.icon}</span>
+      <dt className="mt-5"><Badge tone={props.tone} className="font-mono">{props.name}</Badge></dt>
+      <dd className="m-0 mt-3 text-sm leading-relaxed text-muted">{props.children}</dd>
     </div>
   );
 }
@@ -374,7 +377,7 @@ function Why() {
 
 function Feature(props: { icon: ReactNode; title: string; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("spotlight rounded-2xl border border-line bg-panel p-7", props.className)} onMouseMove={followMouse}>
+    <div className={cn("spotlight rounded-2xl border border-line bg-panel p-7 [box-shadow:var(--card-shadow)]", props.className)} onMouseMove={followMouse}>
       <span className="grid h-10 w-10 place-items-center rounded-lg bg-accent-soft text-accent">{props.icon}</span>
       <h3 className="mt-5 mb-2 text-lg font-semibold">{props.title}</h3>
       <p className="m-0 text-sm leading-relaxed text-muted">{props.children}</p>

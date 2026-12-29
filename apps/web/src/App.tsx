@@ -75,8 +75,8 @@ export function SignedIn() {
 /** The DepScout mark: a shield, and the name. */
 export function Brand() {
   return (
-    <span className="flex items-center gap-2.5 font-display text-lg font-semibold tracking-tight">
-      <Logo className="h-8 w-8" />
+    <span className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight">
+      <Logo className="h-9 w-9" />
       <span>
         Dep<span className="wordmark-scout">Scout</span>
       </span>
