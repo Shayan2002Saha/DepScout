@@ -471,3 +471,28 @@ test("a run out of time says so plainly", async () => {
   show(`/runs/${RUN.id}`);
   expect(await screen.findByText(/It ran out of time, so the outcome rests on/)).toBeTruthy();
 });
+
+test("removing a setting asks first, then sends the CSRF token", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", { body: { ...POLICY, configs: [CONFIG] } },
+         { body: { ...POLICY, configs: [] } });
+  answer("DELETE /api/provider-configs/cfg-1", { status: 200, body: null }); // jsdom: no 204 with a body
+  show("/settings");
+  fireEvent.click(await screen.findByRole("button", { name: /Remove…/ }));
+  expect(requests.some((r) => r.init?.method === "DELETE")).toBe(false); // nothing yet
+  const confirm = screen.getByRole("group", { name: "Remove Ollama over /v1?" });
+  fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+  expect(await screen.findByText("No settings yet")).toBeTruthy();
+  const sent = requests.find((r) => r.init?.method === "DELETE")!;
+  expect(new Headers(sent.init?.headers).get("x-csrf-token")).toBe("csrf-123");
+});
+
+test("keeping a setting cancels the removal", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", { body: { ...POLICY, configs: [CONFIG] } });
+  show("/settings");
+  fireEvent.click(await screen.findByRole("button", { name: /Remove…/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(screen.getByRole("button", { name: /Remove…/ })).toBeTruthy();
+  expect(requests.some((r) => r.init?.method === "DELETE")).toBe(false);
+});
