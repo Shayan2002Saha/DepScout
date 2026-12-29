@@ -1,8 +1,15 @@
 # DepScout's MCP stack (DS-34; EXPLANATION §5.5): the remote MCP server and what it needs.
 #
 #   uv run depscout-setup                                   # once: creates .env with secrets
-#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+#   docker compose -f deploy/compose/docker-compose.yml up -d   # the published images (GHCR)
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build   # or built from source
 #   docker compose -f deploy/compose/docker-compose.yml down   # stop (add -v to delete data)
+#
+# DepScout's own images are ghcr.io/shayan2002saha/depscout-<target>:${DEPSCOUT_VERSION}, latest
+# by default (DS-99), published by .github/workflows/release.yml. Without --build, Compose pulls
+# one that isn't here yet and builds it from source only if the pull fails (no such version, or
+# another platform: they are linux/amd64 only). Once here, an image isn't pulled again: to update,
+# `docker compose ... pull` first. --build always builds from this checkout, under the same name.
 #
 # Only the proxy is reachable from outside: https://localhost/mcp (the MCP server) and
 # https://localhost/auth (Keycloak). The server requires a login (DS-36) and queues slow checks on
@@ -154,7 +161,8 @@ services:
     build:
       context: ../..
       target: server
-    image: depscout-server:dev
+    image: ghcr.io/shayan2002saha/depscout-server:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     deploy:
       # Server copies behind the proxy. Stateless HTTP needs no stickiness, and jobs live in
@@ -208,7 +216,8 @@ services:
     build:
       context: ../..
       target: worker
-    image: depscout-worker:dev
+    image: ghcr.io/shayan2002saha/depscout-worker:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     # Takes jobs from Redis and runs the slow checks (downloads, diffs). No MCP server inside, no
     # port, and no GuardDog: each scan is unpacked into the shared scan folder and handed to the
@@ -247,7 +256,8 @@ services:
     build:
       context: ../..
       target: scanner
-    image: depscout-scanner:dev
+    image: ghcr.io/shayan2002saha/depscout-scanner:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     # Runs GuardDog on the packages the worker unpacked into the shared scan folder. No network at
     # all (only its own loopback): no internet, no Redis, no DNS. No secrets in its environment.
