@@ -29,3 +29,8 @@ QUEUE_LIMIT = timedelta(minutes=15)
 # queued twice.
 PIPELINE_QUEUE = "arq:pipeline"
 PIPELINE_TASK = "assessment_run"
+# Test connection for a user's model setting (DS-85), on the same queue: only agent workers can
+# open the key. The message carries only the setting's ID; the arq job ID is "probe:" + that ID,
+# so a setting is tested once at a time.
+PROBE_TASK = "probe_config"
+PROBE_JOB_PREFIX = "probe:"

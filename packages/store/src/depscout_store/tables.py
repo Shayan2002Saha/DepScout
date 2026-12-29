@@ -66,7 +66,10 @@ MAX_QUESTION_LENGTH = 2000
 GUARDS = ("injection", "claim")
 GUARD_VERDICTS = ("pass", "flag", "inconclusive")
 GUARD_SOURCES = ("logprobs", "stated")
-CONFIG_SCOPES = ("instance", "team", "user")  # only user configs are created so far (DS-83)
+# Settings are the instance's, managed by admins and picked by every user (DS-85); team and user
+# scopes are kept for later.
+CONFIG_SCOPES = ("instance", "team", "user")
+INSTANCE_OWNER = "instance"  # an instance setting's owner
 SCHEMA_LANGGRAPH = "langgraph"  # LangGraph's checkpointer keeps its own tables there (DS-62)
 
 
@@ -298,7 +301,7 @@ class ProviderConfig(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
     scope: Mapped[str] = mapped_column(String(16))
-    owner: Mapped[str] = mapped_column(String(255))  # the user's `sub` (or a team, later)
+    owner: Mapped[str] = mapped_column(String(255))  # "instance" (or a team or a user, later)
     label: Mapped[str] = mapped_column(String(100))
     provider: Mapped[str] = mapped_column(String(32))
     model: Mapped[str] = mapped_column(String(200))
@@ -308,6 +311,13 @@ class ProviderConfig(Base):
     master_key_id: Mapped[str | None] = mapped_column(String(16))
     key_last4: Mapped[str | None] = mapped_column(String(4))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Test connection (DS-85): asked for by the App API, answered by an agent worker (only it can
+    # open the key). The detail is cleaned of the key and of providers' own error text.
+    test_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    test_passed: Mapped[bool | None] = mapped_column(Boolean)
+    test_detail: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[str | None] = mapped_column(String(255))  # the admin who added it (DS-85)
 
     __table_args__ = (
         CheckConstraint(_in("scope", CONFIG_SCOPES), name="scope"),

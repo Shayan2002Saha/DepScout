@@ -71,7 +71,10 @@ ROLES = (
             # may select every column but the two encrypted ones. Removing a config clears it
             # from the user's finished runs first.
             "GRANT SELECT (id, scope, owner, label, provider, model, base_url, master_key_id, "
-            "key_last4, created_at), INSERT, DELETE ON provider_configs TO depscout_api",
+            "key_last4, created_at, test_requested_at, tested_at, test_passed, test_detail), "
+            "INSERT, DELETE ON provider_configs TO depscout_api",
+            # Test connection (DS-85): it asks; an agent worker answers.
+            "GRANT UPDATE (test_requested_at) ON provider_configs TO depscout_api",
             "GRANT UPDATE (provider_config_id) ON jobs TO depscout_api",
         ),
     ),
@@ -97,6 +100,9 @@ ROLES = (
             "GRANT SELECT, INSERT ON tool_results, reports TO depscout_agent",
             "GRANT SELECT, INSERT ON guard_decisions TO depscout_agent",
             "GRANT SELECT ON provider_configs TO depscout_agent",  # opens a run's key (DS-83)
+            # ... and records a Test connection's result (DS-85), nothing else.
+            "GRANT UPDATE (tested_at, test_passed, test_detail) ON provider_configs "
+            "TO depscout_agent",
             "GRANT USAGE ON SEQUENCE guard_decisions_id_seq TO depscout_agent",
             "GRANT USAGE, CREATE ON SCHEMA langgraph TO depscout_agent",
         ),

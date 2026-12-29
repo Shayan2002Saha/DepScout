@@ -62,6 +62,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    8. [The input and tool-call guards (DS-82)](#78-the-input-and-tool-call-guards-ds-82)
    9. [Users' own model settings and API keys (DS-83)](#79-users-own-model-settings-and-api-keys-ds-83)
    10. [The OpenAI-compatible provider (DS-84)](#710-the-openai-compatible-provider-ds-84)
+   11. [Admin-managed model settings and Test connection (DS-85)](#711-admin-managed-model-settings-and-test-connection-ds-85)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -5994,6 +5995,9 @@ in `guard_decisions`, which holds the judge's decisions with their probabilities
 
 ### 7.9 Users' own model settings and API keys (DS-83)
 
+*Changed in DS-85: settings are now the instance's, managed by admins and picked by every user
+(§7.11). The storage and the rules below are unchanged.*
+
 *Built in DS-83.* Until now every run used the instance's model. A user can now save their own
 model settings, a provider, a model, an address and optionally an API key, and name one when
 asking for an assessment. The next issue (DS-84) adds the provider that makes keys useful for
@@ -6087,6 +6091,49 @@ package texts, an author's name, a link label and advisory text among them, at s
 
 **Not yet: Test connection for a user's setting.** Only the agent workers can open a key (§7.9), so
 testing a setting means a small task on a worker; it comes with the settings page (DS-85).
+
+### 7.11 Admin-managed model settings and Test connection (DS-85)
+
+*Built in DS-85.* The web app gets a page for model settings, and a way to check one works. Along
+the way, who may create settings changed.
+
+**Admins manage, everyone picks.** In DS-83 every user saved their own settings. That's now
+reversed: a setting belongs to the instance, only users with the realm's `admin` role can add, test
+or remove one, and every signed-in user can choose one when asking about a package. The admin who
+added a setting is recorded. Users who aren't admins see only what they need to choose: a setting's
+name, provider and model, never its address, its key's last four characters or its test results.
+The App API refuses them the management actions, the web app shows the "Model settings" link only to
+admins, and the agent workers use only the instance's settings, as a second check. The switch that
+turns settings on is still called `DEPSCOUT_LLM_ALLOW_USER_KEYS`; it now means "this instance has
+model settings".
+
+**The page.** An admin sees each setting by name, provider, model, address and `…last four`, with
+its last test result, a Test button and Remove. The add form offers only the providers and addresses
+the instance allows (for `openai`, also "OpenAI (api.openai.com)"), so nobody types an address; the
+key goes in a password field and the form forgets it as soon as it's saved. It is never put in the
+browser's storage, the address bar or the page's cache. The Ask page shows a "Model" choice when
+there are settings: DepScout's own model, or one of them.
+
+**Test connection runs on a worker.** Only the agent workers can open a key (§7.9), so the App API
+can't test a setting itself. When an admin clicks Test, the App API records that a test was asked
+for and puts a small task on the agent workers' queue, carrying only the setting's ID. A worker opens
+the key in memory, checks the setting against the instance's rules as a run would, and runs the
+one-tool probe (ask the model to add 2 and 3 through a tool; pass only on a valid call). It records
+passed or failed, with a short detail. The page asks for the list every few seconds and shows
+"Testing…" until the answer is newer than the request. At most five tests a minute per admin, one at
+a time per setting; if the task can't be queued, the request is undone so the setting never shows
+"Testing…" for ever.
+
+**A failure's detail never carries the key.** Providers quote the key in their own error messages
+("Incorrect API key provided: sk-…"), so a failed probe keeps only the error's kind and HTTP status
+(for a missing model: `OpenAIModelNotFoundError (HTTP 404)`), any trace of the key is replaced with
+`[key]`, and the detail is capped. The same rule now applies to the probe the workers run when they
+start.
+
+**Checked live.** dev-admin added a shared setting (Ollama over `/v1` with a dummy key) and its test
+passed in under two seconds; a setting naming a model that isn't there failed with only the error's
+kind. dev-user was refused adding, testing and removing, saw the setting by name and model only, and
+ran an assessment with it, which succeeded. The key appeared in no answer, test detail or log.
 
 ## 8. Testing and labelled packages
 

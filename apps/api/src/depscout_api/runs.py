@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from depscout_core.assessment.assess import AssessRequest
 from depscout_core.jobs import Identity
-from depscout_queue.keys import PIPELINE_QUEUE, PIPELINE_TASK
+from depscout_queue.keys import PIPELINE_QUEUE, PIPELINE_TASK, PROBE_JOB_PREFIX, PROBE_TASK
 from depscout_store.migrate import engine_url
 from depscout_store.tables import (
     FINISHED_STATES,
@@ -135,6 +135,11 @@ class RunQueue(Protocol):
         """Queue the run for an agent worker. Raises if it couldn't be queued."""
         ...
 
+    async def enqueue_probe(self, config_id: uuid.UUID) -> None:
+        """Queue Test connection for a setting (DS-85); already queued is fine. Raises if it
+        couldn't be queued."""
+        ...
+
 
 @dataclass
 class ArqRunQueue:
@@ -148,6 +153,16 @@ class ArqRunQueue:
         )
         if job is None:
             raise RuntimeError("the run is already queued")
+
+    async def enqueue_probe(self, config_id: uuid.UUID) -> None:
+        pool = await self.connection()
+        # Only the setting's ID; one probe per setting at a time (None: one is already queued).
+        await pool.enqueue_job(
+            PROBE_TASK,
+            str(config_id),
+            _job_id=f"{PROBE_JOB_PREFIX}{config_id}",
+            _queue_name=PIPELINE_QUEUE,
+        )
 
 
 # --- The store ----------------------------------------------------------------------------

@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import { NavLink, Outlet, type RouteObject, useNavigate } from "react-router";
-import { ApiError, BASE, type Session, api } from "./api";
+import { ApiError, BASE, MANAGER_ROLE, type Session, api } from "./api";
 import { Ask } from "./pages/Ask";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
+import { Settings } from "./pages/Settings";
 import { SignedOut } from "./pages/SignedOut";
 
 const SessionContext = createContext<Session | null>(null);
@@ -43,6 +44,9 @@ export function SignedIn() {
             Ask
           </NavLink>
           <NavLink to="/runs">My runs</NavLink>
+          {session.data.user.roles.includes(MANAGER_ROLE) && (
+            <NavLink to="/settings">Model settings</NavLink>
+          )}
         </nav>
         <span className="who">{session.data.user.name}</span>
         <button type="button" onClick={() => signOut.mutate()} disabled={signOut.isPending}>
@@ -79,6 +83,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <Ask /> },
       { path: "runs", element: <Runs /> },
       { path: "runs/:id", element: <Run /> },
+      { path: "settings", element: <Settings /> },
       { path: "*", element: <p>No such page.</p> },
     ],
   },

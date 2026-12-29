@@ -66,6 +66,48 @@ export interface RunRequest {
   version?: string;
   compare_to?: string;
   question?: string;
+  provider_config_id?: string; // one of the user's own model settings (DS-83)
+}
+
+// Model settings (DS-83, DS-85): the instance's, managed by admins and picked by every user. A key
+// goes to the App API once, when an admin adds the setting, and never comes back: only its last
+// four characters do, to admins.
+export interface ProviderConfig {
+  id: string;
+  label: string;
+  provider: string;
+  model: string;
+  base_url: string | null;
+  key_last4: string | null;
+  created_at: string;
+  test_requested_at: string | null;
+  tested_at: string | null;
+  test_passed: boolean | null;
+  test_detail: string | null;
+}
+
+export interface ConfigList {
+  allowed: boolean; // whether this DepScout has model settings at all
+  can_manage: boolean; // whether the user is an admin, who adds, tests and removes them
+  providers: string[]; // to choose from (admins)
+  base_urls: string[]; // to choose from (admins)
+  configs: ProviderConfig[]; // for others, only each setting's name, provider and model
+}
+
+export const MANAGER_ROLE = "admin"; // the realm role that manages model settings (DS-85)
+
+export interface ConfigRequest {
+  label: string;
+  provider: string;
+  model: string;
+  base_url?: string;
+  api_key?: string;
+}
+
+/** A Test connection still waiting for its answer. */
+export function testing(config: ProviderConfig): boolean {
+  if (!config.test_requested_at) return false;
+  return !config.tested_at || config.tested_at < config.test_requested_at;
 }
 
 export const BASE = "/app";
@@ -103,9 +145,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-function change<T>(path: string, csrf: string, body?: unknown): Promise<T> {
+function change<T>(path: string, csrf: string, body?: unknown, method = "POST"): Promise<T> {
   return request<T>(path, {
-    method: "POST",
+    method,
     headers: { "x-csrf-token": csrf, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -120,4 +162,11 @@ export const api = {
   cancel: (csrf: string, id: string) =>
     change<RunSummary>(`/api/runs/${encodeURIComponent(id)}/cancel`, csrf),
   signOut: (csrf: string) => change<SignedOut>("/logout", csrf),
+  configs: () => request<ConfigList>("/api/provider-configs"),
+  addConfig: (csrf: string, config: ConfigRequest) =>
+    change<ProviderConfig>("/api/provider-configs", csrf, config),
+  removeConfig: (csrf: string, id: string) =>
+    change<null>(`/api/provider-configs/${encodeURIComponent(id)}`, csrf, undefined, "DELETE"),
+  testConfig: (csrf: string, id: string) =>
+    change<ProviderConfig>(`/api/provider-configs/${encodeURIComponent(id)}/test`, csrf),
 };

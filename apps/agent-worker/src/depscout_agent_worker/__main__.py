@@ -22,13 +22,19 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from depscout_agent_worker.records import RunRecords
-from depscout_agent_worker.run import RUN_TRIES, WorkerContext, assessment_run
+from depscout_agent_worker.run import (
+    PROBE_SECONDS,
+    RUN_TRIES,
+    WorkerContext,
+    assessment_run,
+    probe_config,
+)
 from depscout_agent_worker.settings import SettingsError, WorkerSettings
 from depscout_llm.probe import run_probe
 from depscout_llm.provider import ModelProvider, provider_from_settings
 from depscout_llm.settings import LlmSettings
 from depscout_queue.connection import redis_settings
-from depscout_queue.keys import PIPELINE_QUEUE, PIPELINE_TASK
+from depscout_queue.keys import PIPELINE_QUEUE, PIPELINE_TASK, PROBE_TASK
 from depscout_queue.serialization import dumps, loads
 from depscout_queue.worker import quiet_arq_logs
 from depscout_store.tables import SCHEMA_LANGGRAPH
@@ -123,7 +129,9 @@ def build_worker(
     timeout = settings.run_seconds + settings.arq_grace
     return Worker(
         functions=[
-            func(assessment_run, name=PIPELINE_TASK, timeout=timeout, max_tries=RUN_TRIES + 1)
+            func(assessment_run, name=PIPELINE_TASK, timeout=timeout, max_tries=RUN_TRIES + 1),
+            # Test connection (DS-85): one try; a lost probe is simply asked for again.
+            func(probe_config, name=PROBE_TASK, timeout=PROBE_SECONDS + 30, max_tries=1),
         ],
         queue_name=PIPELINE_QUEUE,
         redis_settings=redis_settings(settings.redis_url, settings.redis_ca),

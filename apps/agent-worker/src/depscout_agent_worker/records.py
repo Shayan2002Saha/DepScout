@@ -93,6 +93,17 @@ class RunRecords:
         async with self.session() as session:
             return await session.get(ProviderConfig, config_id)
 
+    async def record_test(self, config_id: uuid.UUID, passed: bool, detail: str) -> None:
+        """A Test connection's answer for a user's setting (DS-85); ``detail`` already cleaned."""
+        async with self.session.begin() as session:
+            await session.execute(
+                text(
+                    "UPDATE provider_configs SET tested_at = now(), test_passed = :passed,"
+                    " test_detail = :detail WHERE id = :id"
+                ),
+                {"id": config_id, "passed": passed, "detail": detail[:300]},
+            )
+
     async def _update(self, run_id: uuid.UUID, **values: Any) -> bool:
         """Change an unfinished run; False if it's finished (cancelled, stopped) or gone."""
         async with self.session.begin() as session:

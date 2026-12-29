@@ -145,3 +145,21 @@ def test_a_config_a_run_names_cant_be_deleted(roles: tuple[Engine, Engine, Engin
         )
     with pytest.raises(IntegrityError, match="fk_jobs_provider_config_id"), owner.begin() as c:
         c.execute(text("DELETE FROM provider_configs"))
+
+
+@pytest.mark.postgres
+def test_the_api_asks_for_a_test_and_only_the_agent_answers_it(
+    roles: tuple[Engine, Engine, Engine],
+) -> None:
+    owner, api, agent = roles
+    with owner.begin() as c:
+        c.execute(INSERT, sealed_row(uuid.uuid4()))
+    with api.begin() as c:
+        c.execute(text("UPDATE provider_configs SET test_requested_at = now()"))
+    with pytest.raises(ProgrammingError, match="permission denied"), api.begin() as c:
+        c.execute(text("UPDATE provider_configs SET test_passed = true"))  # not its answer
+    with agent.begin() as c:
+        c.execute(text("UPDATE provider_configs SET tested_at = now(), test_passed = true,"
+                       " test_detail = 'ok'"))  # fmt: skip
+    with pytest.raises(ProgrammingError, match="permission denied"), agent.begin() as c:
+        c.execute(text("UPDATE provider_configs SET base_url = 'http://elsewhere'"))
