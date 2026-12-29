@@ -3,7 +3,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router";
 import { routes } from "./App";
+import { applyTheme, storedTheme } from "./lib/theme";
 import "./styles.css";
+
+applyTheme(storedTheme()); // before the first render, so the page never flashes the wrong theme
 
 const queries = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },

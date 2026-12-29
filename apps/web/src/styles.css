@@ -1,88 +1,280 @@
-/* Deliberately plain (DS-64): the UI phase refines it. */
+/* DepScout's look (DS-89): minimal and clean, a "Security × AI" feel without decoration.
+   Dark first, with a light theme (data-theme="light" on <html>). Everything is a token below, so
+   both themes stay in step; the outcome colours keep their meaning everywhere. */
+@import "tailwindcss";
+
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
 :root {
-  color-scheme: light dark;
-  --fg: #1d2127;
-  --muted: #5b6573;
-  --bg: #ffffff;
-  --panel: #f4f6f8;
-  --line: #d5dae0;
-  --accent: #2357c6;
-  --avoid: #b42318;
-  --caution: #a15c07;
-  --clear: #18794e;
-  --review: #6941c6;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.5;
+  color-scheme: dark;
+  --bg: #0a0f1c; /* near-black navy */
+  --panel: #10182b;
+  --panel-raised: #16213a;
+  --line: #1f2b45;
+  --fg: #e6edf7;
+  --muted: #94a3b8;
+  --accent: #22d3ee; /* cyan */
+  --accent-fg: #04121a;
+  --accent-soft: rgb(34 211 238 / 0.12);
+  --avoid: #f87171;
+  --caution: #fbbf24;
+  --clear: #34d399;
+  --review: #a78bfa;
+  --focus: #67e8f9;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #e6e9ee;
-    --muted: #9aa4b2;
-    --bg: #14171c;
-    --panel: #1d2229;
-    --line: #333b46;
-    --accent: #7ea6ff;
-    --avoid: #ff8a80;
-    --caution: #f5b75a;
-    --clear: #6cd4a0;
-    --review: #b9a3ff;
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f8fafc;
+  --panel: #ffffff;
+  --panel-raised: #f1f5f9;
+  --line: #e2e8f0;
+  --fg: #0f172a;
+  --muted: #475569;
+  --accent: #0e7490;
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(14 116 144 / 0.1);
+  --avoid: #b91c1c;
+  --caution: #b45309;
+  --clear: #047857;
+  --review: #6d28d9;
+  --focus: #0e7490;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-raised: var(--panel-raised);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-avoid: var(--avoid);
+  --color-caution: var(--caution);
+  --color-clear: var(--clear);
+  --color-review: var(--review);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  html {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    margin: 0;
+    min-height: 100vh;
+  }
+  a {
+    color: var(--accent);
+    text-underline-offset: 3px;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  h1 {
+    font-size: 1.6rem;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    margin: 0 0 0.5rem;
+  }
+  h2 {
+    font-size: 1.15rem;
+    font-weight: 600;
+    margin: 1.75rem 0 0.5rem;
+  }
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
   }
 }
-* { box-sizing: border-box; }
-body { margin: 0; color: var(--fg); background: var(--bg); }
-a { color: var(--accent); }
-.page { max-width: 56rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
-.narrow { max-width: 36rem; }
-.bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 1rem;
-  padding: 0.75rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel);
+
+/* The pages' own classes, restyled on the theme; each page's redesign (DS-90..DS-95) replaces
+   them with components. */
+@layer components {
+  .page {
+    max-width: 60rem;
+    margin: 0 auto;
+    padding: 2rem 1.25rem 4rem;
+  }
+  .narrow {
+    max-width: 36rem;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .error {
+    color: var(--avoid);
+  }
+  .warning {
+    border-left: 3px solid var(--caution);
+    padding: 0.6rem 0.9rem;
+    background: var(--panel);
+    border-radius: 0.375rem;
+  }
+  .hint {
+    display: block;
+    color: var(--muted);
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+  }
+  .question {
+    font-style: italic;
+  }
+  .form {
+    display: grid;
+    gap: 1.1rem;
+    max-width: 36rem;
+  }
+  .form label {
+    display: grid;
+    gap: 0.35rem;
+    font-weight: 550;
+    font-size: 0.925rem;
+  }
+  .form label .muted {
+    font-weight: 400;
+  }
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: var(--fg);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    padding: 0.55rem 0.75rem;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    border-color: var(--accent);
+  }
+  button,
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    font: inherit;
+    font-weight: 600;
+    border: 1px solid transparent;
+    border-radius: 0.5rem;
+    padding: 0.55rem 1.1rem;
+    background: var(--accent);
+    color: var(--accent-fg);
+    text-decoration: none;
+    cursor: pointer;
+  }
+  button.secondary {
+    background: transparent;
+    color: var(--accent);
+    border-color: var(--line);
+    padding: 0.35rem 0.8rem;
+    margin-left: 0.5rem;
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .runs {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.925rem;
+  }
+  .runs th,
+  .runs td {
+    text-align: left;
+    padding: 0.65rem 0.6rem;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  .runs th {
+    color: var(--muted);
+    font-weight: 550;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .state {
+    font-weight: 600;
+  }
+  .state-succeeded {
+    color: var(--clear);
+  }
+  .state-failed,
+  .state-cancelled {
+    color: var(--avoid);
+  }
+  .state-needs_review {
+    color: var(--review);
+  }
+  .steps {
+    padding-left: 1.25rem;
+  }
+  .steps li {
+    margin: 0.3rem 0;
+  }
+  .status-completed {
+    color: var(--clear);
+  }
+  .status-failed {
+    color: var(--avoid);
+  }
+  .report {
+    margin-top: 2rem;
+    border-top: 1px solid var(--line);
+  }
+  .outcome {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.9rem 1.1rem;
+    border-left: 4px solid;
+    background: var(--panel);
+    border-radius: 0.5rem;
+  }
+  .outcome strong {
+    font-size: 1.25rem;
+  }
+  .outcome-avoid {
+    border-color: var(--avoid);
+  }
+  .outcome-adopt_with_caution {
+    border-color: var(--caution);
+  }
+  .outcome-no_blocking_findings {
+    border-color: var(--clear);
+  }
+  .outcome-needs_review {
+    border-color: var(--review);
+  }
+  .model-text {
+    margin: 1.5rem 0 0;
+  }
+  .model-text figcaption {
+    color: var(--muted);
+    font-size: 0.875rem;
+    margin-bottom: 0.25rem;
+  }
+  .claims {
+    padding-left: 1.25rem;
+  }
+  .step-ref,
+  .step-no {
+    font-family: var(--font-mono);
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  .evidence {
+    font-size: 0.875rem;
+    word-break: break-all;
+  }
 }
-.bar nav { display: flex; gap: 1rem; flex: 1; }
-.bar nav a { text-decoration: none; }
-.bar nav a.active { font-weight: 600; text-decoration: underline; }
-.who { color: var(--muted); }
-.muted { color: var(--muted); }
-.error { color: var(--avoid); }
-.warning { border-left: 4px solid var(--caution); padding: 0.5rem 0.75rem; background: var(--panel); }
-button, .button {
-  font: inherit; cursor: pointer; border: 1px solid var(--accent); border-radius: 6px;
-  padding: 0.45rem 0.9rem; background: var(--accent); color: var(--bg); text-decoration: none;
-  display: inline-block;
-}
-button.secondary { background: transparent; color: var(--accent); margin-left: 0.75rem; }
-button:disabled { opacity: 0.6; cursor: default; }
-.form { display: grid; gap: 1rem; max-width: 36rem; }
-.form label { display: grid; gap: 0.3rem; font-weight: 600; }
-.form label .muted { font-weight: 400; }
-input, textarea, select {
-  font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--bg); color: var(--fg);
-}
-.runs { width: 100%; border-collapse: collapse; }
-.runs th, .runs td { text-align: left; padding: 0.5rem; border-bottom: 1px solid var(--line); }
-.state { font-weight: 600; }
-.state-succeeded { color: var(--clear); }
-.state-failed, .state-cancelled { color: var(--avoid); }
-.state-needs_review { color: var(--review); }
-.question { font-style: italic; }
-.hint { display: block; color: var(--muted); font-size: 0.9rem; margin-top: 0.25rem; }
-.steps { padding-left: 1.25rem; }
-.steps li { margin: 0.25rem 0; }
-.status-completed { color: var(--clear); }
-.status-failed { color: var(--avoid); }
-.report { margin-top: 2rem; border-top: 1px solid var(--line); }
-.outcome { display: grid; gap: 0.2rem; padding: 0.75rem 1rem; border-left: 6px solid; background: var(--panel); }
-.outcome strong { font-size: 1.25rem; }
-.outcome-avoid { border-color: var(--avoid); }
-.outcome-adopt_with_caution { border-color: var(--caution); }
-.outcome-no_blocking_findings { border-color: var(--clear); }
-.outcome-needs_review { border-color: var(--review); }
-.model-text { margin: 1.5rem 0 0; }
-.model-text figcaption { color: var(--muted); font-size: 0.9rem; margin-bottom: 0.25rem; }
-.model-text blockquote {
-  margin: 0; padding: 0.75rem 1rem; border-left: 4px solid var(--line); background: var(--panel);
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.claims { padding-left: 1.25rem; white-space: normal; }
-.claims li { margin: 0.4rem 0; }
-.evidence { font-family: ui-monospace, monospace; font-size: 0.85rem; overflow-wrap: anywhere; }
