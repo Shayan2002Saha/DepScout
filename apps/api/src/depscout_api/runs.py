@@ -7,13 +7,17 @@ credential (``depscout_store.migrate.ROLES``).
 
 Who may see a run: its owner, or an admin of any of the owner's teams (the Phase 2 rule, §5.9).
 Anyone else is told there's no run with that ID. Only the owner may cancel.
+
+Listing (DS-93) searches only within what the caller may see: their own runs (``mine``), their
+team members' runs as a team admin (``team``), or both (``all``, the default); then by package,
+member (the owner's username), state, outcome and when the run was submitted.
 """
 
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from arq.connections import ArqRedis
 from pydantic import BaseModel, Field
@@ -67,6 +71,8 @@ class RunSummary(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     mine: bool  # False: a team member's run, seen as their team's admin
+    owner_username: str | None  # who submitted it (none for runs from before DS-93)
+    outcome: str | None  # the report's outcome, once there is one
 
 
 class StepView(BaseModel):
@@ -111,7 +117,7 @@ class ReportView(BaseModel):
     created_at: datetime
 
 
-def summary(job: Job, caller: Identity) -> RunSummary:
+def summary(job: Job, caller: Identity, outcome: str | None = None) -> RunSummary:
     return RunSummary(
         id=job.id,
         package=job.package,
@@ -124,7 +130,34 @@ def summary(job: Job, caller: Identity) -> RunSummary:
         started_at=job.started_at,
         finished_at=job.finished_at,
         mine=job.owner_sub == caller.subject,
+        owner_username=job.owner_username,
+        outcome=outcome,
     )
+
+
+Scope = Literal["all", "mine", "team"]
+
+
+class NotATeamAdmin(Exception):
+    """Asked for team members' runs without administering a team."""
+
+
+@dataclass(frozen=True)
+class RunFilter:
+    """What to list (DS-93): every part is optional, and all given parts must match."""
+
+    scope: Scope = "all"
+    package: str | None = None  # a case-insensitive part of the package's name
+    member: str | None = None  # a case-insensitive part of the owner's username
+    state: str | None = None
+    outcome: str | None = None  # the report's; a run without a report never matches
+    since: datetime | None = None  # submitted at or after
+    until: datetime | None = None  # submitted before
+
+
+def _contains(column: Any, part: str) -> Any:
+    escaped = part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return column.ilike(f"%{escaped}%", escape="\\")
 
 
 # --- The queue ----------------------------------------------------------------------------
@@ -195,6 +228,7 @@ class RunStore:
         sign_in_ref: str,
         credential: bytes,
         active_limit: int,
+        owner_username: str | None = None,
     ) -> Job:
         """Write a queued run, unless the owner already has ``active_limit`` unfinished runs."""
         async with self.session.begin() as session:
@@ -211,6 +245,7 @@ class RunStore:
             job = Job(
                 id=run_id,
                 owner_sub=owner.subject,
+                owner_username=owner_username,
                 owner_teams=sorted(owner.teams),
                 package=request.name,
                 version=request.version,
@@ -243,17 +278,60 @@ class RunStore:
             )
             return job
 
+    def _scope(self, caller: Identity, scope: Scope) -> Any:
+        """Always within ``_visible``: a scope only ever narrows what the caller may see."""
+        if scope == "mine":
+            return Job.owner_sub == caller.subject
+        if scope == "team":
+            if not caller.admin_of:
+                raise NotATeamAdmin
+            return Job.owner_teams.overlap(sorted(caller.admin_of)) & (
+                Job.owner_sub != caller.subject
+            )
+        return self._visible(caller)
+
     async def list_visible(
-        self, caller: Identity, limit: int, before: datetime | None = None
-    ) -> Sequence[Job]:
-        query = select(Job).where(self._visible(caller))
-        if before is not None:
+        self,
+        caller: Identity,
+        limit: int,
+        before: datetime | None = None,
+        before_id: uuid.UUID | None = None,
+        where: RunFilter | None = None,
+    ) -> list[tuple[Job, str | None]]:
+        """The runs the caller may see that match, newest first, each with its report's outcome.
+
+        Pages by ``before``, the last listed run's ``created_at``, and ``before_id``, its ID: with
+        both, a run submitted in the same instant as the last one isn't skipped.
+        """
+        where = where or RunFilter()
+        query = (
+            select(Job, Report.outcome)
+            .outerjoin(Report, Report.job_id == Job.id)
+            .where(self._visible(caller), self._scope(caller, where.scope))
+        )
+        if before is not None and before_id is not None:
+            query = query.where(
+                or_(Job.created_at < before, (Job.created_at == before) & (Job.id < before_id))
+            )
+        elif before is not None:
             query = query.where(Job.created_at < before)
+        if where.package:
+            query = query.where(_contains(Job.package, where.package))
+        if where.member:
+            query = query.where(_contains(Job.owner_username, where.member))
+        if where.state:
+            query = query.where(Job.state == where.state)
+        if where.outcome:
+            query = query.where(Report.outcome == where.outcome)
+        if where.since is not None:
+            query = query.where(Job.created_at >= where.since)
+        if where.until is not None:
+            query = query.where(Job.created_at < where.until)
         async with self.session() as session:
-            result = await session.scalars(
+            rows = await session.execute(
                 query.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit)
             )
-            return result.all()
+            return [(job, outcome) for job, outcome in rows.all()]
 
     async def steps(self, run_id: uuid.UUID) -> Sequence[JobStep]:
         async with self.session() as session:

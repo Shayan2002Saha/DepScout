@@ -105,6 +105,9 @@ class Job(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
     owner_sub: Mapped[str] = mapped_column(String(255))  # the Keycloak user's `sub`
+    # The owner's username when they submitted (`preferred_username`), so a team admin can find a
+    # member's runs by name (DS-93). Runs from before DS-93 have none.
+    owner_username: Mapped[str | None] = mapped_column(String(255))
     # The owner's teams when they submitted: an admin of any of them may see the run (§5.9).
     owner_teams: Mapped[list[str]] = mapped_column(
         ARRAY(String(255)), server_default=text("'{}'::varchar[]")

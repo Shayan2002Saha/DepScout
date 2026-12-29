@@ -13,7 +13,7 @@ Assessment runs (DS-59; ``runs``), for the runs the caller may see:
 | Path                                  | What |
 | ------------------------------------- | ---- |
 | ``POST /app/api/runs``                | Submit a run (queued for an agent worker) |
-| ``GET /app/api/runs``                 | The runs you may see, newest first |
+| ``GET /app/api/runs``                 | The runs you may see, newest first, searchable (DS-93) |
 | ``GET /app/api/runs/{id}``            | A run's state and steps (poll it every few seconds) |
 | ``GET /app/api/runs/{id}/report``     | Its report, once there is one |
 | ``POST /app/api/runs/{id}/cancel``    | Cancel your own unfinished run |
@@ -47,12 +47,15 @@ from depscout_api.providers import (
 )
 from depscout_api.runs import (
     SIGN_IN_ENDED,
+    NotATeamAdmin,
     ReportView,
     RunDetail,
+    RunFilter,
     RunQueue,
     RunRequest,
     RunStore,
     RunSummary,
+    Scope,
     StepView,
     TooManyRuns,
     summary,
@@ -60,9 +63,11 @@ from depscout_api.runs import (
 from depscout_api.sessions import LOGIN_SECONDS, PendingLogin, Sessions, WebSession
 from depscout_api.settings import PREFIX, ApiSettings
 from depscout_core.jobs import identity_from_claims
+from depscout_core.models import OUTCOME_ORDER
 from depscout_core.ratelimit import Counter, Limit, user_key
 from depscout_store.credentials import seal
 from depscout_store.secrets import MasterKey, SecretError
+from depscout_store.tables import JOB_STATES
 
 logger = logging.getLogger("depscout_api")
 
@@ -356,7 +361,8 @@ def create_app(
         await check_config(body.provider_config_id)
         try:
             job = await store.submit(run_id, session.identity(), body, session.sign_in_ref,
-                                     sealed, settings.active_runs)  # fmt: skip
+                                     sealed, settings.active_runs,
+                                     owner_username=session.name)  # fmt: skip
         except TooManyRuns as error:
             raise HTTPException(429, str(error)) from None
         try:
@@ -372,10 +378,35 @@ def create_app(
         session: Annotated[WebSession, Depends(signed_in)],
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
         before: datetime | None = None,
+        before_id: uuid.UUID | None = None,
+        scope: Scope = "all",
+        package: Annotated[str | None, Query(max_length=255)] = None,
+        member: Annotated[str | None, Query(max_length=255)] = None,
+        state: str | None = None,
+        outcome: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> list[RunSummary]:
+        """The runs you may see, newest first (DS-93 adds the search; every part is optional).
+
+        ``scope``: ``all`` (yours and, as a team admin, your members'), ``mine``, or ``team``
+        (your members' only; refused with 403 if you administer no team). ``package`` and
+        ``member`` match part of the name, any case. ``outcome`` matches only runs with a report.
+        ``since`` and ``until`` bound when the run was submitted. Next page: ``before`` and
+        ``before_id``, the last run's ``created_at`` and ``id``.
+        """
+        if state is not None and state not in JOB_STATES:
+            raise HTTPException(422, f"state must be one of: {', '.join(JOB_STATES)}")
+        if outcome is not None and outcome not in OUTCOME_ORDER:
+            raise HTTPException(422, f"outcome must be one of: {', '.join(OUTCOME_ORDER)}")
         caller = session.identity()
-        jobs = await run_store().list_visible(caller, limit, before)
-        return [summary(job, caller) for job in jobs]
+        where = RunFilter(scope=scope, package=package or None, member=member or None,
+                          state=state, outcome=outcome, since=since, until=until)  # fmt: skip
+        try:
+            rows = await run_store().list_visible(caller, limit, before, before_id, where)
+        except NotATeamAdmin:
+            raise HTTPException(403, "you don't administer a team") from None
+        return [summary(job, caller, found) for job, found in rows]
 
     @router.get("/api/runs/{run_id}")
     async def run_detail(
@@ -397,9 +428,10 @@ def create_app(
             )
             for s in await store.steps(run_id)
         ]
-        has_report = await store.report(run_id) is not None
+        report = await store.report(run_id)
+        has_report = report is not None
         return RunDetail(
-            **summary(job, caller).model_dump(),
+            **summary(job, caller, report.outcome if report else None).model_dump(),
             steps=steps,
             guard_decisions=await store.guard_decisions(run_id),
             has_report=has_report,
