@@ -8,7 +8,8 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
 ## Ask before you act (always)
 - **Docs:** ask before creating or changing anything in `docs/`, `README.md` or `CLAUDE.md`
   (including `docs/EXPLANATION.md` and ADRs). Propose the change, wait for a yes.
-- **Git:** ask before every `git commit` and every `git push`. Show what will be committed first.
+- **Git:** since 2026-12-29 I commit, push, open the PR and merge it myself (squash), but only
+  after CI is green; I report what was committed and merged. Docs changes still need a yes first.
 - Remote: `origin` → https://github.com/Shayan2002Saha/DepScout (branch `main`).
 
 ## Workflow
@@ -16,27 +17,43 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   starts from a DS issue; move it to In Progress when starting and Done when merged.
 - GitHub Flow: one short-lived branch per issue (`feature/DS-12-osv-lookup`, `fix/DS-30-…`,
   `chore/DS-7-…`, `docs/DS-8-…`), PR into `main` titled `DS-12: …`, squash merge.
-- The repo is private on GitHub Free, so `main` has no enforced protection. The rules hold by
-  convention: never push to `main` directly, even though nothing blocks it.
-- I can't read CI results (private repo, no `gh`). The user checks the CI run on each PR and
-  reports anything that isn't green; merge only after a green run. Actions minutes are capped
-  (2,000/month), so keep CI lean.
+- The repo is public (since 2026-12-29). Never push to `main` directly; the rules hold by
+  convention whether or not branch protection is turned on.
+- No `gh` here, but CI results are readable through GitHub's public API. The user still confirms
+  the CI run on each PR; merge only after a green run. Public repos have no Actions-minutes cap,
+  but keep CI quick. Everything committed is public: never commit secrets or private data.
+- Give each PR's title and description as text as well as the prefilled link (a PR opened from
+  GitHub's banner doesn't carry them).
 - After a merge: sync `main`, delete the local branch, move the Jira issue to Done.
 - For every issue, explain what was built and why in plain language, then add the same
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 4 (epic DS-4, guardrails and model settings) is complete; its results are in
-docs/phase4-report.md. Next: the Phase 5 kickoff (epic DS-69, refining the web app). Phase 5's
-decisions and backlog aren't set yet: agree them with the user before starting work.
+Phase 5 (epic DS-69): the UI, the last feature phase; then the release (DS-6, "Release v1.0.0").
+Phase 6 was dropped (2026-12-29). Phase 4's results are in docs/phase4-report.md.
 
-- Carried forward from Phase 4 (report §6): the live guard-off/on comparison and the claim guard's
-  live false-rejection rate are unmeasured; policy v2's threshold rests on one model (qwen3.5:4b)
-  and 13 real packages; judge calls don't count against a run's token budget.
-- Not in the plan: LLM evals (DeepEval-style) and observability (dropped 2026-12-27, DS-72); the
-  labelled set (`evals/`) stays as tests.
-- Not yet: MinIO, the sandbox and its abuse check, `resolve_tree`, handing a killed run over
-  faster, DPoP (Phase 6); team-scoped model settings and per-user overrides.
+- Minimal, clean and professional, with a "Security × AI" feel and no decoration: Tailwind and a
+  handful of shadcn/ui components (copied into the repo); dark first with a light theme;
+  monospace for package names, versions and advisory IDs.
+- Pages: a public landing page (what DepScout is, how it works, Sign in); Ask; the run page (a live
+  timeline, the report, the guard decisions, never the judged text); Runs with search (team admins
+  find their team members' runs: owner or an admin of one of the owner's teams, as before); the
+  admin model settings; Connect your client (Claude Desktop, Claude Code).
+- The web app still talks only to the backend-for-frontend; no token or key ever in the browser;
+  the strict Content-Security-Policy stays (no outside fonts, scripts or trackers).
+- Gate: every page passes automated accessibility checks (axe) with no serious violations and works
+  by keyboard, in both themes and at phone width; a first-time user goes from the landing page to
+  a report without reading docs; a team admin finds a team member's run by searching.
+- Release (DS-97..DS-101): a git-history secret scan; images on GHCR and a GitHub release on a
+  version tag; Compose on the published images; a demo video recorded with Playwright (reviewed by
+  the user); the final README and docs; tag v1.0.0.
+- Backlog: DS-88 kickoff docs; DS-89 design system and app shell; DS-90 landing page; DS-91 Ask;
+  DS-92 run page; DS-93 Runs search; DS-94 model settings; DS-95 Connect your client; DS-96 gate.
+- Carried forward from Phase 4 (report §6), not planned: the live guard-off/on comparison, the
+  claim guard's live false-rejection rate, more models and real packages for policy v2.
+- Not in the plan: LLM evals and observability (DS-72); Phase 6 (the sandbox, `resolve_tree`,
+  Helm/KEDA, load tests, DPoP, faster handover of a killed run); PyPI packages, the GitHub Action,
+  the MCP Registry, a threat model; team-scoped model settings and per-user overrides.
 
 Still true from Phase 4:
 - Guardrails run in the agent pipeline only (ADR-0007), judged by the run's own model (Ollama or a
