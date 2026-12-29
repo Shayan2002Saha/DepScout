@@ -18,7 +18,8 @@ function PackageLink({ run }: { run: RunSummary }) {
 }
 
 function member(run: RunSummary): string | null {
-  return run.mine ? null : (run.owner_username ?? "a team member");
+  // Runs from before DS-93 have no recorded username (only a Keycloak ID, which isn't a name).
+  return run.mine ? null : (run.owner_username ?? "not recorded");
 }
 
 /** The runs: a table from tablet width up, cards at phone width (DS-93). */
