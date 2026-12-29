@@ -114,3 +114,6 @@ class FinalReport(BaseModel):
     tool_call_repairs: int = 0  # tool calls the model got wrong and was asked to fix (DS-66)
     tool_calls_refused: int = 0  # ... and still got wrong after the one repair
     tool_calls_off_target: int = 0  # calls about another package, skipped by the tool guard (DS-82)
+    # The rules found nothing to assess (no such package or release), so the run ended on their
+    # outcome on purpose: a finished run, not one that needs review for having no report (DS-103).
+    nothing_to_assess: bool = False

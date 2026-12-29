@@ -287,6 +287,7 @@ def build_graph(
             tool_call_repairs=state.get("repairs", 0),
             tool_calls_refused=state.get("refused", 0),
             tool_calls_off_target=state.get("off_target", 0),
+            nothing_to_assess=extra.get("nothing_to_assess", False),
         )
         return {"final": report.model_dump(mode="json")}
 
@@ -379,6 +380,7 @@ def build_graph(
                 {**state, **ended},  # type: ignore[typeddict-item]
                 Outcome(floor),
                 str(outcome.get("rationale", "")) or "There is nothing to assess.",
+                nothing_to_assess=True,
             )
         try:
             listed = await runner.list_tools()

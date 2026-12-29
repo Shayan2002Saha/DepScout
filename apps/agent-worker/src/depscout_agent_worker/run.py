@@ -221,6 +221,9 @@ def run_state(final: FinalReport, ended: str | None = None) -> tuple[str, str | 
     """
     if final.claims and not final.model_report_rejected:
         return "succeeded", None
+    if final.nothing_to_assess and not ended:
+        # No such package or release: the rules' outcome is the answer, by design (DS-103).
+        return "succeeded", None
     reason = ended or (final.rejections[-1] if final.rejections else None)
     if reason is None:
         reason = RULES_ONLY if final.model_report_rejected else final.summary
