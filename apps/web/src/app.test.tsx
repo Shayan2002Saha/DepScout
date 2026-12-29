@@ -444,7 +444,9 @@ test("a guard that couldn't decide never reads as clean", async () => {
   show(`/runs/${RUN.id}`);
   const panel = await screen.findByRole("complementary", { name: "Guardrails" });
   expect(within(panel).getByText("Project description")).toBeTruthy();
-  expect(within(panel).getByText("unchecked")).toBeTruthy();
+  expect(within(panel).getByText("not checked")).toBeTruthy();
+  expect(within(panel).getByText(/1 couldn't be checked\. Text that isn't checked is never treated as safe/))
+    .toBeTruthy();
   expect(within(panel).getByText("Withheld from the model")).toBeTruthy();
   expect(screen.getByText("Waiting for the first step…")).toBeTruthy();
 });

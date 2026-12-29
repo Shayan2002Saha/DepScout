@@ -126,3 +126,25 @@ def test_the_step_one_digest_shows_each_advisorys_fixed_releases() -> None:
     }  # fmt: skip
     digest = assessment_digest(1, data, MAX_RESULT_CHARS)
     assert digest is not None and "| fixed in: 13.0.0" in digest
+
+
+@pytest.mark.parametrize(
+    ("rule", "outcome", "why"),
+    [
+        ("no_such_release", "needs_review",
+         "pillow has no release 10.3.1 with files on PyPI, so there is nothing to assess"),
+        ("not_on_pypi", "avoid", "pilow isn't on PyPI; someone could register it"),
+    ],
+)  # fmt: skip
+async def test_nothing_to_assess_ends_the_run_after_the_rules(
+    rule: str, outcome: str, why: str
+) -> None:
+    """A release (or a name) that doesn't exist: no plan, no more tools, no model call (DS-102)."""
+    data = assessment(outcome, why) | {"reasons": [{"rule": rule, "outcome": outcome}]}
+    model = ScriptedChatModel(answers=[])  # any call to the model would fail the run
+    runner = FakeRunner(results={"assess_package": data})
+    final = await run_agent(ScriptedProvider(model), runner, PILLOW)
+    assert [name for name, _ in runner.calls] == ["assess_package"]
+    assert model.received == []
+    assert final.outcome == outcome and final.floor == outcome
+    assert final.summary == why and not final.model_report_rejected and final.rejections == []
