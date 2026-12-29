@@ -36,9 +36,7 @@ def upgrade() -> None:
     op.add_column(
         "provider_configs", sa.Column("test_detail", sa.String(length=300), nullable=True)
     )
-    op.add_column(
-        "provider_configs", sa.Column("created_by", sa.String(length=255), nullable=True)
-    )
+    op.add_column("provider_configs", sa.Column("created_by", sa.String(length=255), nullable=True))
 
 
 def downgrade() -> None:
