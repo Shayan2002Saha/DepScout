@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Moon, ShieldCheck, Sun } from "lucide-react";
 import { type ReactNode, createContext, useContext, useState } from "react";
 import { NavLink, Outlet, type RouteObject, useNavigate } from "react-router";
-import { ApiError, BASE, MANAGER_ROLE, type Session, api } from "./api";
+import { ApiError, MANAGER_ROLE, type Session, api } from "./api";
 import { Button } from "./components/ui/button";
 import { type Theme, applyTheme, storedTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { Ask } from "./pages/Ask";
+import { Landing } from "./pages/Landing";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Settings } from "./pages/Settings";
@@ -119,18 +120,9 @@ export function ThemeSwitch() {
   );
 }
 
+/** Signed out: the public landing page (DS-90). */
 export function SignIn() {
-  return (
-    <main className="page narrow">
-      <h1>DepScout</h1>
-      <p>Due diligence for PyPI packages, with every finding linked to its evidence.</p>
-      {/* A full page load: the App API sends the browser on to Keycloak, which always asks
-          for the password. */}
-      <a className="button" href={`${BASE}/login`}>
-        Sign in
-      </a>
-    </main>
-  );
+  return <Landing />;
 }
 
 export const routes: RouteObject[] = [

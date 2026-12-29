@@ -60,11 +60,39 @@ function show(path: string) {
   return router;
 }
 
-test("without a sign-in, the app offers the App API's sign-in", async () => {
+test("without a sign-in, the landing page offers the App API's sign-in", async () => {
   answer("GET /api/session", { status: 401, body: { detail: "not signed in" } });
   show("/");
-  const link = await screen.findByRole("link", { name: "Sign in" });
-  expect(link.getAttribute("href")).toBe("/app/login"); // a full page load, on to Keycloak
+  const links = await screen.findAllByRole("link", { name: "Sign in" });
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) {
+    expect(link.getAttribute("href")).toBe("/app/login"); // a full page load, on to Keycloak
+  }
+});
+
+test("the landing page says what DepScout is and how it works", async () => {
+  answer("GET /api/session", { status: 401, body: { detail: "not signed in" } });
+  show("/");
+  expect(await screen.findByRole("heading", { level: 1, name: "Know what you're installing." }))
+    .toBeTruthy();
+  for (const step of ["Rules first", "An AI looks further", "Evidence, checked"]) {
+    expect(screen.getByRole("heading", { name: step })).toBeTruthy();
+  }
+  for (const outcome of ["avoid", "adopt with caution", "needs review", "no blocking findings"]) {
+    expect(screen.getAllByText(outcome).length).toBeGreaterThan(0);
+  }
+  // Nothing from other sites but plain links (no scripts, fonts or images).
+  expect(document.querySelectorAll("script[src], link[rel=stylesheet], img").length).toBe(0);
+});
+
+test("the theme switch changes the theme and remembers it", async () => {
+  answer("GET /api/session", { status: 401, body: { detail: "not signed in" } });
+  show("/");
+  fireEvent.click(await screen.findByRole("button", { name: "Switch to the light theme" }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(window.localStorage.getItem("depscout-theme")).toBe("light");
+  fireEvent.click(screen.getByRole("button", { name: "Switch to the dark theme" }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
 });
 
 test("asking sends the CSRF token and the request, then follows the run", async () => {
