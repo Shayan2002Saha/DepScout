@@ -32,8 +32,8 @@ def test_the_api_role_can_submit_read_and_update_a_runs_state(
     with api.begin() as c:
         run_id = c.execute(
             text(
-                "INSERT INTO jobs (owner_sub, package, owner_teams) "
-                "VALUES ('u', 'idna', ARRAY['dev']) RETURNING id"
+                "INSERT INTO jobs (owner_sub, owner_username, package, owner_teams) "
+                "VALUES ('u', 'dev-user', 'idna', ARRAY['dev']) RETURNING id"
             )
         ).scalar_one()
         c.execute(
@@ -44,6 +44,7 @@ def test_the_api_role_can_submit_read_and_update_a_runs_state(
             {"id": run_id},
         )
         assert c.execute(text("SELECT state FROM jobs")).scalar_one() == "cancelled"
+        assert c.execute(text("SELECT owner_username FROM jobs")).scalar_one() == "dev-user"
         # Reading the agent's tables is allowed.
         c.execute(text("SELECT count(*) FROM job_steps"))
         c.execute(text("SELECT count(*) FROM tool_results"))
@@ -56,6 +57,7 @@ def test_the_api_role_can_submit_read_and_update_a_runs_state(
     "statement",
     [
         "UPDATE jobs SET owner_sub = 'someone-else'",  # a run's owner never changes
+        "UPDATE jobs SET owner_username = 'someone-else'",  # nor their name on it (DS-93)
         "UPDATE jobs SET model_config_snapshot = '{}'",
         "DELETE FROM jobs",
         "INSERT INTO job_steps (job_id, step, node) VALUES (gen_random_uuid(), 0, 'plan')",

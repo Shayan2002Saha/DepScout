@@ -4,6 +4,8 @@ import hashlib
 import secrets
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from api_testing import (
@@ -16,11 +18,13 @@ from api_testing import (
     harness,
     harness_with_runs,
 )
+from sqlalchemy import update
 from store_testing import as_user, empty_database
 
 from depscout_api.runs import CANCELLED, NOT_QUEUED, SIGN_IN_ENDED, SIGNED_OUT
 from depscout_store.credentials import open_sealed
 from depscout_store.migrate import apply_roles, upgrade
+from depscout_store.tables import Job
 
 pytestmark = pytest.mark.postgres
 
@@ -50,6 +54,8 @@ def test_a_submitted_run_is_written_then_queued_with_only_its_id(h: RunsHarness)
     row = FakeAgent(h.db_url).row(h.queue.queued[0])
     assert row.owner_sub == "user-1" and row.owner_teams == ["dev"]
     assert row.question == "Is it safe to use?"
+    assert row.owner_username == "dev-user" and run["owner_username"] == "dev-user"  # DS-93
+    assert run["outcome"] is None
 
 
 def test_the_agents_credential_is_exchanged_sealed_and_never_shown(h: RunsHarness) -> None:
@@ -288,6 +294,158 @@ def test_finished_runs_are_left_alone_on_sign_out(h: RunsHarness) -> None:
     FakeAgent(h.db_url).move(run_id, "succeeded")
     h.request("POST", "/app/logout", headers={"x-csrf-token": h.csrf()})
     assert FakeAgent(h.db_url).row(run_id).state == "succeeded"
+
+
+# --- Searching runs (DS-93) -----------------------------------------------------------------
+
+DEV_MEMBER = {
+    "sub": "user-2",
+    "preferred_username": "Carol.Dev",
+    "realm_access": {"roles": ["user"]},
+    "groups": ["/teams/dev"],
+}
+OPS_USER = {  # in another team: the dev team's admin never sees their runs
+    "sub": "ops-1",
+    "preferred_username": "ops-user",
+    "realm_access": {"roles": ["user"]},
+    "groups": ["/teams/ops"],
+}
+
+
+@pytest.fixture
+def team(db_url: str) -> Iterator[tuple[RunsHarness, dict[str, str]]]:
+    """Runs from three dev-team people and an ops user; the harness is signed in as the admin.
+
+    Returns the harness and each run's ID by a short name.
+    """
+    for h in harness_with_runs(db_url, active_runs=10, runs_per_minute=10):
+        ids: dict[str, str] = {}
+        for user, runs in ((DEV_USER, ("requests", "idna")), (DEV_MEMBER, ("Flask", "urllib3")),
+                           (OPS_USER, ("requests",)), (DEV_ADMIN, ("httpx",))):  # fmt: skip
+            with h.browser() as b:
+                b.sign_in(user)
+                for package in runs:
+                    ids[f"{user['preferred_username']}/{package}"] = b.submit(name=package).json()[
+                        "id"
+                    ]
+        h.sign_in(DEV_ADMIN)
+        yield h, ids
+
+
+def listed(h: RunsHarness, **params: Any) -> list[str]:
+    response = h.request("GET", "/app/api/runs", params=params)
+    assert response.status_code == 200, response.text
+    return [r["id"] for r in response.json()]
+
+
+def test_by_default_the_list_is_unchanged_mine_and_my_members(
+    team: tuple[RunsHarness, dict[str, str]],
+) -> None:
+    h, ids = team
+    everything = {v for k, v in ids.items() if not k.startswith("ops-user/")}
+    assert set(listed(h)) == everything
+    assert listed(h, scope="mine") == [ids["dev-admin/httpx"]]
+    assert set(listed(h, scope="team")) == everything - {ids["dev-admin/httpx"]}
+
+
+def test_a_team_admin_finds_a_members_run_by_member_and_by_package(
+    team: tuple[RunsHarness, dict[str, str]],
+) -> None:
+    h, ids = team
+    # By member: part of the username, any case.
+    assert set(listed(h, scope="team", member="carol")) == {
+        ids["Carol.Dev/Flask"], ids["Carol.Dev/urllib3"]
+    }  # fmt: skip
+    # By package: part of the name, any case; never the other team's run of the same package.
+    assert listed(h, scope="team", package="REQUEST") == [ids["dev-user/requests"]]
+    assert listed(h, scope="team", member="dev-user", package="idn") == [ids["dev-user/idna"]]
+    assert listed(h, member="nobody") == []
+    run = h.request("GET", "/app/api/runs", params={"member": "carol", "package": "flask"}).json()
+    assert run[0]["owner_username"] == "Carol.Dev" and run[0]["mine"] is False
+
+
+def test_search_text_is_matched_literally(team: tuple[RunsHarness, dict[str, str]]) -> None:
+    h, _ = team
+    assert listed(h, package="%") == [] and listed(h, member="_") == []
+    assert len(listed(h, package="a" * 255)) == 0
+    assert h.request("GET", "/app/api/runs", params={"package": "a" * 256}).status_code == 422
+
+
+def test_runs_are_filtered_by_state_outcome_and_date(
+    team: tuple[RunsHarness, dict[str, str]],
+) -> None:
+    h, ids = team
+    agent = FakeAgent(h.db_url)
+    flask, idna = uuid.UUID(ids["Carol.Dev/Flask"]), uuid.UUID(ids["dev-user/idna"])
+    agent.move(flask, "succeeded")
+    agent.report(flask, "avoid", "avoid")
+    agent.move(idna, "succeeded")
+    agent.report(idna, "no_blocking_findings", "no_blocking_findings")
+    agent.move(uuid.UUID(ids["dev-user/requests"]), "failed")  # finished, no report
+
+    assert set(listed(h, state="succeeded")) == {str(flask), str(idna)}
+    assert listed(h, state="failed") == [ids["dev-user/requests"]]
+    assert listed(h, outcome="avoid") == [str(flask)]
+    assert listed(h, outcome="adopt_with_caution") == []  # runs without a report never match
+    summaries = {r["id"]: r for r in h.request("GET", "/app/api/runs").json()}
+    assert summaries[str(flask)]["outcome"] == "avoid"
+    assert summaries[ids["dev-user/requests"]]["outcome"] is None
+    assert h.request("GET", f"/app/api/runs/{flask}").json()["outcome"] == "avoid"
+
+    # Dates: move two runs into the past.
+    now = datetime.now(UTC)
+    with agent.engine.begin() as c:
+        c.execute(update(Job).where(Job.id == flask).values(created_at=now - timedelta(days=10)))
+        c.execute(update(Job).where(Job.id == idna).values(created_at=now - timedelta(days=3)))
+    week_ago, day_ago = (now - timedelta(days=7)).isoformat(), (now - timedelta(days=1)).isoformat()
+    assert listed(h, until=week_ago) == [str(flask)]
+    assert listed(h, since=week_ago, until=day_ago) == [str(idna)]
+    assert str(flask) not in listed(h, since=week_ago) and str(idna) in listed(h, since=week_ago)
+
+    for bad in ({"state": "done"}, {"outcome": "safe"}, {"scope": "everyone"}):
+        assert h.request("GET", "/app/api/runs", params=bad).status_code == 422
+
+
+def test_search_results_come_in_pages_without_skipping_a_run(
+    team: tuple[RunsHarness, dict[str, str]],
+) -> None:
+    h, ids = team
+    agent = FakeAgent(h.db_url)
+    same_instant = datetime.now(UTC)
+    with agent.engine.begin() as c:  # four runs submitted in the same instant
+        c.execute(update(Job).values(created_at=same_instant))
+    expected = sorted((v for k, v in ids.items() if not k.startswith("ops-user/")), reverse=True)
+    seen: list[str] = []
+    params: dict[str, Any] = {"limit": 2}
+    while page := h.request("GET", "/app/api/runs", params=params).json():
+        seen += [r["id"] for r in page]
+        params = {"limit": 2, "before": page[-1]["created_at"], "before_id": page[-1]["id"]}
+    assert seen == expected  # newest first, then by ID; nothing skipped or repeated
+    # Filters hold across pages.
+    first = h.request("GET", "/app/api/runs", params={"limit": 1, "member": "carol"}).json()
+    rest = listed(h, member="carol", before=first[0]["created_at"], before_id=first[0]["id"])
+    assert {first[0]["id"], *rest} == {ids["Carol.Dev/Flask"], ids["Carol.Dev/urllib3"]}
+
+
+def test_someone_who_administers_no_team_is_refused_team_runs(
+    team: tuple[RunsHarness, dict[str, str]],
+) -> None:
+    h, ids = team
+    for user in (DEV_USER, OUTSIDER, OPS_USER):
+        with h.browser() as b:
+            b.sign_in(user)
+            response = b.request("GET", "/app/api/runs", params={"scope": "team"})
+            assert response.status_code == 403
+            assert response.json()["detail"] == "you don't administer a team"
+            own = {v for k, v in ids.items() if k.startswith(f"{user['preferred_username']}/")}
+            # Whatever they search for, only their own runs come back.
+            assert set(listed(b)) == own
+            assert set(listed(b, scope="mine")) == own
+            assert set(listed(b, package="r")) == {
+                v for k, v in ids.items() if v in own and "r" in k.split("/")[1].lower()
+            }
+            assert listed(b, member="carol") == []
+            assert listed(b, member="dev-admin") == []
 
 
 # --- As the API's own database role ---------------------------------------------------------
