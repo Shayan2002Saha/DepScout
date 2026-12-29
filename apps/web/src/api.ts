@@ -117,6 +117,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfter: number | null = null, // seconds, from a refusal's Retry-After
   ) {
     super(message);
   }
@@ -141,7 +142,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: { accept: "application/json", ...init.headers },
   });
   const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(response.status, describe(response.status, body));
+  if (!response.ok) {
+    const wait = Number(response.headers.get("retry-after"));
+    const retryAfter = Number.isFinite(wait) && wait > 0 ? wait : null;
+    throw new ApiError(response.status, describe(response.status, body), retryAfter);
+  }
   return body as T;
 }
 
