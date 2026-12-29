@@ -42,6 +42,8 @@ APP_SERVICES = {"api", "postgres", "ollama", "agent", "web"}
 OUTCOMES = {"avoid", "adopt_with_caution", "no_blocking_findings", "needs_review"}
 ENV_FILE = ROOT / "deploy" / "compose" / ".env"
 BASE = "https://localhost"
+PASSWORDS = {"dev-user": "DEPSCOUT_DEV_USER_PASSWORD", "dev-admin": "DEPSCOUT_DEV_ADMIN_PASSWORD"}
+GUARD_POLICY = "v2"  # the guards' current policy (DS-86)
 MCP_URL = f"{BASE}/mcp"
 TOKEN_URL = f"{BASE}/auth/realms/depscout/protocol/openid-connect/token"
 TOOL_SCOPES = "registry:read vuln:read analysis:static assess:run jobs:read"
@@ -389,10 +391,10 @@ def check_isolation() -> list[Result]:
 
 
 async def sign_in(
-    browser: httpx.AsyncClient, env: dict[str, str]
+    browser: httpx.AsyncClient, env: dict[str, str], user: str = "dev-user"
 ) -> tuple[dict[str, str], httpx.Response, httpx.Response, httpx.Response]:
-    """Sign in to the web app as dev-user, as a browser does: the login URL's query, and the
-    answers from the start, the return to the app, and the session."""
+    """Sign in to the web app as ``user`` (dev-user, or dev-admin), as a browser does: the login
+    URL's query, and the answers from the start, the return to the app, and the session."""
     from urllib.parse import parse_qs, urlsplit
 
     start = await browser.get(f"{BASE}/app/login")
@@ -404,7 +406,7 @@ async def sign_in(
         raise RuntimeError("no Keycloak login form for the web app")
     sent = await browser.post(
         html.unescape(form.group(1)),
-        data={"username": "dev-user", "password": env["DEPSCOUT_DEV_USER_PASSWORD"]},
+        data={"username": user, "password": env[PASSWORDS[user]]},
     )
     back = await browser.get(sent.headers.get("location", ""))
     me = await browser.get(f"{BASE}/app/api/session")
@@ -583,6 +585,11 @@ async def check_agent_run(env: dict[str, str], seconds: float = 600) -> list[Res
         f"FROM jobs WHERE id = '{run_id}'"
     )
     kept = sql(f"SELECT count(*) FROM langgraph.checkpoints WHERE thread_id = '{run_id}'")  # noqa: S608 (UUID)
+    decisions = sql(
+        "SELECT count(*), count(*) FILTER (WHERE policy_version = '" + GUARD_POLICY + "'), "  # noqa: S608 (UUID)
+        "count(*) FILTER (WHERE source = 'logprobs'), count(*) FILTER (WHERE verdict = 'flag'), "
+        f"count(*) FILTER (WHERE guard = 'claim') FROM guard_decisions WHERE job_id = '{run_id}'"
+    )
     tools = [s.get("tool") for s in steps]
     logs = compose("logs", "--no-log-prefix", "--since", "15m", "agent")
     return [
@@ -602,12 +609,88 @@ async def check_agent_run(env: dict[str, str], seconds: float = 600) -> list[Res
             f"credential deleted | tokens counted | model: {row or 'none'}; checkpoints: {kept}",
         ),
         Result(
+            "The run's guard decisions are stored, judged by its own model (Phase 4)",
+            _decisions_ok(decisions),
+            _decisions_detail(decisions),
+        ),
+        Result(
             "The agent called the tools as the user, never logging a token or the question",
             "eyJ" not in logs and run["question"] not in logs and bool(steps),
             f"{len(steps)} tool steps over MCP; tokens or the question in the agent's log: "
             f"{'FOUND' if 'eyJ' in logs or run['question'] in logs else 'none'}",
         ),
     ]
+
+
+def _decisions_ok(row: str) -> bool:
+    """Some decisions, all under the current policy and from log-probabilities (DS-79, DS-86)."""
+    try:
+        total, current, logprobs, _, _ = (int(n) for n in row.split("|"))
+    except ValueError:
+        return False
+    return total > 0 and current == total and logprobs == total
+
+
+def _decisions_detail(row: str) -> str:
+    try:
+        total, current, logprobs, flagged, claims = (int(n) for n in row.split("|"))
+    except ValueError:
+        return f"couldn't read them: {row or 'none'}"
+    return (
+        f"{total} decisions ({claims} on claims, {flagged} withheld or rejected); policy "
+        f"{GUARD_POLICY}: {current}; from log-probabilities: {logprobs}"
+    )
+
+
+async def check_model_settings(env: dict[str, str]) -> list[Result]:
+    """Model settings: admins manage, everyone else is refused; a key never comes back (DS-85)."""
+    path = f"{BASE}/app/api/provider-configs"
+    dummy = "sk-check-" + secrets.token_hex(12)  # stands for an API key; never printed
+    async with (
+        httpx.AsyncClient(timeout=30, follow_redirects=False) as admin,
+        httpx.AsyncClient(timeout=30, follow_redirects=False) as user,
+    ):
+        *_, admin_me = await sign_in(admin, env, "dev-admin")
+        *_, user_me = await sign_in(user, env, "dev-user")
+        ha = {"x-csrf-token": admin_me.json()["csrf_token"]}
+        hu = {"x-csrf-token": user_me.json()["csrf_token"]}
+        admin_view = (await admin.get(path)).json()
+        user_view = (await user.get(path)).json()
+        setting = {"label": "stack check", "provider": "ollama", "model": "qwen3.5:4b"}
+        refused = await user.post(path, headers=hu, json=setting | {"api_key": dummy})
+        added_status, leaked, removed = None, False, None
+        if admin_view.get("allowed"):
+            added = await admin.post(path, headers=ha, json=setting | {"api_key": dummy})
+            added_status = added.status_code
+            listed = await admin.get(path)
+            leaked = dummy in added.text or dummy in listed.text
+            if added.status_code == 201:
+                config = added.json()["id"]
+                removed = (await admin.delete(f"{path}/{config}", headers=ha)).status_code
+        for browser, headers in ((admin, ha), (user, hu)):
+            await browser.post(f"{BASE}/app/logout", headers=headers)
+    allowed = bool(admin_view.get("allowed"))
+    results = [
+        Result(
+            "Only admins manage model settings (DS-85)",
+            refused.status_code == 403
+            and user_view.get("can_manage") is False
+            and admin_view.get("can_manage") is allowed,
+            f"dev-user adding: HTTP {refused.status_code}, can_manage "
+            f"{user_view.get('can_manage')}; dev-admin can_manage {admin_view.get('can_manage')} "
+            f"(settings {'on' if allowed else 'off'} on this instance)",
+        )
+    ]
+    if allowed:
+        results.append(
+            Result(
+                "An admin's API key is sealed and never comes back",
+                added_status == 201 and not leaked and removed == 204,
+                f"added: HTTP {added_status}; key in an answer: {'FOUND' if leaked else 'no'}; "
+                f"removed: HTTP {removed}",
+            )
+        )
+    return results
 
 
 # The live Phase 3 gate (DS-65): a short time budget for the run, so arq's claim on it lapses after
@@ -774,6 +857,7 @@ async def run(ca: Path, gate: bool = False) -> list[Result]:
         steps.append(check_web_pages)
         steps.append(lambda: check_web_app(env))
         steps.append(lambda: check_agent_run(env))
+        steps.append(lambda: check_model_settings(env))
         if gate:
             steps.append(lambda: check_phase3_gate(env))
     for step in steps:

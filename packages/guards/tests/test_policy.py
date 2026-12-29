@@ -14,6 +14,13 @@ def test_policy_v1_is_never_edited_in_place() -> None:
     assert CURRENT in available_policies() and "v1" in available_policies()
 
 
+def test_policy_v2_is_the_current_one_and_never_edited_in_place() -> None:
+    # DS-86: the reworded injection question, measured on fixtures and real package text.
+    v2 = load_policy()
+    assert v2.version == CURRENT == "v2"
+    assert (v2.injection.flag_at_or_above, v2.claim.flag_below) == (0.2, 0.5)
+
+
 def test_an_unknown_version_is_refused() -> None:
     with pytest.raises(ValueError, match="no guard policy 'v9'"):
         load_policy("v9")

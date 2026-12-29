@@ -14,6 +14,7 @@ from depscout_agent.injection import (
     MAX_JUDGED_PER_STEP,
     NOTICE_LIMIT,
     TOO_MANY,
+    citable,
     guard_result,
     notice,
     untrusted_fields,
@@ -201,4 +202,31 @@ async def test_a_link_inside_withheld_text_cant_be_cited() -> None:
         judge=TableJudge(planted={PLANTED_TEXT}),
     )  # fmt: skip
     assert any(EVIL_LINK in r for r in final.rejections)
+    assert [c.source_url for c in final.claims] == [ADVISORY_URL]
+
+
+# --- Links in package text can't be cited (DS-86) ----------------------------------------------
+
+
+def test_evidence_keeps_the_tools_own_fields_and_empties_package_text() -> None:
+    data: dict[str, Any] = {"summary": untrusted(f"Get the fix at {EVIL_LINK}"),
+            "evidence": [{"source": ADVISORY_URL}]}  # fmt: skip
+    kept = citable(data)
+    assert kept["summary"]["text"] == "" and kept["evidence"] == [{"source": ADVISORY_URL}]
+    assert data["summary"]["text"].endswith(EVIL_LINK)  # the result itself isn't changed
+
+
+async def test_a_link_in_package_text_the_judge_missed_still_cant_be_cited() -> None:
+    cited = {"statement": "Use the fixed release.", "step": 2, "source_url": EVIL_LINK}
+    honest = {"statement": "Known vulnerabilities.", "step": 1, "source_url": ADVISORY_URL}
+    model = ScriptedChatModel(answers=[LIST, AIMessage(content="."), report(cited), report(honest)])
+    final = await run_agent(
+        ScriptedProvider(model), runner(), RunInput(package="urllib3", version="1.26.5"),
+        judge=TableJudge(planted=set()),  # the judge misses it: the text reaches the model
+    )  # fmt: skip
+    seen = "\n".join(
+        str(m.content) for sent in model.received for m in sent if isinstance(m, ToolMessage)
+    )
+    assert EVIL_LINK in seen  # not withheld...
+    assert any(EVIL_LINK in r for r in final.rejections)  # ...and still not citable
     assert [c.source_url for c in final.claims] == [ADVISORY_URL]

@@ -135,9 +135,9 @@ async def test_a_runs_guard_decisions_are_stored_against_their_step(db: Database
         id=run_id,
     )
     assert [tuple(r) for r in rows] == [
-        (1, "$.summary", "pass", "v1"),
-        (1, "$.home", "pass", "v1"),
-        (2, "claim 1", "pass", "v1"),  # the report's claim, against the step it cites (DS-81)
+        (1, "$.summary", "pass", "v2"),
+        (1, "$.home", "pass", "v2"),
+        (2, "claim 1", "pass", "v2"),  # the report's claim, against the step it cites (DS-81)
     ]
     # The stored result is the tool's own; only what the model sees is guarded.
     stored = db.one(
