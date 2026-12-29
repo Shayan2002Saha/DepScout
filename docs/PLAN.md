@@ -269,7 +269,7 @@ One MCP server process exposes every tool, each with its own scope; tools are gr
 | registry | `get_package_metadata` | `registry:read` | No | Name, maintainers, release history, downloads |
 | registry | `list_versions` | `registry:read` | No | With publish timestamps and uploader where available |
 | registry | `check_provenance` | `registry:read` | No | Matches release to source tag, CI run, attestations |
-| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; Phase 6, with the sandbox |
+| registry | `resolve_tree` | `registry:read` | Yes | Full transitive dependency graph; not built (dropped with Phase 6) |
 | registry | `diff_versions` | `analysis:static` | Yes | Downloads two artifacts, diffs files and install hooks |
 | vuln | `osv_lookup` | `vuln:read` | No | OSV.dev advisories for a package and version |
 | analysis | `typosquat_check` | `registry:read` | No | Edit distance against popular package names (local list, no download) |
@@ -375,7 +375,7 @@ Guardrails run in our agent pipeline (ADR-0007). External MCP clients bypass tha
 | --- | --- | --- |
 | Argument validation | Deterministic | Schema-valid, size-bounded inputs only |
 | Scope and quota check | Deterministic | Allowed and within budget, or rejected with a clear error |
-| Abuse check | Rules | Refuse absurd or abusive requests, such as oversized sandbox jobs (with the sandbox, Phase 6) |
+| Abuse check | Rules | Refuse absurd or abusive requests, such as oversized sandbox jobs (with the sandbox: not built, dropped with Phase 6) |
 | Output labelling | Deterministic | Untrusted text wrapped in labelled, length-capped `untrusted_content` fields |
 
 ### Pipeline guards (our agent only)
@@ -413,7 +413,7 @@ The MCP servers are OAuth 2.1 resource servers and Keycloak is the authorization
 - **Backend-for-frontend:** the App API does the OIDC login (authorization code + PKCE) and keeps the tokens on the server; the browser gets only an `HttpOnly` session cookie, so no token is ever readable by page scripts.
 - **Sign-in always asks for the password** (`prompt=login`), even when the browser is already signed in to Keycloak.
 - **Sign-out ends only the web app's login.** The signed-out screen points to Keycloak's account page, where the browser session ends and connected apps (Claude Desktop, the Inspector) are removed; the web app has no page of its own for that, and DepScout admins never see users' activity. Keycloak can't end one app's login alone (revoking the web app's token also signs the browser out, measured in DS-58), so the App API forgets its own session and tokens without telling Keycloak, and stops the runs started from that sign-in itself (DS-59).
-- **The agent calls the MCP server with a token for the user** (DS-53, ADR-0006). A separate agent client exchanges the user's web-app token when a run is submitted, for `depscout-mcp` and the run's scopes, with a refresh token tied to the user's web session. It is stored encrypted in the run's Postgres row (never in the queue), renewed into 5-minute access tokens by the worker, and deleted when the run ends. Signing out of the web app stops the user's runs: they end as `needs_review` ("authorization ended"). No DPoP in Phase 3; FastMCP doesn't verify it (Phase 6).
+- **The agent calls the MCP server with a token for the user** (DS-53, ADR-0006). A separate agent client exchanges the user's web-app token when a run is submitted, for `depscout-mcp` and the run's scopes, with a refresh token tied to the user's web session. It is stored encrypted in the run's Postgres row (never in the queue), renewed into 5-minute access tokens by the worker, and deleted when the run ends. Signing out of the web app stops the user's runs: they end as `needs_review` ("authorization ended"). No DPoP; FastMCP doesn't verify it (planned for Phase 6, which was dropped).
 
 ### App-side RBAC
 
@@ -426,7 +426,7 @@ FastAPI dependencies check role claims per route (`require_role("admin")`) and o
 - Fixed windows can let through up to twice a limit across a window boundary; enough to stop one user flooding the others. Every call counts, refused ones included.
 - Admission control: at most N unfinished jobs per user (default 5), from a per-user set of job IDs that drops finished ones as it is read.
 - If Redis is unreachable, calls are let through and logged: the quick tools keep working during an outage. No limits without a login (stdio, `DEPSCOUT_AUTH=off`).
-- Later: team quotas and `team:{id}:sandbox` capacity for `sandbox_install` (Phase 6), a limit on the client-registration endpoint (Phase 7).
+- Not built (Phase 6 dropped): team quotas and `team:{id}:sandbox` capacity for `sandbox_install`, a limit on the client-registration endpoint.
 - Rejections return a tool error naming the limit and `retry_after`, which well-behaved MCP clients and our agent both respect.
 
 ## Queues, jobs and failure handling
@@ -630,7 +630,7 @@ Every service except Postgres and Redis is stateless, so scaling means running m
 
 ## Roadmap and milestones
 
-Seven phases, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project.
+Five phases and a release, each ending on a gate that can be demonstrated, not just a feature list; dates are left open because this is a self-paced learning project. On 2026-12-29 the project's end was fixed: Phase 5 (the UI) is the last feature phase, followed by the release; the original Phase 6 (scale and harden) was dropped and Phase 7 trimmed to the release.
 
 **Build the MCP server first; every phase ends on a testable gate.**
 
@@ -639,25 +639,24 @@ flowchart LR
     p1["<b>1. Tools + local MCP</b><br/>Feasibility check, PyPI only<br/>Core checks, diff, static scan<br/>assess_package over stdio<br/>◆ <i>Labelled packages get the right outcome; Claude Desktop runs an assessment</i>"]
     p2["<b>2. Remote MCP</b><br/>Streamable HTTP + Keycloak<br/>Scopes, require_roles, limits<br/>Tasks move to Redis backend<br/>◆ <i>OAuth client sees only the tools its scopes allow</i>"]
     p3["<b>3. Agent and app</b><br/>LangGraph pipeline, local LLM<br/>FastAPI backend-for-frontend<br/>Simple React app, Postgres<br/>◆ <i>Killed worker resumes job with no duplicate tool runs</i>"]
-    p4["<b>4. Guardrails</b><br/>Guards in the agent<br/>Per-user API keys<br/>◆ <i>Planted instructions can't steer a run; unsupported claims are caught</i>"]
-    p5["<b>5. UI</b><br/>Refine the web app<br/>Guard decisions<br/>Usability, accessibility<br/>◆ <i>Gate set when the phase starts</i>"]
-    p6["<b>6. Scale and harden</b><br/>Sandbox, hardened + opt-in<br/>resolve_tree<br/>Helm, KEDA, k6 load tests<br/>◆ <i>A flooding user does not slow others' lookups</i>"]
-    p7["<b>7. Ship it</b><br/>Packages and Docker images<br/>GitHub Action, MCP Registry<br/>ADRs, threat model, docs<br/>◆ <i>Fresh clone: compose up, the labelled set reproduces</i>"]
+    p4["<b>4. Guardrails</b><br/>Guards in the agent<br/>Model settings<br/>◆ <i>Planted instructions can't steer a run; unsupported claims are caught</i>"]
+    p5["<b>5. UI</b><br/>Landing page, the pages refined<br/>Guard decisions, team search<br/>Connect your client<br/>◆ <i>Accessible; landing page to report without docs</i>"]
+    p7["<b>Release v1.0.0</b><br/>Images on GHCR, GitHub release<br/>Demo video, final docs<br/>◆ <i>Fresh clone: compose up, the labelled set reproduces</i>"]
 
-    p1 --> p2 --> p3 --> p4 --> p5 --> p6 --> p7
+    p1 --> p2 --> p3 --> p4 --> p5 --> p7
 ```
 
-*Roadmap · 7 phases, each with a gate (◆). The UI phase was added on 2026-11-14, after Phase 4; the later phases were renumbered (Scale and harden 5 → 6, Ship it 6 → 7).*
+*Roadmap · 5 phases and the release, each with a gate (◆). The UI phase was added on 2026-11-14, after Phase 4. On 2026-12-29 Phase 6 (scale and harden) was dropped and Phase 7 (ship it) trimmed to the release.*
 
 | Phase | Scope | Gate |
 | --- | --- | --- |
 | 1. Tools + local MCP | Short feasibility check, PyPI only: metadata, versions, provenance, OSV, typosquat, version diff, static scan; deterministic `assess_package`; FastMCP server over stdio; minimal in-memory `JobRunner` | Labelled known-good and suspicious packages get the expected outcome with evidence; Claude Desktop completes an assessment |
 | 2. Remote MCP | Streamable HTTP + Keycloak; scopes, `require_roles`, rate limits; jobs on arq with separate workers; deferred Phase 1 tools decided (three dropped, `resolve_tree` moved to Phase 6) | OAuth client sees only the tools its scopes allow |
 | 3. Agent and app | LangGraph pipeline with a local Ollama model (BYO-LLM interface); FastAPI as a backend-for-frontend; arq pipeline queue with agent workers; Postgres checkpointing; a simple React app | Killed worker resumes job with no duplicate tool runs |
-| 4. Guardrails | Guards in the agent, judged by the run's own model (injection scoring before package text reaches the model, claim support in the output guard); per-user API keys | Instructions planted in package text never change a run's outcome or the tools it calls, and unsupported claims are caught, at thresholds set from the DS-75 spike (measured with qwen3.5:4b) (litellm 1.82.8 with day-one data, the earlier gate, is already flagged by the rules) |
-| 5. UI | Refine the web app: usability, guard decisions, accessibility | Set when the phase starts |
-| 6. Scale and harden | Sandbox, hardened + opt-in; `resolve_tree`; Helm, KEDA, k6 load tests | A flooding user does not slow others' lookups |
-| 7. Ship it | Packages and Docker images; GitHub Action, MCP Registry; ADRs, threat model, docs | Fresh clone: `compose up`, the labelled set reproduces |
+| 4. Guardrails | Guards in the agent, judged by the run's own model (injection scoring before package text reaches the model, claim support in the output guard); model settings with API keys, managed by admins | Instructions planted in package text never change a run's outcome or the tools it calls, and unsupported claims are caught, at thresholds set from the DS-75 spike (measured with qwen3.5:4b) (litellm 1.82.8 with day-one data, the earlier gate, is already flagged by the rules) |
+| 5. UI | A minimal, clean web app with a "Security × AI" feel (Tailwind, a few shadcn/ui components): a public landing page; Ask; the run page with a live timeline, the report and the guard decisions; the Runs page with search, so team admins find their team members' runs; the admin model settings; a Connect your client page | Every page passes automated accessibility checks (axe) with no serious violations and works by keyboard, in both themes and at phone width; a first-time user goes from the landing page to a report without reading docs; a team admin finds a team member's run by searching |
+| Release v1.0.0 | A scan of the git history for secrets; the six images published to GHCR and a GitHub release on a version tag; Compose on the published images; a demo video recorded with Playwright; the final README and docs | Fresh clone: `compose up`, the labelled set reproduces |
+| ~~6. Scale and harden~~ | Dropped 2026-12-29: the sandbox, `resolve_tree`, Helm, KEDA, k6 load tests, DPoP, faster handover of a killed run | |
 
 The MCP server is built and proven with Claude Desktop before our own agent exists. If a capable external model cannot complete an assessment with the tools, a small local model will not either, so tool design problems surface early. Each phase also produces at least one ADR in `docs/adr/` explaining the decisions it forced.
 
