@@ -9,6 +9,11 @@ import {
   Loader2,
   PlugZap,
   ShieldAlert,
+  ScanSearch,
+  Fingerprint,
+  Copy,
+  GitCompare,
+  History,
   ShieldCheck,
   TriangleAlert,
   X,
@@ -17,7 +22,7 @@ import type { ReactNode } from "react";
 import { Brand, ThemeSwitch } from "../App";
 import { BASE } from "../api";
 import { ParticleField } from "../components/landing/ParticleField";
-import { followMouse, useReveal, useTicker } from "../components/landing/motion";
+import { followMouse, useActiveSection, useReveal, useTicker } from "../components/landing/motion";
 import { Badge } from "../components/ui/badge";
 import { buttonVariants } from "../components/ui/button";
 import { cn } from "../lib/utils";
@@ -29,24 +34,11 @@ const REPO = "https://github.com/Shayan2002Saha/DepScout";
 export function Landing() {
   return (
     <div className="relative min-h-screen overflow-x-clip">
-      <header className="sticky top-0 z-40 border-b border-line/60 bg-bg/70 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center gap-4 px-5 py-3">
-          <Brand />
-          <nav aria-label="Page" className="ml-6 hidden items-center gap-5 text-sm text-muted md:flex">
-            <a href="#how" className="text-muted no-underline hover:text-fg">How it works</a>
-            <a href="#outcomes" className="text-muted no-underline hover:text-fg">Outcomes</a>
-            <a href="#why" className="text-muted no-underline hover:text-fg">Why DepScout</a>
-          </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <ThemeSwitch />
-            <SignInLink size="sm" />
-          </div>
-        </div>
-      </header>
+      <Header />
 
       <main>
         <Hero />
-        <Stats />
+        <Checks />
         <HowItWorks />
         <Outcomes />
         <Why />
@@ -68,7 +60,7 @@ export function Landing() {
 
 function Hero() {
   return (
-    <section className="relative">
+    <section id="top" className="relative -mt-[70px] pt-[70px]">
       <div className="aurora" aria-hidden="true" />
       <div className="dot-grid" aria-hidden="true" />
       <ParticleField />
@@ -174,25 +166,91 @@ function CheckIcon({ state }: { state: "ok" | "warn" | "fail" | "running" | "wai
   return <span className={cn(box, "bg-avoid/15 text-avoid")} aria-hidden><X className="h-3 w-3" /></span>;
 }
 
-function Stats() {
-  const ref = useReveal<HTMLDivElement>();
-  const items = [
-    ["7", "checks on every release"],
-    ["4", "outcomes, never vaguer"],
-    ["100%", "of claims cite their evidence"],
-    ["0", "tokens or keys in your browser"],
-  ];
+const TOOLS: { tool: string; what: string; icon: ReactNode }[] = [
+  { tool: "osv", what: "Known vulnerabilities and malware reports", icon: <ShieldAlert className="h-4 w-4" aria-hidden /> },
+  { tool: "provenance", what: "Who built it, from which repository", icon: <Fingerprint className="h-4 w-4" aria-hidden /> },
+  { tool: "typosquat", what: "Names that imitate popular packages", icon: <Copy className="h-4 w-4" aria-hidden /> },
+  { tool: "diff", what: "What changed since the last release", icon: <GitCompare className="h-4 w-4" aria-hidden /> },
+  { tool: "versions", what: "Deviations from the release history", icon: <History className="h-4 w-4" aria-hidden /> },
+  { tool: "metadata", what: "Maintainers, links and project health", icon: <FileSearch className="h-4 w-4" aria-hidden /> },
+  { tool: "static_scan", what: "Suspicious code, scanned with no network", icon: <ScanSearch className="h-4 w-4" aria-hidden /> },
+];
+
+/** The seven checks every release goes through, drifting past (paused on hover; still and wrapped
+ * with reduced motion). The second copy only makes the loop seamless, so it's hidden from readers. */
+function Checks() {
+  const chips = (hidden: boolean) =>
+    TOOLS.map((t) => (
+      <li
+        key={`${t.tool}${hidden ? "-copy" : ""}`}
+        aria-hidden={hidden || undefined}
+        className={cn(
+          "flex shrink-0 items-center gap-3 rounded-full border border-line bg-panel/80 py-2 pr-5 pl-2 text-sm",
+          hidden && "motion-reduce:hidden",
+        )}
+      >
+        <span className="grid h-7 w-7 place-items-center rounded-full bg-accent-soft text-accent">{t.icon}</span>
+        <code className="font-mono text-accent">{t.tool}</code>
+        <span className="text-muted">{t.what}</span>
+      </li>
+    ));
   return (
-    <section aria-label="DepScout in numbers" className="border-y border-line/70 bg-panel/50">
-      <div ref={ref} className="reveal mx-auto grid max-w-6xl grid-cols-2 gap-6 px-5 py-10 md:grid-cols-4">
-        {items.map(([n, label]) => (
-          <div key={label}>
-            <div className="headline-gradient font-mono text-3xl font-semibold">{n}</div>
-            <div className="mt-1 text-sm text-muted">{label}</div>
-          </div>
-        ))}
+    <section aria-labelledby="checks" className="border-y border-line/70 bg-panel/40 py-8">
+      <h2 id="checks" className="m-0 mb-5 text-center font-mono text-xs font-normal tracking-widest text-muted uppercase">
+        Seven checks on every release
+      </h2>
+      <div className="marquee-mask overflow-hidden">
+        <ul className="marquee-track animate-marquee m-0 flex w-max list-none gap-3 p-0 motion-reduce:w-auto motion-reduce:flex-wrap motion-reduce:justify-center">
+          {chips(false)}
+          {chips(true)}
+        </ul>
       </div>
     </section>
+  );
+}
+
+const SECTIONS = [
+  ["how", "How it works"],
+  ["outcomes", "Outcomes"],
+  ["why", "Why DepScout"],
+] as const;
+
+/** A floating glass bar; the link for the section in view is highlighted. */
+function Header() {
+  const active = useActiveSection(SECTIONS.map(([id]) => id));
+  return (
+    <header className="sticky top-0 z-40 px-3 pt-3">
+      <div className="mx-auto flex max-w-6xl items-center gap-3 rounded-2xl border border-line/70 bg-panel/60 px-4 py-2.5 shadow-lg shadow-black/10 backdrop-blur-xl">
+        <a href="#top" className="text-fg no-underline" aria-label="DepScout, back to the top">
+          <Brand />
+        </a>
+        <nav aria-label="Page" className="mx-auto hidden md:block">
+          <ul className="m-0 flex list-none items-center gap-1 rounded-full border border-line/70 bg-bg/40 p-1">
+            {SECTIONS.map(([id, label]) => (
+              <li key={id}>
+                <a
+                  href={`#${id}`}
+                  aria-current={active === id ? "location" : undefined}
+                  className={cn(
+                    "block rounded-full px-4 py-1.5 font-display text-sm no-underline transition-colors",
+                    active === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-accent-soft/60 hover:text-fg",
+                  )}
+                >
+                  {label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div className="ml-auto flex items-center gap-1.5 md:ml-0">
+          <a href={REPO} aria-label="DepScout on GitHub" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "text-muted hover:text-fg")}>
+            <GitHubMark />
+          </a>
+          <ThemeSwitch />
+          <SignInLink size="sm" />
+        </div>
+      </div>
+    </header>
   );
 }
 

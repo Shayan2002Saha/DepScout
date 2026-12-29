@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router";
 import { routes } from "./App";
 import { applyTheme, storedTheme } from "./lib/theme";
+import "@fontsource-variable/space-grotesk";
+import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 
 applyTheme(storedTheme()); // before the first render, so the page never flashes the wrong theme

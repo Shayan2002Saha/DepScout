@@ -56,10 +56,17 @@
   --color-clear: var(--clear);
   --color-review: var(--review);
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-display: "Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
 @layer base {
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
   html {
     background: var(--bg);
     color: var(--fg);
@@ -420,4 +427,30 @@
     transform: none;
     transition: none;
   }
+}
+
+/* --- The tools marquee (DS-90) --- */
+@theme {
+  --animate-marquee: marquee 40s linear infinite;
+  @keyframes marquee {
+    from { transform: translateX(0); }
+    to { transform: translateX(-50%); }
+  }
+}
+@layer components {
+  .marquee-mask {
+    mask-image: linear-gradient(90deg, transparent, black 10%, black 90%, transparent);
+  }
+  .marquee-track:hover {
+    animation-play-state: paused;
+  }
+  .wordmark-scout {
+    background: linear-gradient(100deg, var(--headline-from), var(--headline-to));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee { animation: none !important; }
 }

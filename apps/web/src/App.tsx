@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Moon, ShieldCheck, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
+import { Logo } from "./components/Logo";
 import { type ReactNode, createContext, useContext, useState } from "react";
 import { NavLink, Outlet, type RouteObject, useNavigate } from "react-router";
 import { ApiError, MANAGER_ROLE, type Session, api } from "./api";
@@ -74,11 +75,11 @@ export function SignedIn() {
 /** The DepScout mark: a shield, and the name. */
 export function Brand() {
   return (
-    <span className="flex items-center gap-2 font-semibold tracking-tight">
-      <span className="grid h-7 w-7 place-items-center rounded-md bg-accent-soft text-accent">
-        <ShieldCheck className="h-4 w-4" aria-hidden />
+    <span className="flex items-center gap-2.5 font-display text-lg font-semibold tracking-tight">
+      <Logo className="h-8 w-8" />
+      <span>
+        Dep<span className="wordmark-scout">Scout</span>
       </span>
-      DepScout
     </span>
   );
 }

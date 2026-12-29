@@ -49,3 +49,34 @@ export function useTicker(steps: number, ms: number): number {
   }, [steps, ms]);
   return tick;
 }
+
+/** The id of the last section whose heading has scrolled past the upper part of the screen (none
+ * at the top of the page), for highlighting its link in the header. */
+export function useActiveSection(ids: readonly string[]): string | null {
+  const [active, setActive] = useState<string | null>(null);
+  const key = ids.join(",");
+  useEffect(() => {
+    const list = key.split(",");
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        let current: string | null = null;
+        for (const id of list) {
+          const top = document.getElementById(id)?.getBoundingClientRect().top;
+          if (top !== undefined && top < window.innerHeight * 0.4) current = id;
+        }
+        setActive(current);
+      });
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [key]);
+  return active;
+}
