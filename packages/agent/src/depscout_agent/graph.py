@@ -81,6 +81,10 @@ from depscout_llm.toolcalls import InvalidToolCalls, ask_with_repair, check
 MAX_RESULT_CHARS = 6000  # of one tool result, as the model sees it (DS-54)
 MAX_EVIDENCE_CHARS = 1024 * 1024  # of one result, as kept to check links against
 MAX_QUESTION = 2000
+# Rules meaning there is nothing to assess (assess_package's rules.py): the name isn't on PyPI, or
+# the release asked about isn't. The AI can't add anything, so the run ends after the rules.
+NOTHING_TO_ASSESS = frozenset({"not_on_pypi", "no_such_release"})
+
 TOKEN_BUDGET = 200_000  # per run, input and output (DS-62); None turns it off
 REPORT_RESERVE = 20_000  # planning stops when less than this is left, so the report still fits
 NOT_OFFERED = frozenset({"assess_package", *POLL_TOOLS})  # run by the graph itself, never chosen
@@ -360,6 +364,22 @@ def build_graph(
                 f"The assessment couldn't complete, so there's no outcome to rely on: {reason}",
             )
         outcome = data.get("outcome") or {}
+        floor = str(outcome.get("outcome", Outcome.NEEDS_REVIEW))
+        rules = {str(r.get("rule")) for r in data.get("reasons") or () if isinstance(r, dict)}
+        if rules & NOTHING_TO_ASSESS:
+            # The package or the release asked about doesn't exist: there's nothing for the AI to
+            # look into, so the run ends on the rules' own outcome and reason, with no plan.
+            ended = {
+                "steps": [step],
+                "floor": floor,
+                "rules_version": str(data.get("rules_version", "")),
+                "rules_reason": str(outcome.get("rationale", "")),
+            }
+            return ended | finish(
+                {**state, **ended},  # type: ignore[typeddict-item]
+                Outcome(floor),
+                str(outcome.get("rationale", "")) or "There is nothing to assess.",
+            )
         try:
             listed = await runner.list_tools()
         except Exception:  # can't list the extra tools: the model plans with none
@@ -388,7 +408,7 @@ def build_graph(
             "steps": [step],
             "tools": tools,
             "messages": messages,
-            "floor": str(outcome.get("outcome", Outcome.NEEDS_REVIEW)),
+            "floor": floor,
             "rules_version": str(data.get("rules_version", "")),
             "rules_reason": str(outcome.get("rationale", "")),
             "assessed_version": str(data.get("version") or arguments.get("version") or ""),

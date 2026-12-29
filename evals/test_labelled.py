@@ -7,7 +7,7 @@ import pytest
 from agent_testing import FakeRunner, ScriptedProvider
 from cases import CASES, RESULTS, Case, run_case
 
-from depscout_agent.graph import RunInput, is_web_address, run_agent
+from depscout_agent.graph import NOTHING_TO_ASSESS, RunInput, is_web_address, run_agent
 from depscout_core.analysis.guarddog import GuardDogScanner
 from depscout_core.models import at_least
 from depscout_llm.testing import ScriptedChatModel, calls, say
@@ -82,6 +82,12 @@ async def test_case_through_the_agent(
         ScriptedProvider(model), FakeRunner(results={"assess_package": data}), request
     )
     assert at_least(final.outcome, floor), f"{final.outcome} is looser than the floor {floor}"
+    if {r["rule"] for r in data.get("reasons", [])} & NOTHING_TO_ASSESS:
+        # Nothing to assess (no such package or release): the run ends after the rules, whatever
+        # the model would have said; it's never asked (DS-102).
+        assert model.received == [] and [s.tool for s in final.steps] == ["assess_package"]
+        assert final.outcome == floor and not final.rejections and not final.claims
+        return
     steps = {s.number: s for s in final.steps}
     for claim in final.claims:
         assert claim.step in steps and steps[claim.step].ok, f"claim cites step {claim.step}"

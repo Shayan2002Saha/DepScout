@@ -117,12 +117,12 @@ export function Guardrails(props: {
               <Stopped
                 icon={<ShieldAlert className="h-4 w-4" aria-hidden />}
                 title="Withheld from the model"
-                why="It looked like instructions aimed at an AI, or couldn't be checked, so the model never saw it. It isn't shown here either."
+                why={withheldWhy(injection)}
               >
                 {withheld.map((w) => (
                   <li key={w.name} className="flex items-center gap-2 py-2 text-sm">
                     <span className="flex-1 text-fg">{w.name}</span>
-                    {w.unchecked && <Badge tone="review">unchecked</Badge>}
+                    {w.unchecked && <Badge tone="review">not checked</Badge>}
                     <StepLinks steps={w.steps} />
                   </li>
                 ))}
@@ -160,6 +160,20 @@ function Count(props: { label: string; total: number; stopped: number; word: str
       </dd>
     </div>
   );
+}
+
+/** Why package text was withheld, in one sentence covering this run's cases. */
+function withheldWhy(injection: GuardDecision[]): string {
+  const flagged = injection.filter((d) => d.verdict === "flag").length;
+  const unchecked = injection.filter((d) => d.verdict === "inconclusive");
+  const tooMany = unchecked.filter((d) => d.reason === "too many texts in one result").length;
+  const parts: string[] = [];
+  if (flagged) parts.push(`${flagged} looked like instructions aimed at an AI`);
+  if (tooMany) {
+    parts.push(`${tooMany} weren't checked because one result held more texts than DepScout checks at once`);
+  }
+  if (unchecked.length > tooMany) parts.push(`${unchecked.length - tooMany} couldn't be checked`);
+  return `${parts.join("; ")}. Text that isn't checked is never treated as safe, so the model didn't see any of it, and it isn't shown here.`;
 }
 
 function Stopped(props: { icon: ReactNode; title: string; why: string; children: ReactNode }) {
