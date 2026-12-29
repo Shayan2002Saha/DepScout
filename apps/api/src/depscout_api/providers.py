@@ -1,12 +1,15 @@
-"""Users' own model settings, with their API keys sealed (DS-83; PLAN.md, "API key handling").
+"""Model settings, managed by admins and picked by every user (DS-83, DS-85; PLAN.md, "API key
+handling").
 
-A user adds a config (a label, a provider, a model, an address from the instance's allowlist, and
-optionally an API key), lists theirs, removes one, and names one when submitting a run.
+An admin (the realm's ``admin`` role) adds a setting (a label, a provider, a model, an address from
+the instance's allowlist, and optionally an API key), tests it, and removes it. Settings are the
+instance's, not a person's: every signed-in user sees them by name and model, and may name one
+when submitting a run. Only admins see their addresses, keys' last four characters and tests.
 
 - **The key is sealed here and never read back.** The App API wraps a fresh data key under the
   master key and encrypts the key with it (``depscout_store.secrets``); its database role can't
-  even select the encrypted columns. Only the last four characters are ever returned.
-- **Users never type an address.** A config's base URL must be on the instance's allowlist
+  even select the encrypted columns. Only the last four characters are ever returned, to admins.
+- **Nobody types an address.** A setting's base URL must be on the instance's allowlist
   (``DEPSCOUT_LLM_ALLOWED_BASE_URLS``, by default only the instance's own model server), so a run
   can't be pointed at a service inside the stack.
 - **Off unless the instance allows it** (``DEPSCOUT_LLM_ALLOW_USER_KEYS``).
@@ -29,13 +32,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from depscout_api.settings import SettingsError
 from depscout_store.secrets import MasterKey, SecretError, seal_key
-from depscout_store.tables import FINISHED_STATES, Job, ProviderConfig
+from depscout_store.tables import FINISHED_STATES, INSTANCE_OWNER, Job, ProviderConfig
 
 KNOWN = ("ollama", "openai", "anthropic")  # depscout_llm.settings.PROVIDERS
 BUILT = ("ollama", "openai")  # depscout_llm.settings.BUILT
 HOSTED = {"openai": "https://api.openai.com/v1"}  # depscout_llm.settings.HOSTED
 DEFAULT_BASE_URL = "http://ollama:11434"
-MAX_CONFIGS = 20  # per user
+MAX_CONFIGS = 20  # on the instance
 MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$"
 
 
@@ -111,19 +114,37 @@ class ConfigView(BaseModel):
     base_url: str | None
     key_last4: str | None  # the key's last four characters; the key itself is never returned
     created_at: datetime
+    # Test connection (DS-85): testing while requested is newer than tested (or nothing tested).
+    test_requested_at: datetime | None = None
+    tested_at: datetime | None = None
+    test_passed: bool | None = None
+    test_detail: str | None = None
 
 
 class ConfigList(BaseModel):
-    allowed: bool  # whether this instance lets users add their own
-    providers: list[str]  # to choose from
-    base_urls: list[str]  # to choose from
+    allowed: bool  # whether this instance has model settings at all
+    can_manage: bool  # whether the caller is an admin, who adds, tests and removes them
+    providers: list[str]  # to choose from (admins)
+    base_urls: list[str]  # to choose from (admins)
     configs: list[ConfigView]
 
 
-def view(row: Any) -> ConfigView:
+MANAGER_ROLE = "admin"  # the realm role that manages model settings (DS-85)
+
+
+def view(row: Any, manager: bool = True) -> ConfigView:
+    """A setting as the caller may see it: everything for an admin; for anyone else only what
+    they need to pick one (its name, provider and model)."""
+    if not manager:
+        return ConfigView(
+            id=row.id, label=row.label, provider=row.provider, model=row.model,
+            base_url=None, key_last4=None, created_at=row.created_at,
+        )  # fmt: skip
     return ConfigView(
         id=row.id, label=row.label, provider=row.provider, model=row.model,
         base_url=row.base_url, key_last4=row.key_last4, created_at=row.created_at,
+        test_requested_at=row.test_requested_at, tested_at=row.tested_at,
+        test_passed=row.test_passed, test_detail=row.test_detail,
     )  # fmt: skip
 
 
@@ -131,7 +152,19 @@ def view(row: Any) -> ConfigView:
 VISIBLE = (
     ProviderConfig.id, ProviderConfig.label, ProviderConfig.provider, ProviderConfig.model,
     ProviderConfig.base_url, ProviderConfig.key_last4, ProviderConfig.created_at,
+    ProviderConfig.test_requested_at, ProviderConfig.tested_at, ProviderConfig.test_passed,
+    ProviderConfig.test_detail,
 )  # fmt: skip
+INSTANCE = (ProviderConfig.scope == "instance") & (ProviderConfig.owner == INSTANCE_OWNER)
+
+ASK_TEST = text(
+    "UPDATE provider_configs SET test_requested_at = now()"
+    " WHERE id = :id AND scope = 'instance' AND owner = 'instance'"
+)
+UNASK_TEST = text(
+    "UPDATE provider_configs SET test_requested_at = NULL"
+    " WHERE id = :id AND scope = 'instance' AND owner = 'instance'"
+)
 
 
 class TooManyConfigs(Exception):
@@ -143,11 +176,13 @@ class ConfigInUse(Exception):
 
 
 class ConfigStore:
+    """The instance's model settings. Who may change them is the App API's check (admins)."""
+
     def __init__(self, engine: AsyncEngine) -> None:
         self.session = async_sessionmaker(engine, expire_on_commit=False)
 
     async def add(
-        self, owner: str, request: ConfigRequest, master: MasterKey | None, policy: ConfigPolicy
+        self, admin: str, request: ConfigRequest, master: MasterKey | None, policy: ConfigPolicy
     ) -> ConfigView:
         config_id = uuid.uuid4()
         sealed = None
@@ -157,51 +192,55 @@ class ConfigStore:
             sealed = seal_key(master, config_id, request.api_key.get_secret_value())
         base_url = policy.address(request.provider, request.base_url)
         async with self.session.begin() as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:owner, 83))"),
-                {"owner": owner},
-            )
-            count = await session.scalar(select(func.count()).where(ProviderConfig.owner == owner))
+            # One add at a time, so two can't both slip under the limit.
+            await session.execute(text("SELECT pg_advisory_xact_lock(83)"))
+            count = await session.scalar(select(func.count()).where(INSTANCE))
             if (count or 0) >= MAX_CONFIGS:
                 raise TooManyConfigs
             session.add(
                 ProviderConfig(
-                    id=config_id, scope="user", owner=owner, label=request.label,
-                    provider=request.provider, model=request.model, base_url=base_url,
+                    id=config_id, scope="instance", owner=INSTANCE_OWNER, created_by=admin,
+                    label=request.label, provider=request.provider, model=request.model,
+                    base_url=base_url,
                     encrypted_key=sealed.encrypted_key if sealed else None,
                     data_key_wrapped=sealed.data_key_wrapped if sealed else None,
                     master_key_id=sealed.master_key_id if sealed else None,
                     key_last4=sealed.last4 if sealed else None,
                 )
             )  # fmt: skip
-        found = await self.get(owner, config_id)
-        if found is None:  # just written in its owner's name: only a vanished database
+        found = await self.get(config_id)
+        if found is None:  # just written: only a vanished database
             raise LookupError("the new model setting couldn't be read back")
         return found
 
-    async def get(self, owner: str, config_id: uuid.UUID) -> ConfigView | None:
+    async def get(self, config_id: uuid.UUID, manager: bool = True) -> ConfigView | None:
         async with self.session() as session:
             row = (
                 await session.execute(
-                    select(*VISIBLE).where(
-                        ProviderConfig.id == config_id, ProviderConfig.owner == owner
-                    )
+                    select(*VISIBLE).where(ProviderConfig.id == config_id, INSTANCE)
                 )
             ).one_or_none()
-        return view(row) if row is not None else None
+        return view(row, manager) if row is not None else None
 
-    async def list(self, owner: str) -> list[ConfigView]:
+    async def list(self, manager: bool) -> list[ConfigView]:
         async with self.session() as session:
             rows = await session.execute(
                 select(*VISIBLE)
-                .where(ProviderConfig.owner == owner)
+                .where(INSTANCE)
                 .order_by(ProviderConfig.created_at, ProviderConfig.id)
             )
-            return [view(row) for row in rows.all()]
+            return [view(row, manager) for row in rows.all()]
 
-    async def remove(self, owner: str, config_id: uuid.UUID) -> bool:
-        """Delete the owner's config; refused while an unfinished run names it. Its finished
-        runs keep their snapshot of the model, and lose only the reference."""
+    async def mark_test(self, config_id: uuid.UUID, requested: bool) -> bool:
+        """Note that a test was asked for (or, if it couldn't be queued, that it wasn't)."""
+        async with self.session.begin() as session:
+            statement = ASK_TEST if requested else UNASK_TEST
+            result = await session.execute(statement, {"id": config_id})
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    async def remove(self, config_id: uuid.UUID) -> bool:
+        """Delete a setting; refused while an unfinished run (anyone's) names it. Finished runs
+        keep their snapshot of the model, and lose only the reference."""
         try:
             async with self.session.begin() as session:
                 busy = await session.scalar(
@@ -215,13 +254,15 @@ class ConfigStore:
                 await session.execute(
                     text(
                         "UPDATE jobs SET provider_config_id = NULL WHERE provider_config_id = :id"
-                        " AND owner_sub = :owner"
                     ),
-                    {"id": config_id, "owner": owner},
+                    {"id": config_id},
                 )
                 result = await session.execute(
-                    text("DELETE FROM provider_configs WHERE id = :id AND owner = :owner"),
-                    {"id": config_id, "owner": owner},
+                    text(
+                        "DELETE FROM provider_configs"
+                        " WHERE id = :id AND scope = 'instance' AND owner = 'instance'"
+                    ),
+                    {"id": config_id},
                 )
                 return int(getattr(result, "rowcount", 0) or 0) == 1
         except IntegrityError:  # a run named it between the check and the delete

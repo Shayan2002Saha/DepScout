@@ -332,8 +332,8 @@ Every DepScout setting starts with `DEPSCOUT_` (DS-60).
 
 1. Instance defaults from environment variables.
 2. Superadmin policy: allowed providers, whether user keys are permitted (an air-gapped install can forbid external APIs entirely).
-3. Team default model, set by an admin, optionally enforced.
-4. User override, where policy allows.
+3. Model settings, managed by admins (the realm's `admin` role): each is the instance's, and every user may choose one for a run (DS-85).
+4. Team defaults and per-user overrides: not built (the table keeps a scope for them).
 
 The resolved configuration is snapshotted onto the job at creation, so every report records exactly which model produced it.
 
@@ -345,15 +345,16 @@ Small models call tools less reliably than frontier APIs, so each configured mod
 
 **The Phase 3 default (DS-54, ADR-0006):** `qwen3.5:4b` through LangChain's Ollama chat model (the OpenAI-compatible client stays for other providers), with 16,384 tokens of context, native tool calls, parallel calls allowed, at most 8 steps and no thinking phase. Ollama runs with `OLLAMA_CONTEXT_LENGTH=16384`, `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, which fits the model fully on a 6 GB GPU; how many requests it answers at once is `DEPSCOUT_OLLAMA_PARALLEL` (1 by default; on the 6 GB card, 2 measured about 1.75 times the throughput for 0.4 GB more). `qwen3:8b` judged better in the spike but needs at least 8 GB of GPU memory.
 
-- A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call. In Phase 3 it's the `depscout-llm-probe` command, which the agent workers run when they start (DS-60).
+- A **Test connection** button runs a one-tool probe and records whether the model actually produces a valid tool call. The agent workers run it on their own model when they start (DS-60, `depscout-llm-probe`); an admin runs it for a model setting from the settings page, as a small task on an agent worker, the only part that can open the key (DS-85).
 - Every tool call is validated against the tool's JSON Schema before execution. On failure, the validation error goes back to the model for one repair attempt, then the job fails cleanly.
 
 ### API key handling
 
 *Phase 4 (per-user keys moved there at the Phase 3 kickoff).*
 
-- Envelope encryption: a master key encrypts a per-record data key, which encrypts the user's API key.
-- The UI shows only the last four characters; keys are never returned by the API.
+- Keys are entered by admins, with a model setting (DS-85).
+- Envelope encryption: a master key encrypts a per-record data key, which encrypts the API key.
+- The UI shows only the last four characters, and only to admins; keys are never returned by the API.
 - Redis job payloads carry a provider-config reference, never the key. The worker decrypts it in memory for the job's duration.
 - Logs redact authorization headers explicitly.
 

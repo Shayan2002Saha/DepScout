@@ -12,6 +12,7 @@
    the run's checkpoints deleted (they're only for resuming).
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -30,11 +31,12 @@ from depscout_agent_worker.records import RunRecords
 from depscout_agent_worker.settings import WorkerSettings
 from depscout_agent_worker.tokens import RunToken
 from depscout_guards.policy import Guard, GuardDecision
+from depscout_llm.probe import run_probe
 from depscout_llm.provider import ModelProvider, ProviderUnavailable, provider_from_config
 from depscout_llm.settings import LlmSettings
 from depscout_store.credentials import CredentialError
 from depscout_store.secrets import MasterKey, SecretError, open_key
-from depscout_store.tables import FINISHED_STATES
+from depscout_store.tables import FINISHED_STATES, INSTANCE_OWNER
 
 logger = logging.getLogger("depscout_agent_worker")
 
@@ -95,6 +97,9 @@ async def run_provider(context: WorkerContext, config_id: uuid.UUID | None) -> M
     config = await context.records.provider_config(config_id)
     if config is None:
         raise ConfigProblem(CONFIG_GONE)
+    if config.scope != "instance" or config.owner != INSTANCE_OWNER:
+        # Only the instance's settings, which admins manage, are used (DS-85).
+        raise ConfigProblem("the run's model setting isn't one of DepScout's own")
     key = None
     if config.encrypted_key is not None:
         if context.settings.master_key is None:
@@ -319,3 +324,39 @@ async def assessment_run(ctx: dict[str, Any], run_id: str) -> str:
         final.tokens_out,
     )
     return state if written else "stopped"
+
+
+# --- Test connection for a user's setting (DS-85) ---------------------------------------------
+
+PROBE_SECONDS = 120  # the probe's own limit; a slow first load of a local model needs a while
+
+
+def cleaned(detail: str, key: str | None) -> str:
+    """A probe's detail as stored and shown: never the key, at most 300 characters."""
+    if key:
+        detail = detail.replace(key, "[key]")
+    return detail[:300]
+
+
+async def probe_config(ctx: dict[str, Any], config_id: str) -> str:
+    """The arq task: Test connection for one setting, by its ID. Opens the key in memory (only a
+    worker can), runs the one-tool probe, and records the cleaned answer."""
+    context: WorkerContext = ctx["context"]
+    try:
+        config_uuid = uuid.UUID(config_id)
+    except ValueError:
+        logger.error("a probe message carried something other than a setting's ID")
+        return "refused"
+    key: str | None = None
+    try:
+        provider = await run_provider(context, config_uuid)
+        key = getattr(provider, "api_key", None)
+        result = await asyncio.wait_for(run_probe(provider), PROBE_SECONDS)
+        passed, detail = result.passed, f"{result.detail} ({result.seconds:g} s)"
+    except ConfigProblem as error:
+        passed, detail = False, str(error).replace("the run's ", "the ")
+    except TimeoutError:
+        passed, detail = False, f"the model didn't answer within {PROBE_SECONDS} s"
+    await context.records.record_test(config_uuid, passed, cleaned(detail, key))
+    logger.info("setting %s tested: %s", config_id, "passed" if passed else "failed")
+    return "passed" if passed else "failed"

@@ -44,8 +44,9 @@ thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report
 - Every judge decision is a typed decision with a probability, judged against versioned policy
   thresholds, and stored with the run (`guard_decisions`) with its policy version. The input and
   tool-call guards are rules (DS-82): a tool call must name the run's own package.
-- Per-user API keys: envelope encryption, never returned (last four characters only), never in a
-  queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
+- Model settings with API keys: the instance's, managed by the realm `admin` role, picked by every
+  user (DS-85); envelope encryption, never returned (last four characters only, to admins), never
+  in a queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
   against Ollama's `/v1`); never LiteLLM.
 - Not in the plan: LLM evals (DeepEval-style) and observability (dropped 2026-12-27, DS-72); the
   labelled set (`evals/`) stays as tests.

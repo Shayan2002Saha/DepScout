@@ -240,12 +240,18 @@ class FakeQueue:
     """Stands in for arq: records the run IDs it was given, or fails when told to."""
 
     queued: list[uuid.UUID] = field(default_factory=list)
+    probes: list[uuid.UUID] = field(default_factory=list)  # Test connection requests (DS-85)
     fail: bool = False
 
     async def enqueue(self, run_id: uuid.UUID) -> None:
         if self.fail:
             raise ConnectionError("Redis unavailable")
         self.queued.append(run_id)
+
+    async def enqueue_probe(self, config_id: uuid.UUID) -> None:
+        if self.fail:
+            raise ConnectionError("Redis unavailable")
+        self.probes.append(config_id)
 
 
 @dataclass

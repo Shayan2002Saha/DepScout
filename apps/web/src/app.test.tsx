@@ -187,3 +187,109 @@ test("no slow-model note while the model is still in its first seconds", async (
   expect(screen.getByText(/· \d s/)).toBeTruthy();
   expect(screen.queryByText(/while the model loads/)).toBeNull();
 });
+
+// --- Model settings (DS-85) -----------------------------------------------------------------
+
+const CONFIG = {
+  id: "cfg-1", label: "Ollama over /v1", provider: "openai", model: "qwen3.5:4b",
+  base_url: "http://ollama:11434/v1", key_last4: "9712", created_at: "2026-12-29T10:00:00Z",
+  test_requested_at: null, tested_at: null, test_passed: null, test_detail: null,
+};
+const POLICY = {
+  allowed: true, can_manage: true, providers: ["ollama", "openai"],
+  base_urls: ["http://ollama:11434/v1"],
+};
+const ADMIN = { ...SESSION, user: { ...SESSION.user, name: "dev-admin", roles: ["admin"] } };
+const USERS_VIEW = { allowed: true, can_manage: false, providers: [], base_urls: [] };
+
+test("the settings page lists settings by their last four characters only", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", { body: { ...POLICY, configs: [CONFIG] } });
+  show("/settings");
+  expect(await screen.findByText("Ollama over /v1")).toBeTruthy();
+  expect(screen.getByText("…9712")).toBeTruthy();
+  expect(screen.getByText("Not tested")).toBeTruthy();
+});
+
+test("a key is sent once, with the CSRF token, and leaves the page once saved", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", { body: { ...POLICY, configs: [] } });
+  answer("POST /api/provider-configs", { status: 201, body: CONFIG });
+  show("/settings");
+  fireEvent.change(await screen.findByLabelText(/Name/), { target: { value: "Ollama over /v1" } });
+  fireEvent.change(screen.getByLabelText(/Provider/), { target: { value: "openai" } });
+  fireEvent.change(screen.getByLabelText(/^Model/), { target: { value: "qwen3.5:4b" } });
+  fireEvent.change(screen.getByLabelText(/Address/), {
+    target: { value: "http://ollama:11434/v1" },
+  });
+  const key = screen.getByLabelText(/API key/) as HTMLInputElement;
+  expect(key.type).toBe("password");
+  fireEvent.change(key, { target: { value: "sk-dummy-secret" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add setting" }));
+  await waitFor(() => expect(key.value).toBe(""));
+  const sent = requests.find((r) => r.path === "/api/provider-configs" && r.init?.method === "POST")!;
+  expect(new Headers(sent.init?.headers).get("x-csrf-token")).toBe("csrf-123");
+  expect(JSON.parse(String(sent.init?.body))).toEqual({
+    label: "Ollama over /v1", provider: "openai", model: "qwen3.5:4b",
+    base_url: "http://ollama:11434/v1", api_key: "sk-dummy-secret",
+  });
+  expect(JSON.stringify(window.localStorage)).not.toContain("sk-dummy");
+  expect(JSON.stringify(window.sessionStorage)).not.toContain("sk-dummy");
+});
+
+test("testing a setting waits for the worker's answer, then shows it", async () => {
+  const asked = { ...CONFIG, test_requested_at: "2026-12-29T10:01:00Z" };
+  const answered = { ...asked, tested_at: "2026-12-29T10:01:05Z", test_passed: true,
+                     test_detail: "a valid call to add(a=2, b=3) (1.2 s)" };  // fmt: skip
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs",
+         { body: { ...POLICY, configs: [CONFIG] } },
+         { body: { ...POLICY, configs: [asked] } },
+         { body: { ...POLICY, configs: [answered] } });
+  answer("POST /api/provider-configs/cfg-1/test", { status: 202, body: asked });
+  show("/settings");
+  fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+  expect(await screen.findByText("Testing…")).toBeTruthy();
+  expect(await screen.findByText("Works")).toBeTruthy();
+});
+
+test("where there are no model settings, the page says so", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", {
+    body: { allowed: false, can_manage: false, providers: [], base_urls: [], configs: [] },
+  });
+  show("/settings");
+  expect(await screen.findByText(/has no other model settings/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Add setting" })).toBeNull();
+});
+
+test("only admins see the settings link and manage settings", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, configs: [] } });
+  show("/settings");
+  expect(await screen.findByText(/managed by DepScout's admins/)).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Model settings" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add setting" })).toBeNull();
+});
+
+test("an admin sees the settings link", async () => {
+  answer("GET /api/session", { body: ADMIN });
+  answer("GET /api/provider-configs", { body: { ...POLICY, configs: [] } });
+  show("/");
+  expect(await screen.findByRole("link", { name: "Model settings" })).toBeTruthy();
+});
+
+test("any user can ask with one of the shared settings", async () => {
+  answer("GET /api/session", { body: SESSION });
+  const named = { ...CONFIG, base_url: null, key_last4: null };
+  answer("GET /api/provider-configs", { body: { ...USERS_VIEW, configs: [named] } });
+  answer("POST /api/runs", { status: 202, body: { ...RUN, state: "queued", finished_at: null } });
+  answer(`GET /api/runs/${RUN.id}`, { body: { ...RUN, state: "queued", finished_at: null } });
+  show("/");
+  fireEvent.change(await screen.findByLabelText(/PyPI package/), { target: { value: "idna" } });
+  fireEvent.change(await screen.findByLabelText(/^Model/), { target: { value: "cfg-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Assess" }));
+  await screen.findByText("Queued");
+  const sent = requests.find((r) => r.path === "/api/runs" && r.init?.method === "POST")!;
+  expect(JSON.parse(String(sent.init?.body)).provider_config_id).toBe("cfg-1");
+});

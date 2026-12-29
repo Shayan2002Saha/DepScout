@@ -48,6 +48,15 @@ class ProbeResult:
     detail: str
 
 
+def failure(error: Exception) -> str:
+    """What went wrong, without the error's own text: providers quote the API key in theirs
+    ("Incorrect API key provided: sk-..."), so only the kind and HTTP status are kept (DS-85)."""
+    status = getattr(error, "status_code", None) or getattr(
+        getattr(error, "response", None), "status_code", None
+    )
+    return f"{type(error).__name__}" + (f" (HTTP {status})" if isinstance(status, int) else "")
+
+
 async def run_probe(provider: ModelProvider) -> ProbeResult:
     started = time.monotonic()
 
@@ -64,9 +73,7 @@ async def run_probe(provider: ModelProvider) -> ProbeResult:
             ]
         )
     except Exception as error:  # unreachable server, missing model, timeout: a failed probe
-        return result(
-            False, f"the model couldn't be asked: {type(error).__name__}: {str(error)[:200]}"
-        )
+        return result(False, f"the model couldn't be asked: {failure(error)}")
     calls = getattr(answer, "tool_calls", [])
     if not calls:
         return result(False, "the model answered without calling the tool")

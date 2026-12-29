@@ -36,6 +36,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from depscout_api.oidc import Oidc, OidcError, SessionEnded, Tokens, new_secret
 from depscout_api.providers import (
+    MANAGER_ROLE,
     ConfigInUse,
     ConfigList,
     ConfigPolicy,
@@ -70,6 +71,7 @@ LOGIN_COOKIE = "__Host-depscout_login"
 CSRF_HEADER = "x-csrf-token"
 RENEW_BEFORE = 30  # seconds: renew the access token a little before it expires
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+TESTS_PER_MINUTE = 5  # Test connection, per user (DS-85)
 SIGNED_OUT_MESSAGE = (
     "You're still signed in to DepScout in this browser. To sign out completely, use your "
     "account page."
@@ -351,7 +353,7 @@ def create_app(
             logger.warning("agent token exchange failed: %s", error)
             raise HTTPException(503, "the sign-in service is unavailable") from None
         sealed = seal(run_key, run_id, credential)
-        await check_config(session.subject, body.provider_config_id)
+        await check_config(body.provider_config_id)
         try:
             job = await store.submit(run_id, session.identity(), body, session.sign_in_ref,
                                      sealed, settings.active_runs)  # fmt: skip
@@ -434,18 +436,30 @@ def create_app(
         updated = await store.get(run_id, caller)
         return summary(updated or job, caller)
 
-    # --- Users' own model settings (DS-83) ------------------------------------------------------
+    # --- Model settings: admins manage, everyone picks (DS-83, DS-85) --------------------------
 
     def config_store() -> ConfigStore:
         if configs is None:
             raise HTTPException(503, "model settings aren't available on this server")
         return configs
 
-    async def check_config(subject: str, config_id: uuid.UUID | None) -> None:
-        """A run may name only one of its owner's own configs, still allowed here."""
+    def is_manager(session: WebSession) -> bool:
+        return MANAGER_ROLE in session.roles
+
+    def managing(session: WebSession) -> ConfigStore:
+        """The store, for an admin on an instance that has model settings at all."""
+        store = config_store()
+        if not is_manager(session):
+            raise HTTPException(403, "only DepScout's admins manage model settings")
+        if not config_policy.allow_user_keys:
+            raise HTTPException(403, "this instance doesn't have model settings")
+        return store
+
+    async def check_config(config_id: uuid.UUID | None) -> None:
+        """A run may name any of the instance's settings, while the instance still allows it."""
         if config_id is None:
             return
-        config = await config_store().get(subject, config_id)
+        config = await config_store().get(config_id)
         if config is None:
             raise HTTPException(404, "no model setting with this ID")
         if problem := config_policy.problem(config.provider, config.base_url):
@@ -453,35 +467,65 @@ def create_app(
 
     @router.get("/api/provider-configs")
     async def list_configs(session: Annotated[WebSession, Depends(signed_in)]) -> ConfigList:
+        manager = is_manager(session)
+        allowed = config_policy.allow_user_keys
         return ConfigList(
-            allowed=config_policy.allow_user_keys,
-            providers=list(config_policy.providers()),
-            base_urls=list(config_policy.base_urls()),
-            configs=await config_store().list(session.subject),
+            allowed=allowed,
+            can_manage=manager and allowed,
+            providers=list(config_policy.providers()) if manager else [],
+            base_urls=list(config_policy.base_urls()) if manager else [],
+            configs=await config_store().list(manager) if allowed else [],
         )
 
     @router.post("/api/provider-configs", status_code=201)
     async def add_config(
         body: ConfigRequest, session: Annotated[WebSession, Depends(csrf_checked)]
     ) -> ConfigView:
-        store = config_store()
-        if not config_policy.allow_user_keys:
-            raise HTTPException(403, "this instance doesn't allow users' own model settings")
+        store = managing(session)
         if problem := config_policy.problem(body.provider, body.base_url):
             raise HTTPException(400, problem)
         try:
             return await store.add(session.subject, body, master, config_policy)
         except TooManyConfigs:
-            raise HTTPException(409, "you have too many model settings; remove one") from None
+            raise HTTPException(409, "there are too many model settings; remove one") from None
         except SecretError:
             raise HTTPException(503, "API keys can't be stored on this server") from None
+
+    @router.post("/api/provider-configs/{config_id}/test", status_code=202)
+    async def test_config(
+        config_id: uuid.UUID, session: Annotated[WebSession, Depends(csrf_checked)]
+    ) -> ConfigView:
+        store = managing(session)
+        if queue is None:
+            raise HTTPException(503, "tests aren't available on this server")
+        refusal = await limiter.hit(
+            [(f"{user_key(session.subject)}:config-tests", Limit(TESTS_PER_MINUTE, 60))]
+        )
+        if refusal is not None:
+            raise HTTPException(
+                429,
+                f"too many tests: {refusal.limit.describe()} per admin",
+                headers={"Retry-After": str(refusal.retry_after)},
+            )
+        if not await store.mark_test(config_id, requested=True):
+            raise HTTPException(404, "no model setting with this ID")
+        try:
+            await queue.enqueue_probe(config_id)
+        except Exception as error:  # Redis down: the setting mustn't show "testing" for ever
+            logger.warning("test couldn't be queued: %s", type(error).__name__)
+            await store.mark_test(config_id, requested=False)
+            raise HTTPException(503, "the test couldn't be queued; try again") from None
+        config = await store.get(config_id)
+        if config is None:
+            raise HTTPException(404, "no model setting with this ID")
+        return config
 
     @router.delete("/api/provider-configs/{config_id}", status_code=204)
     async def remove_config(
         config_id: uuid.UUID, session: Annotated[WebSession, Depends(csrf_checked)]
     ) -> Response:
         try:
-            removed = await config_store().remove(session.subject, config_id)
+            removed = await managing(session).remove(config_id)
         except ConfigInUse:
             raise HTTPException(409, "a run that hasn't finished uses this setting") from None
         if not removed:
