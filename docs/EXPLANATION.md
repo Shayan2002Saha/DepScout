@@ -74,6 +74,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    7. [Connect your client (DS-95)](#87-connect-your-client-ds-95)
    8. [The secret scan before release (DS-97)](#88-the-secret-scan-before-release-ds-97)
    9. [Publishing images and the release (DS-98, DS-99)](#89-publishing-images-and-the-release-ds-98-ds-99)
+   10. [The Phase 5 gate (DS-96)](#810-the-phase-5-gate-ds-96)
 9. [Testing and labelled packages](#9-testing-and-labelled-packages)
    1. [The labelled set](#91-the-labelled-set)
    2. [How the MCP server is tested](#92-how-the-mcp-server-is-tested)
@@ -6358,6 +6359,33 @@ the release.
 `DEPSCOUT_VERSION` (`latest` by default), so a fresh clone starts without building anything.
 `docker compose up --build` still builds everything from source, and if the images can't be pulled,
 Compose builds them instead.
+
+### 8.10 The Phase 5 gate (DS-96)
+
+*Built in DS-96.* The gate asks whether the web app works for everyone, and whether a newcomer can
+use it without help.
+
+**Accessibility, measured in a real browser.** A Playwright suite (`apps/web/e2e`, `./e2e.sh`)
+opens every page (landing, Ask, Runs, the run page, model settings, Connect) in both themes, at
+desktop and phone width, and runs **axe**, an automated accessibility checker, against WCAG 2.1 A
+and AA. The bar is no serious or critical violation, and nothing wider than a phone's screen. It
+needs a real browser because colour contrast can only be measured where colours are actually drawn.
+The App API is faked in the tests, so no stack is needed and nothing leaves the machine. It also
+checks the keyboard: Sign in is reached with Tab and shows where the focus is, a package can be
+asked about without a mouse, and a team admin's search works by keyboard. It runs in CI on every
+pull request, in the pinned Playwright image.
+
+**The journeys, on a running stack.** `apps/web/live-gate.sh` signs in for real through Keycloak and
+walks the two journeys: a first-time user goes from the landing page to a report (Sign in, a "Try
+one" example, Assess, the report in about 20 seconds), and a team admin finds that run by searching
+for the member and the package. It reads the test accounts' passwords from `.env` without printing
+them and saves screenshots as the record. It isn't in CI, because it needs the stack, the model and
+the internet.
+
+**What it found.** Lists holding icons where only terms belong, a faint label below the contrast
+minimum, and code boxes that scrolled but couldn't be reached by keyboard (they now wrap). The live
+journey also found a real bug: the claim guard numbers claims from 1, the page assumed 0, so a
+report's first claim lost its verdict. All were fixed before the gate passed.
 
 ## 9. Testing and labelled packages
 

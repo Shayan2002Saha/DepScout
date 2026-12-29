@@ -67,7 +67,7 @@ export function Report({ runId, decisions = [] }: { runId: string; decisions?: G
   const floor = OUTCOMES[r.floor];
   const stricter = r.outcome !== r.floor;
   const claimCheck = (index: number) =>
-    decisions.find((d) => d.guard === "claim" && d.target === `claim ${index}`);
+    decisions.find((d) => d.guard === "claim" && d.target === `claim ${index + 1}`); // numbered from 1
 
   return (
     <section aria-labelledby="report" className="grid gap-4">
@@ -75,7 +75,7 @@ export function Report({ runId, decisions = [] }: { runId: string; decisions?: G
       <div className={cn("flex gap-4 rounded-2xl border p-5", PANEL[outcome?.tone ?? "review"])}>
         <span className="mt-0.5">{outcome?.icon}</span>
         <div className="min-w-0">
-          <p className="m-0 text-xs font-medium tracking-widest uppercase opacity-80">Outcome</p>
+          <p className="m-0 text-xs font-medium tracking-widest uppercase">Outcome</p>
           <p className="m-0 mt-1 text-2xl font-semibold">{outcome?.label ?? r.outcome}</p>
           <p className="m-0 mt-1 text-sm text-fg">{outcome?.note}</p>
           <p className="m-0 mt-3 text-sm text-muted">

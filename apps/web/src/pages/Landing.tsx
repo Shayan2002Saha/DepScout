@@ -341,8 +341,10 @@ function Outcome(props: { tone: "avoid" | "caution" | "review" | "clear"; name: 
   const tone = TONE[props.tone]!;
   return (
     <div className="spotlight rounded-2xl border border-line bg-panel p-6 [box-shadow:var(--card-shadow)]" onMouseMove={followMouse}>
-      <span className={cn("grid h-10 w-10 place-items-center rounded-xl ring-1", tone.chip)}>{tone.icon}</span>
-      <dt className="mt-5"><Badge tone={props.tone} className="font-mono">{props.name}</Badge></dt>
+      <dt>
+        <span className={cn("grid h-10 w-10 place-items-center rounded-xl ring-1", tone.chip)}>{tone.icon}</span>
+        <Badge tone={props.tone} className="mt-5 font-mono">{props.name}</Badge>
+      </dt>
       <dd className="m-0 mt-3 text-sm leading-relaxed text-muted">{props.children}</dd>
     </div>
   );
