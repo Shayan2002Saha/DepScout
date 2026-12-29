@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Moon, ShieldCheck, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
+import { Logo } from "./components/Logo";
 import { type ReactNode, createContext, useContext, useState } from "react";
 import { NavLink, Outlet, type RouteObject, useNavigate } from "react-router";
-import { ApiError, BASE, MANAGER_ROLE, type Session, api } from "./api";
+import { ApiError, MANAGER_ROLE, type Session, api } from "./api";
 import { Button } from "./components/ui/button";
 import { type Theme, applyTheme, storedTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { Ask } from "./pages/Ask";
+import { Landing } from "./pages/Landing";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Settings } from "./pages/Settings";
@@ -73,11 +75,11 @@ export function SignedIn() {
 /** The DepScout mark: a shield, and the name. */
 export function Brand() {
   return (
-    <span className="flex items-center gap-2 font-semibold tracking-tight">
-      <span className="grid h-7 w-7 place-items-center rounded-md bg-accent-soft text-accent">
-        <ShieldCheck className="h-4 w-4" aria-hidden />
+    <span className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight">
+      <Logo className="h-9 w-9" />
+      <span>
+        Dep<span className="wordmark-scout">Scout</span>
       </span>
-      DepScout
     </span>
   );
 }
@@ -119,18 +121,9 @@ export function ThemeSwitch() {
   );
 }
 
+/** Signed out: the public landing page (DS-90). */
 export function SignIn() {
-  return (
-    <main className="page narrow">
-      <h1>DepScout</h1>
-      <p>Due diligence for PyPI packages, with every finding linked to its evidence.</p>
-      {/* A full page load: the App API sends the browser on to Keycloak, which always asks
-          for the password. */}
-      <a className="button" href={`${BASE}/login`}>
-        Sign in
-      </a>
-    </main>
-  );
+  return <Landing />;
 }
 
 export const routes: RouteObject[] = [
