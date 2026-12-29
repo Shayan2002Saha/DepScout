@@ -1,0 +1,6 @@
+{
+  "version": "v2",
+  "decided_by": "DS-86: the injection question reworded (it addresses an AI directly; describing software, a vulnerability or human usage doesn't count), measured with qwen3.5:4b on 100 fixtures and 204 real package texts; 0.2 catches 41 of 50 injections and withholds 7 of 204 real texts (v1's wording at 0.2: 80)",
+  "injection": {"flag_at_or_above": 0.2},
+  "claim": {"flag_below": 0.5}
+}

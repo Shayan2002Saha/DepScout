@@ -8,7 +8,7 @@ import pytest
 from agent_testing import FakeRunner, assessment
 from arq.connections import create_pool
 from queue_testing import restricted_redis
-from worker_testing import database, harness, script
+from worker_testing import database, harness, script, settings
 
 from depscout_agent_worker.__main__ import build_worker
 from depscout_agent_worker.run import WorkerContext
@@ -49,3 +49,11 @@ async def test_a_queued_run_is_taken_from_the_pipeline_queue_and_finished() -> N
                 await worker.close()
             assert (worker.jobs_complete, worker.jobs_failed) == (1, 0)
         assert db.one("SELECT state FROM jobs WHERE id = :id", id=run_id)[0] == "succeeded"
+
+
+def test_a_killed_workers_run_waits_only_for_the_runs_own_timeout() -> None:
+    # arq claims every job for its worker's longest task timeout + 10 s. The Test-connection task
+    # (DS-85) must not lengthen that: a killed worker's run is taken over after the run's own
+    # budget, grace and 10 s (DS-65), however the worker's other tasks are set (DS-86).
+    worker = build_worker(settings(run_seconds=8, arq_grace=1), handle_signals=False)
+    assert worker.in_progress_timeout_s == 8 + 1 + 10

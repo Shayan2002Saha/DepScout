@@ -23,7 +23,6 @@ from psycopg_pool import AsyncConnectionPool
 
 from depscout_agent_worker.records import RunRecords
 from depscout_agent_worker.run import (
-    PROBE_SECONDS,
     RUN_TRIES,
     WorkerContext,
     assessment_run,
@@ -130,8 +129,11 @@ def build_worker(
     return Worker(
         functions=[
             func(assessment_run, name=PIPELINE_TASK, timeout=timeout, max_tries=RUN_TRIES + 1),
-            # Test connection (DS-85): one try; a lost probe is simply asked for again.
-            func(probe_config, name=PROBE_TASK, timeout=PROBE_SECONDS + 30, max_tries=1),
+            # Test connection (DS-85): one try; a lost probe is simply asked for again. Its arq
+            # timeout is the run's: arq claims every job for its longest task's timeout + 10 s,
+            # so a longer one would make a killed worker's run wait longer (DS-86). The probe
+            # stops itself after PROBE_SECONDS anyway.
+            func(probe_config, name=PROBE_TASK, timeout=timeout, max_tries=1),
         ],
         queue_name=PIPELINE_QUEUE,
         redis_settings=redis_settings(settings.redis_url, settings.redis_ca),

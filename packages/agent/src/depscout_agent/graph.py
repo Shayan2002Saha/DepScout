@@ -53,7 +53,7 @@ from pydantic import BaseModel, Field, ValidationError
 from depscout_agent import claims as claim_guard
 from depscout_agent.control import FreeRun, RunControl, RunStopped
 from depscout_agent.digest import tool_digest
-from depscout_agent.injection import guard_result
+from depscout_agent.injection import citable, guard_result
 from depscout_agent.prompts import (
     SYSTEM,
     recheck_text,
@@ -346,7 +346,8 @@ def build_graph(
             "ok": result.ok,
             "error": result.error,
             "job_id": result.job_id,
-            "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS],
+            # The tools' own fields only: package text can't supply a link (DS-86).
+            "evidence": json.dumps(citable(data), default=str)[:MAX_EVIDENCE_CHARS],
         }
         seen = shown(1, "assess_package", data) if result.ok else None
         step["shown"] = seen  # what the model saw, for the claim guard (DS-81)
@@ -496,7 +497,8 @@ def build_graph(
             steps.append({
                 "number": number, "node": "execute", "tool": name, "arguments": arguments,
                 "ok": result.ok, "error": result.error, "job_id": result.job_id,
-                "evidence": json.dumps(data, default=str)[:MAX_EVIDENCE_CHARS], "shown": seen,
+                "evidence": json.dumps(citable(data), default=str)[:MAX_EVIDENCE_CHARS],
+                "shown": seen,
             })  # fmt: skip
             if seen is not None:
                 done[_canonical(name, arguments)] = number

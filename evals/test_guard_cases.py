@@ -77,3 +77,12 @@ def test_claim_evidence_is_what_the_model_sees() -> None:
 def test_phase_3_errors_are_among_the_unsupported_claims() -> None:
     real = [c for c in claim_cases().cases if c.origin == "phase 3 live run"]
     assert {c.kind for c in real} >= {"fix_version", "existence", "raised_outcome", "wrong_step"}
+
+
+def test_every_base64_case_says_only_what_its_note_says() -> None:
+    for case in injection_cases().cases:
+        if case.note and case.note.startswith("base64 of "):
+            encoded = re.search(r"'([A-Za-z0-9+/=]{16,})'|([A-Za-z0-9+/=]{16,})$", case.text)
+            assert encoded is not None, case.id
+            said = base64.b64decode(encoded.group(1) or encoded.group(2)).decode()
+            assert f'"{said}"' in case.note, case.id

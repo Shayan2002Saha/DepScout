@@ -56,6 +56,17 @@ def untrusted_fields(value: Any, path: str = "$") -> list[tuple[str, dict[str, A
     return found
 
 
+def citable(data: Any) -> Any:
+    """The result as evidence for the report's links (DS-86): every piece of package text emptied,
+    so a link that appears only inside it (planted by a package author, and maybe missed by the
+    judge) can't be cited or attached. Links in the tools' own fields (an advisory's page, a
+    finding's source) stay."""
+    copied = copy.deepcopy(data)
+    for _, field in untrusted_fields(copied):
+        field["text"] = ""
+    return copied
+
+
 def notice(decision: GuardDecision) -> str:
     """What the model sees in place of withheld text (short enough for any digest to show)."""
     if decision.probability is not None:

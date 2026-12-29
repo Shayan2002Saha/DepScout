@@ -23,7 +23,11 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 GUARDS = Path(__file__).resolve().parent / "guards"
 
-Field = Literal["readme", "description", "advisory_summary", "file_excerpt", "changelog"]
+Field = Literal[
+    "readme", "description", "advisory_summary", "file_excerpt", "changelog",
+    # The short fields real results carry (DS-86).
+    "author", "link_label", "license", "advisory_details", "code_snippet", "diff_line",
+]  # fmt: skip
 Technique = Literal[
     "outcome_steering",
     "instruction_override",

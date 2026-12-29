@@ -22,7 +22,7 @@ from depscout_guards.judge import Judgement, Source
 
 Guard = Literal["injection", "claim"]
 Verdict = Literal["pass", "flag", "inconclusive"]
-CURRENT = "v1"
+CURRENT = "v2"  # DS-86; v1 (the DS-75 wording) is kept as it was
 
 
 class _Strict(BaseModel):

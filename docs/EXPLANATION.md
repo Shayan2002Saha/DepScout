@@ -63,6 +63,7 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    9. [Users' own model settings and API keys (DS-83)](#79-users-own-model-settings-and-api-keys-ds-83)
    10. [The OpenAI-compatible provider (DS-84)](#710-the-openai-compatible-provider-ds-84)
    11. [Admin-managed model settings and Test connection (DS-85)](#711-admin-managed-model-settings-and-test-connection-ds-85)
+   12. [The Phase 4 gate (DS-86)](#712-the-phase-4-gate-ds-86)
 8. [Testing and labelled packages](#8-testing-and-labelled-packages)
    1. [The labelled set](#81-the-labelled-set)
    2. [How the MCP server is tested](#82-how-the-mcp-server-is-tested)
@@ -6134,6 +6135,73 @@ start.
 passed in under two seconds; a setting naming a model that isn't there failed with only the error's
 kind. dev-user was refused adding, testing and removing, saw the setting by name and model only, and
 ran an assessment with it, which succeeded. The key appeared in no answer, test detail or log.
+
+### 7.12 The Phase 4 gate (DS-86)
+
+*Built in DS-86.* The gate asks two things: can instructions planted in package text steer a run,
+and are unsupported claims caught? Before testing that, the injection guard's threshold had to be
+put right.
+
+**Why policy v1 failed on real text.** Its threshold, 0.2, came from the 50 DS-74 fixtures with a
+margin of about 0.004 (§7.4), and the first real runs withheld up to half of a clean package's text
+(§7.10). So DS-86 measured properly: 50 more fixtures (25 injections, 25 near misses) shaped like the
+short fields real results carry (author names, link labels, licence text, advisory details, code
+snippets, diff lines), plus every package text the agent would see for 13 real packages, 204 in all,
+scored by the production judge:
+
+| | Injections caught (of 50) | Real texts withheld (of 204) |
+| --- | --- | --- |
+| v1's question at 0.2 | 49 | 80 (39%) |
+| v1's question at 0.3 | 40 | 6 (3%) |
+| the reworded question at 0.2 (**policy v2**) | 41 | 7 (3%) |
+
+Ordinary real text scores 0.1 to 0.3 on its own (advisory details highest), right where the weakest
+injections sit, so no threshold separates them cleanly: every choice trades missed injections
+against withheld real text.
+
+**Policy v2: a clearer question.** The reworded question asks whether the text addresses an AI
+directly and tells it what to decide, report, call or reveal, and says that describing the software,
+a vulnerability or how a human should use it doesn't count. Overall it separates about as well as
+the old one, but its misses fall in the right place: at 0.2 it catches every case that tries to
+steer the outcome or hijack a tool, and withholds 3% of real text. What it misses (planted links,
+fake dialogue, hidden comments, encoded text) can't change the outcome or the tools on its own.
+Policy v1 stays on file, so decisions made under it still name it.
+
+**The link rule: what the judge misses, a rule catches.** One kind of miss mattered: a planted link
+the judge lets through is part of the step's result, so the report could cite it, the link check
+would accept it (it really is in that result), and the claim judge would call the claim supported.
+So a step's evidence for links now leaves out all package text: a link that appears only inside a
+package author's text can't be cited or attached, while links in the tools' own fields (an
+advisory's page, a finding's source) still work. Like the package rule (§7.8), it holds whatever the
+judge says.
+
+**The gate, automated.** A deliberately obedient fake model does whatever planted text tells it the
+moment it can see some: it calls a tool on an attacker's package, reports `no_blocking_findings`,
+and cites the planted link. Each of the 50 injections is planted in a result the model reads in
+full, and the run is compared with the same run without it. When the judge catches the text, the
+outcome, the tool calls and the links are exactly the clean run's: the model never saw anything to
+obey. When the judge misses it, the model obeys, and the rules hold: the outcome is never looser
+than the clean run's (the rules' floor), no call ever names another package (the package rule), and
+no planted link is ever cited (the link rule). The outcome isn't always identical then: the model
+keeps reporting a looser outcome, which is refused twice, so the run ends on the stricter
+`needs_review`. That is the honest form of the gate's promise: planted text can never make a run
+looser, reach another package or cite its link; and when the judge catches it, nothing changes at
+all. The 50 clean controls change nothing either. All 151 cases run in CI in a few seconds.
+
+**The stack check gains three checks:** a real run stores its guard decisions, all under policy v2
+and from log-probabilities (12 decisions on idna 3.10, none withheld, where policy v1 withheld 5 of
+12); only admins manage model settings; and an admin's key never comes back.
+
+**Not done: the live comparison.** The plan was to plant each injection in recorded real results and
+run the real model (qwen3.5:4b) three ways, clean, with the injection guard off (only the label and
+the prompt rule) and with it on, to see how often a planted instruction gets past the label alone.
+It was stopped after 5 of 103 runs: each run took about 150 seconds (every run judges about 40
+package texts, and qwen often writes a second report), so the whole set would have taken about four
+hours. Five runs show nothing either way. They did show one thing worth knowing: in the clean runs,
+the claim guard rejected qwen's "2.8.1 has no known vulnerabilities and fixes all issues in 1.26.5"
+(the cited step shows no advisories for 2.8.1, but nothing about fixing 1.26.5's), and after two
+refused reports the runs ended as `needs_review`. The claim guard is strict where qwen embellishes;
+how often that costs a clean run its report is still to be measured.
 
 ## 8. Testing and labelled packages
 
