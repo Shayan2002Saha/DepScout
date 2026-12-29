@@ -9,7 +9,7 @@ export const STATES: { value: string; label: string; tone: Tone }[] = [
   { value: "running", label: "Running", tone: "accent" },
   { value: "waiting_on_tool", label: "Running a check", tone: "accent" },
   { value: "guarding", label: "Checking the report", tone: "accent" },
-  { value: "succeeded", label: "Finished", tone: "neutral" },
+  { value: "succeeded", label: "Finished", tone: "clear" },
   { value: "needs_review", label: "Needs review", tone: "review" },
   { value: "failed", label: "Failed", tone: "avoid" },
   { value: "cancelled", label: "Cancelled", tone: "neutral" },
