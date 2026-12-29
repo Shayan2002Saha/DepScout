@@ -58,6 +58,7 @@ from depscout_api.runs import (
     Scope,
     StepView,
     TooManyRuns,
+    model_used,
     summary,
 )
 from depscout_api.sessions import LOGIN_SECONDS, PendingLogin, Sessions, WebSession
@@ -432,6 +433,7 @@ def create_app(
         has_report = report is not None
         return RunDetail(
             **summary(job, caller, report.outcome if report else None).model_dump(),
+            model=model_used(job.model_config_snapshot),
             steps=steps,
             guard_decisions=await store.guard_decisions(run_id),
             has_report=has_report,
