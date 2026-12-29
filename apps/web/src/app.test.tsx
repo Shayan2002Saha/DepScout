@@ -448,3 +448,26 @@ test("a guard that couldn't decide never reads as clean", async () => {
   expect(within(panel).getByText("Withheld from the model")).toBeTruthy();
   expect(screen.getByText("Waiting for the first step…")).toBeTruthy();
 });
+
+test("a run's ending is told in plain words, never the agent's own message", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: {
+      ...RUN, state: "needs_review", finished_at: RUN.created_at,
+      state_reason: "invalid report: submit_report: claims/2/source_url: None is not of type 'string'",
+    },
+  });
+  show(`/runs/${RUN.id}`);
+  expect(await screen.findByText(/The AI's report didn't pass DepScout's checks/)).toBeTruthy();
+  expect(screen.queryByText(/submit_report|source_url/)).toBeNull();
+});
+
+test("a run out of time says so plainly", async () => {
+  answer("GET /api/session", { body: SESSION });
+  answer(`GET /api/runs/${RUN.id}`, {
+    body: { ...RUN, state: "needs_review", finished_at: RUN.created_at,
+            state_reason: "the run's time budget was used up" },
+  });
+  show(`/runs/${RUN.id}`);
+  expect(await screen.findByText(/It ran out of time, so the outcome rests on/)).toBeTruthy();
+});

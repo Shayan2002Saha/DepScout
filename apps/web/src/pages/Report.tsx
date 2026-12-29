@@ -92,8 +92,7 @@ export function Report({ runId, decisions = [] }: { runId: string; decisions?: G
         <div role="note" className="flex gap-3 rounded-xl border border-caution/40 bg-caution/10 p-4 text-sm">
           <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-caution" aria-hidden />
           <p className="m-0 text-fg">
-            The model's report didn't pass DepScout's checks twice (a claim its evidence didn't
-            show, a link not in the cited step, or an outcome below the rules), so this rests on the
+            The AI's report didn't pass DepScout's checks, so the outcome rests on DepScout's fixed
             rules alone.
           </p>
         </div>

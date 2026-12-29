@@ -8,6 +8,7 @@ import { Guardrails } from "../components/run/Guardrails";
 import { Badge, type BadgeProps } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
+import { ending, friendlyReason } from "../lib/reasons";
 import { cn } from "../lib/utils";
 import { Report } from "./Report";
 
@@ -176,7 +177,10 @@ export function Run() {
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
           <State state={r.state} />
           {!finished && <Progress run={r} />}
-          {r.state_reason && <span className="text-sm text-muted">{r.state_reason}</span>}
+          {/* The report says it itself when its AI part was refused; otherwise, why in plain words. */}
+          {r.state_reason && !(r.has_report && ending(r.state_reason) === "report_refused") && (
+            <span className="text-sm text-muted">{friendlyReason(r.state_reason)}</span>
+          )}
           {r.model && (
             <span className="inline-flex items-center gap-1.5 text-sm text-muted">
               <Cpu className="h-4 w-4" aria-hidden />
