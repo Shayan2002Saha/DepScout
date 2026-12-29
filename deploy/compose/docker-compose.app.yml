@@ -1,6 +1,7 @@
 # DepScout's MCP stack plus the web app and the agent (Phase 3; EXPLANATION §6.4, §6.6, §6.10).
 #
-#   docker compose -f deploy/compose/docker-compose.app.yml up -d --build
+#   docker compose -f deploy/compose/docker-compose.app.yml up -d   # the published images (GHCR)
+#   docker compose -f deploy/compose/docker-compose.app.yml up -d --build   # or built from source
 #   docker compose -f deploy/compose/docker-compose.app.yml -f deploy/compose/docker-compose.gpu.yml up -d
 #
 # It includes docker-compose.yml (the MCP stack, unchanged) and adds the web app (its pages, `web`,
@@ -8,7 +9,8 @@
 # for assessment runs) and Ollama (the local model). Postgres and Ollama are each alone on an
 # internal network that only the services needing them join. Ollama runs on the CPU; with an NVIDIA GPU, add docker-compose.gpu.yml.
 # Both files are the same Compose project, so switching between them keeps the data; going back
-# to the MCP stack alone needs `--remove-orphans` to stop this file's services.
+# to the MCP stack alone needs `--remove-orphans` to stop this file's services. Images: pulled or
+# built as docker-compose.yml's header says (DEPSCOUT_VERSION, DS-99).
 
 # The same project as docker-compose.yml: an included file's name isn't carried over, and without
 # this Compose would name the project after the folder ("compose") and start a second, separate
@@ -28,7 +30,8 @@ services:
     build:
       context: ../..
       target: api
-    image: depscout-api:dev
+    image: ghcr.io/shayan2002saha/depscout-api:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     # The web app's backend-for-frontend (DS-58; EXPLANATION §6.6), under /app behind the proxy.
     # It signs people in with Keycloak and keeps their tokens itself: the browser only ever gets
@@ -93,7 +96,8 @@ services:
     build:
       context: ../..
       target: web
-    image: depscout-web:dev
+    image: ghcr.io/shayan2002saha/depscout-web:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     tmpfs: [/tmp]
     deploy:
@@ -121,7 +125,8 @@ services:
     build:
       context: ../..
       target: agent
-    image: depscout-agent:dev
+    image: ghcr.io/shayan2002saha/depscout-agent:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: unless-stopped
     environment:
       DEPSCOUT_DATABASE_URL: postgresql://depscout_agent:${DEPSCOUT_DB_AGENT_PASSWORD:?run uv run depscout-setup first}@postgres:5432/depscout
@@ -178,7 +183,8 @@ services:
     build:
       context: ../..
       target: api
-    image: depscout-api:dev
+    image: ghcr.io/shayan2002saha/depscout-api:${DEPSCOUT_VERSION:-latest}
+    pull_policy: missing # pulled if not here yet; built from source if the pull fails
     restart: "no"
     command: ["depscout-migrate"]
     environment:
