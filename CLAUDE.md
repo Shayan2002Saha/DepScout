@@ -26,34 +26,38 @@ The full design is in docs/PLAN.md. Read it before making architectural decision
   explanation to the matching section of `docs/EXPLANATION.md` (after the user's yes).
 
 ## Current phase
-Phase 4 (epic DS-4): guardrails, in the agent pipeline only (ADR-0007). The injection guard scores
-package text before it reaches the model, and the output guard judges each claim against the step it
-cites, both judged by the run's own model. Then per-user API keys. Gate: instructions planted in package
-text never change a run's outcome or the tools it calls, and unsupported claims are caught, at
-thresholds set from the DS-75 spike. Phase 3's results are in docs/phase3-report.md.
+Phase 4 (epic DS-4, guardrails and model settings) is complete; its results are in
+docs/phase4-report.md. Next: the Phase 5 kickoff (epic DS-69, refining the web app). Phase 5's
+decisions and backlog aren't set yet: agree them with the user before starting work.
 
-- The guards' judge is the model the run is configured with (Ollama or a provider API), asked yes
-  or no in a fresh, isolated prompt, behind a `DecisionModel` interface over the run's
-  `ModelProvider`. The DS-75 spike measured qwen3.5:4b best of four (EXPLANATION §7.2).
-- The MCP server has no judge and no model dependency: MCP-only clients get labelled, length-capped
-  `untrusted_content`, as before. There is no separate guards service.
-- A judge's probability comes from the provider's log-probabilities, or the model's stated
-  probability when it gives none; the decision records which.
-- Guards may tighten, send back or flag; they never loosen an outcome below the rules' floor
-  (ADR-0005). A guard that can't decide (model down, inconclusive) never reads as "clean".
-- Every judge decision is a typed decision with a probability, judged against versioned policy
-  thresholds, and stored with the run (`guard_decisions`) with its policy version. The input and
-  tool-call guards are rules (DS-82): a tool call must name the run's own package.
-- Model settings with API keys: the instance's, managed by the realm `admin` role, picked by every
-  user (DS-85); envelope encryption, never returned (last four characters only, to admins), never
-  in a queue payload or a log; other providers through `ModelProvider` (OpenAI-compatible, tested
-  against Ollama's `/v1`); never LiteLLM.
+- Carried forward from Phase 4 (report §6): the live guard-off/on comparison and the claim guard's
+  live false-rejection rate are unmeasured; policy v2's threshold rests on one model (qwen3.5:4b)
+  and 13 real packages; judge calls don't count against a run's token budget.
 - Not in the plan: LLM evals (DeepEval-style) and observability (dropped 2026-12-27, DS-72); the
   labelled set (`evals/`) stays as tests.
-- Not yet: a refined UI (Phase 5); MinIO, the sandbox and its abuse check, `resolve_tree`, handing
-  a killed run over faster, DPoP (Phase 6).
-- Backlog: DS-73..DS-87 in five slices (decisions and foundations; wiring the judge; the guards;
-  per-user API keys; validation). DS-78 (a guards service) dropped by ADR-0007.
+- Not yet: MinIO, the sandbox and its abuse check, `resolve_tree`, handing a killed run over
+  faster, DPoP (Phase 6); team-scoped model settings and per-user overrides.
+
+Still true from Phase 4:
+- Guardrails run in the agent pipeline only (ADR-0007), judged by the run's own model (Ollama or a
+  provider API), asked yes or no in a fresh, isolated prompt, behind `DecisionModel` over the run's
+  `ModelProvider`. The MCP server has no judge and no model dependency: MCP-only clients get
+  labelled, length-capped `untrusted_content`. There is no separate guards service.
+- A judge's probability comes from the provider's log-probabilities, or the model's stated
+  probability when it gives none; the decision records which. Policy v2 is current (DS-86): the
+  reworded injection question at 0.2, claims below 0.5; policy files are never edited in place.
+- The injection guard withholds risky or unscored package text before the model sees it; the claim
+  guard judges each claim against what its cited step showed. The package rule (a tool call must
+  name the run's own package) and the link rule (a link found only in package text can't be cited)
+  hold whatever the judge says.
+- Guards may tighten, send back or flag; they never loosen an outcome below the rules' floor
+  (ADR-0005). A guard that can't decide (model down, inconclusive) never reads as "clean". Every
+  judge decision is stored with the run (`guard_decisions`) with its policy version.
+- Model settings with API keys: the instance's, managed by the realm `admin` role, picked by every
+  user (DS-85); envelope encryption, never returned (last four characters only, to admins), never
+  in a queue payload or a log; providers through `ModelProvider` (Ollama, OpenAI-compatible); never
+  LiteLLM. Addresses only from `DEPSCOUT_LLM_ALLOWED_BASE_URLS`. Test connection runs on an agent
+  worker, the only part that can open a key.
 
 Still true from Phase 3:
 - The outcome floor: `assess_package`'s rules set the minimum outcome; the LLM may only escalate;

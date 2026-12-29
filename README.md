@@ -245,7 +245,7 @@ with Compose.
 | File | Runs |
 | --- | --- |
 | `deploy/compose/docker-compose.yml` | **The MCP stack:** a Caddy proxy (the one public entry point, with HTTPS), Keycloak (logins), Redis (the job queue), two copies of the MCP server over HTTP, a worker that runs the slow checks, and a scanner that runs GuardDog with no network at all |
-| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the web app (its pages, `web`, and its backend, the App API, both under `/app`), Postgres (assessment runs), Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) and the agent workers (`agent`: they run the web app's assessments with the model, calling DepScout's tools as the user); a one-off `migrate` service brings the database up to date before the App API starts |
+| `deploy/compose/docker-compose.app.yml` | The MCP stack (it includes the file above) **plus the web app and the agent** (Phase 3): the web app (its pages, `web`, and its backend, the App API, both under `/app`), Postgres (assessment runs), Ollama (the local model, `qwen3.5:4b`, downloaded once on the first start: 3.3 GB) and the agent workers (`agent`: they run the web app's assessments with the model, calling DepScout's tools as the user, with guardrails judged by the same model: Phase 4); a one-off `migrate` service brings the database up to date before the App API starts |
 
 ```bash
 uv run depscout-setup                                                  # once: creates deploy/compose/.env
@@ -297,11 +297,28 @@ arq's claim on it lapses: after the time budget plus `DEPSCOUT_AGENT_ARQ_GRACE` 
 10 s, about 17 minutes by default
 ([EXPLANATION §6.14](docs/EXPLANATION.md#614-the-phase-3-gate-ds-65)).
 
+**Guardrails** (Phase 4) need no extra service: the agent's own model judges, in a separate prompt,
+whether package text holds instructions aimed at an AI (withheld if so) and whether each claim in a
+report is supported by the step it cites (sent back if not); every decision is stored with the run.
+A tool call must name the run's own package, and a link found only in package text can't be cited
+([EXPLANATION §7](docs/EXPLANATION.md#7-guardrails-phase-4)).
+
+**Model settings** (Phase 4): admins (role `admin`) can add other models, with an API key if one is
+needed, on the web app's **Model settings** page; every user can then pick one when asking about a
+package. Keys are stored encrypted and never shown again (only their last four characters, to
+admins). Off unless `DEPSCOUT_LLM_ALLOW_USER_KEYS=true` in `.env`; the providers allowed are
+`DEPSCOUT_LLM_ALLOWED_PROVIDERS` (`ollama`, and `openai` for OpenAI's API or any server speaking
+it), and the only addresses a setting may use are `DEPSCOUT_LLM_ALLOWED_BASE_URLS` (by default the
+instance's own Ollama), so nobody can point the agent at a service inside the stack.
+`depscout-setup` generates the master key that encrypts the keys (`DEPSCOUT_SECRETS_MASTER_KEY`)
+([EXPLANATION §7.9](docs/EXPLANATION.md#79-users-own-model-settings-and-api-keys-ds-83) and
+[§7.11](docs/EXPLANATION.md#711-admin-managed-model-settings-and-test-connection-ds-85)).
+
 | Address | What |
 | --- | --- |
 | `https://localhost/mcp` | The MCP server |
 | `https://localhost/auth` | Keycloak: logins, and the admin console (user `admin`, password `KEYCLOAK_ADMIN_PASSWORD` in `.env`) |
-| `https://localhost/app/` | The web app (with `docker-compose.app.yml`): sign in (always asks for the password), ask about a package, follow the run, read the report |
+| `https://localhost/app/` | The web app (with `docker-compose.app.yml`): sign in (always asks for the password), ask about a package, follow the run, read the report; admins also manage the model settings |
 | `https://localhost/auth/realms/depscout/account` | Your DepScout account: connected apps (Claude Desktop shows as "MCP CLI Proxy"), with **Remove access** for each; sign-out; password |
 
 Three test accounts are created on the first start, with their passwords in `.env`: `dev-user`
@@ -421,6 +438,13 @@ again with the file (or files) you use, and restart:
   jobs have no owner. The Compose stack keeps jobs in Redis.
 - **Provenance is trusted from PyPI.** Attestations are read as PyPI verified them, not re-verified
   cryptographically.
+- **The guardrails judge with the run's own model,** and only `qwen3.5:4b` has been measured. A
+  weaker model judges worse; the fixed rules (the outcome floor, the package rule, the link rule)
+  hold whatever any model says.
+- **MCP clients other than DepScout's web app get no guardrail scoring.** Package text reaches them
+  labelled as untrusted and capped in length, as before; the guards run only in DepScout's agent.
+- **The claim check can reject a harmless but embellished claim,** sending a run's report back,
+  and after two refusals the run ends as `needs_review` on the rules' own reasons.
 - **Native Windows isn't supported yet.** The scanner and the archive extraction are written and
   tested for Unix-like systems; on Windows, run DepScout inside WSL.
 
@@ -432,6 +456,8 @@ again with the file (or files) you use, and restart:
 - [Phase 2 report](docs/phase2-report.md): remote MCP, the gate, and what Phase 3 carries forward
 - [Phase 3 report](docs/phase3-report.md): the agent and the web app, the gate, the local model's
   results, and what Phase 4 carries forward
+- [Phase 4 report](docs/phase4-report.md): the guardrails and model settings, the gate, the guards'
+  measured results, and what later phases carry forward
 - [Architecture decisions](docs/adr/): one short record per decision
 
 ## Data sources
