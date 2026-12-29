@@ -1,12 +1,43 @@
-# DepScout
+<p align="center">
+  <img src="docs/media/logo.svg" width="110" alt="DepScout logo: a package under a magnifying glass with a check">
+</p>
 
-**Is it safe to adopt this open-source package or version?** DepScout answers that with evidence.
+<h1 align="center">DepScout</h1>
 
-DepScout is an open-source, self-hostable, **MCP-native** investigator for PyPI packages. Its checks
-are [MCP](https://modelcontextprotocol.io) tools, so Claude Code, Claude Desktop or any MCP client
-can check a package before installing it. They combine registry metadata, vulnerability data,
-release-provenance signals, version diffs and static analysis into one outcome, with every finding
-linked to the tool result behind it:
+<p align="center">
+  <b>MCP-native due diligence for PyPI packages.</b><br>
+  Know what you're installing: an evidence-backed outcome, with every finding linked to the tool
+  result behind it.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Shayan2002Saha/DepScout/actions/workflows/ci.yml"><img src="https://github.com/Shayan2002Saha/DepScout/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Shayan2002Saha/DepScout/releases"><img src="https://img.shields.io/github/v/release/Shayan2002Saha/DepScout?color=22d3ee" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/python-3.12-3776ab" alt="Python 3.12">
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-native-0e7490" alt="MCP-native"></a>
+  <img src="https://img.shields.io/badge/ecosystem-PyPI-006dad" alt="PyPI">
+</p>
+
+<p align="center">
+  <a href="#use-it-from-your-mcp-client">Quick start</a> ·
+  <a href="#the-mcp-tools">Tools</a> ·
+  <a href="#running-the-stack-docker-compose">Self-host</a> ·
+  <a href="docs/media/demo.mp4">Demo with narration</a> ·
+  <a href="docs/EXPLANATION.md">How it works</a> ·
+  <a href="docs/PLAN.md">Design</a>
+</p>
+
+<p align="center">
+  <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="760" alt="DepScout's demo: jinja2 2.11.2 assessed as adopt with caution with every claim backed by evidence; litellm 1.82.8 assessed as avoid; the latest requests with no blocking findings; a team admin finding a member's run; connecting Claude"></a>
+  <br>
+  <sub>Highlights, silent. <a href="docs/media/demo.mp4"><b>▶ The full demo</b></a> (2 minutes, with narration).</sub>
+</p>
+
+DepScout is an open-source, self-hostable investigator for PyPI packages. Its checks are
+[MCP](https://modelcontextprotocol.io) tools, so Claude Code, Claude Desktop or any MCP client can
+check a package before installing it. They combine registry metadata, vulnerability data,
+release-provenance signals, version diffs and static analysis into one outcome:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -14,13 +45,6 @@ linked to the tool result behind it:
 | `adopt_with_caution` | Meaningful risks or unresolved concerns |
 | `no_blocking_findings` | The completed checks found nothing blocking (not a safety guarantee) |
 | `needs_review` | An essential check failed or the result is inconclusive |
-
-[![DepScout's demo: three assessments (adopt with caution, avoid, no blocking findings), a team
-admin's search, and connecting an MCP client](docs/media/demo-poster.png)](docs/media/demo.mp4)
-
-**[▶ Watch the demo](docs/media/demo.mp4)** (2 minutes, with narration): jinja2 2.11.2 (adopt with
-caution, five known vulnerabilities), litellm 1.82.8 (avoid: a compromised release), the latest
-requests (no blocking findings), a team admin finding a member's run, and connecting Claude.
 
 > **Status: v1.0.0, complete.** Five phases, each ending on a gate: the tools, the remote MCP
 > server, the agent and its web app, guardrails, and the UI (reports in [docs/](#documentation)).
