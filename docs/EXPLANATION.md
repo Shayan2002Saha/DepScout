@@ -75,6 +75,8 @@ Sections marked _(not started)_ are placeholders for upcoming work.
    8. [The secret scan before release (DS-97)](#88-the-secret-scan-before-release-ds-97)
    9. [Publishing images and the release (DS-98, DS-99)](#89-publishing-images-and-the-release-ds-98-ds-99)
    10. [The Phase 5 gate (DS-96)](#810-the-phase-5-gate-ds-96)
+   11. [A run with nothing to assess (DS-102, DS-103)](#811-a-run-with-nothing-to-assess-ds-102-ds-103)
+   12. [The demo video (DS-100)](#812-the-demo-video-ds-100)
 9. [Testing and labelled packages](#9-testing-and-labelled-packages)
    1. [The labelled set](#91-the-labelled-set)
    2. [How the MCP server is tested](#92-how-the-mcp-server-is-tested)
@@ -6387,6 +6389,35 @@ minimum, and code boxes that scrolled but couldn't be reached by keyboard (they 
 journey also found a real bug: the claim guard numbers claims from 1, the page assumed 0, so a
 report's first claim lost its verdict. All were fixed before the gate passed.
 
+### 8.11 A run with nothing to assess (DS-102, DS-103)
+
+*Built in DS-102 and DS-103, both found in use.* Asking about pillow 10.3.1, a release that doesn't
+exist, showed that the agent kept going after the rules had already said "nothing to assess": six
+more tool calls, two reports that were refused, about 100 seconds. Now, when the rules find that
+the package isn't on PyPI or the release asked about isn't (their `not_on_pypi` and
+`no_such_release` rules), the run ends right after them, on their outcome and reason, without
+asking the model at all; a typo'd version gets its answer in seconds.
+
+Such a run first ended as "needs review", because a run without claims counted as one whose report
+didn't stand: litellm 1.82.8, removed from PyPI and listed by OSV as malicious, showed "needs review"
+next to Avoid. The report now records that there was nothing to assess, and such a run counts as
+finished, unless something else (the time budget, an ended sign-in) cut it short.
+
+The same issue explained the guardrails' "unchecked": DepScout judges at most 40 package texts per
+tool result, and withholds the rest unjudged, because text that isn't checked is never treated as
+safe. The run page now says so in one sentence.
+
+### 8.12 The demo video (DS-100)
+
+*Made in DS-100.* The README's demo is recorded by a Playwright script driving the real web app on
+the local stack, signing in for real as the test accounts: three assessments (jinja2 2.11.2, adopt
+with caution; litellm 1.82.8, avoid; the latest requests, no blocking findings), a team admin's
+search, the model settings and the Connect page. Each scene lasts at least as long as its line of
+narration; the waits while the model works play eight times faster. The narration is spoken by
+Kokoro, an open text-to-speech model (Apache-2.0), offline, and the music is a soft pad generated
+with ffmpeg, so nothing in the video needs a licence. The recorder, the voice clips and the model
+are kept outside the repository; only the video and its poster are in `docs/media/`.
+
 ## 9. Testing and labelled packages
 
 ### 9.1 The labelled set
@@ -6589,6 +6620,8 @@ Summary and links to each ADR in `docs/adr/`.
 | [0004](adr/0004-scanner-without-network.md) | GuardDog runs in a separate scanner container with no network, handed packages through a shared, size-capped folder |
 | [0005](adr/0005-outcome-floor.md) | `assess_package`'s rules set the outcome's floor; the LLM may only make it stricter, and the output guard rejects a report below it |
 | [0006](adr/0006-phase3-design.md) | Phase 3: a backend-for-frontend web app; runs in Postgres on an arq queue with checkpoints; the agent acts for the user by token exchange tied to the web session; `qwen3.5:4b` on Ollama |
+| [0007](adr/0007-phase4-guardrails.md) | Phase 4: the guards run in the agent only, judged by the run's own model; the MCP server has no judge and no model dependency |
+| [0008](adr/0008-phase5-ui-and-release.md) | Phase 5: Tailwind and shadcn/ui copied into the repo, fonts bundled under the strict CSP; accessibility measured in a real browser in CI; images on GHCR with Compose on them |
 
 ## 12. Glossary
 
