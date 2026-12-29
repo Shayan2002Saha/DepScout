@@ -148,3 +148,4 @@ async def test_nothing_to_assess_ends_the_run_after_the_rules(
     assert model.received == []
     assert final.outcome == outcome and final.floor == outcome
     assert final.summary == why and not final.model_report_rejected and final.rejections == []
+    assert final.nothing_to_assess  # a finished run, not one needing review (DS-103)
