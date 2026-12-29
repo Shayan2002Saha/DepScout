@@ -50,7 +50,8 @@ Still true from Phase 5:
 - Releases: a `v*` tag publishes the six images to GHCR and the GitHub release; Compose uses the
   published images (`DEPSCOUT_VERSION`), `--build` builds from source.
 - The demo video's recorder, voice and models live outside the repo (the user's choice); only
-  `docs/media/demo.mp4` and its poster are committed.
+  `docs/media/demo.mp4` is committed; the README plays the same video uploaded to GitHub
+  (a `user-attachments` link, the only way GitHub shows a player with sound in a README).
 - Not in the plan: LLM evals and observability (DS-72); Phase 6 (the sandbox, `resolve_tree`,
   Helm/KEDA, load tests, DPoP, faster handover of a killed run); PyPI packages, the GitHub Action,
   the MCP Registry, a threat model; team-scoped model settings and per-user overrides.

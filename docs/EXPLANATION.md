@@ -6416,7 +6416,8 @@ search, the model settings and the Connect page. Each scene lasts at least as lo
 narration; the waits while the model works play eight times faster. The narration is spoken by
 Kokoro, an open text-to-speech model (Apache-2.0), offline, and the music is a soft pad generated
 with ffmpeg, so nothing in the video needs a licence. The recorder, the voice clips and the model
-are kept outside the repository; only the video and its poster are in `docs/media/`.
+are kept outside the repository; only the video is in `docs/media/`. The README plays a copy
+uploaded to GitHub, because GitHub shows a video player with sound only for uploaded files.
 
 ## 9. Testing and labelled packages
 

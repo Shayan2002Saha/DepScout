@@ -23,16 +23,12 @@
   <a href="#use-it-from-your-mcp-client">Quick start</a> ·
   <a href="#the-mcp-tools">Tools</a> ·
   <a href="#running-the-stack-docker-compose">Self-host</a> ·
-  <a href="docs/media/demo.mp4">Demo with narration</a> ·
+  <a href="https://github.com/user-attachments/assets/420d4c9c-cd57-4039-b91e-800f97472bf2">Demo</a> ·
   <a href="docs/EXPLANATION.md">How it works</a> ·
   <a href="docs/PLAN.md">Design</a>
 </p>
 
-<p align="center">
-  <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="760" alt="DepScout's demo: jinja2 2.11.2 assessed as adopt with caution with every claim backed by evidence; litellm 1.82.8 assessed as avoid; the latest requests with no blocking findings; a team admin finding a member's run; connecting Claude"></a>
-  <br>
-  <sub>Highlights, silent. <a href="docs/media/demo.mp4"><b>▶ The full demo</b></a> (2 minutes, with narration).</sub>
-</p>
+https://github.com/user-attachments/assets/420d4c9c-cd57-4039-b91e-800f97472bf2
 
 DepScout is an open-source, self-hostable investigator for PyPI packages. Its checks are
 [MCP](https://modelcontextprotocol.io) tools, so Claude Code, Claude Desktop or any MCP client can
